@@ -1,0 +1,8 @@
+# Build-Ausgaben (die fertige Single-File-EXE ist > 100 MB und überschreitet GitHubs Dateilimit)
+bin/
+obj/
+dist/
+.vs/
+*.user
+*.suo
+*.log

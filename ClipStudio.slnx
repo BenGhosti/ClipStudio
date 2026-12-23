@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ClipStudio.App/ClipStudio.App.csproj" />
+    <Project Path="src/ClipStudio.Core/ClipStudio.Core.csproj" />
+    <Project Path="src/ClipStudio.Tests/ClipStudio.Tests.csproj" />
+  </Folder>
+</Solution>
