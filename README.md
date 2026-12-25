@@ -96,7 +96,7 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 ## Ideas / future
 
-- **Cloud sync companion container** – a small Docker service that syncs the `clips\` folder with your own cloud (S3-compatible storage, NAS volume, Nextcloud/WebDAV), keeps a tag-derived index, serves a web gallery with the same filters plus share links, and can later sync clips two-way between PCs or act as a streaming source. The idea, options (plain file sync vs. tag-aware container vs. built-in upload vs. cloud-first library), architecture sketch and a phased roadmap are described in [`docs/cloud-sync.md`](docs/cloud-sync.md).
+- **ClipStudio Cloud (cloud-only library on Unraid)** – a Docker stack (`clipstudio-cloud` + Caddy) for the Unraid server: every PC uploads its finished master MKVs, clips live cloud-only on the array, all devices browse one bundled library and stream from the LAN, and a web interface with login offers gallery, filters, browser player, device tokens and share links. The architecture plan (components, Unraid shares, clip lifecycle, API sketch, credentials/security model, app work packages, risks, roadmap) is in [`docs/cloud-sync.md`](docs/cloud-sync.md).
 
 ## Safety notes
 
