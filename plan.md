@@ -69,20 +69,38 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 - **Daten:** frei wählbarer Bibliotheksordner (`clips\`, `library.db`, `cache\`, `logs\`, `config\`), komplett
   verschiebbar; Deinstallation löscht keine Daten.
 
-## 8. Medal-Import (Haupt-PC, ca. 300 GB, 1080p 30/60 fps)
+## 8. Medal-Import (Haupt-PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
 
-- Assistent inventarisiert Medal-Clips (Anzahl, fps, Codec, Bitrate, Dauer, Größe) und zeigt Prognose.
-- **Import-Optionen:**
-  1. **Original behalten (Remux):** MP4 → MKV, schnell, verlustfrei, gleiche Größe.
-  2. **Komprimieren (Re-Encode):** Presets + Custom (Codec, Bitrate, Ampel, optional Downscale); 1080p und
-     30/60 fps bleiben erhalten. Einzelne Clips oder alle auswählbar; Größenprognose (z. B. 300 GB → X GB).
-- Batch-Queue mit Fortschritt, Pause/Fortsetzen, Duplikaterkennung. **ClipStudio löscht niemals Medal-Originale**
-  (Löschen ausschließlich in Medal selbst).
-- Übernahme: Medal-Titel, Datum, Originalname als MKV-Tags; neue Datei im eigenen Schema; stabile
-  `MEDAL_SOURCE_ID` (Pfad + Größe/Hash) pro importiertem Clip.
-- **Automatischer Abschluss-Checkup:** Inventar der Medal-Clips gegen die importierten MKVs abgleichen
-  (Vollständigkeit, Dauer, Zuordnung). Ergebnisbericht: „X von Y übernommen“, Liste fehlender/fehlerhafter Clips
-  mit Direkt-Nachimport. Erneuter Import erkennt bereits übernommene Clips und legt keine Duplikate an.
+**Erkannte Struktur (Stand 25.12.2026):**
+
+- Clip-Ordner: `D:\Medal` (Registry `HKCU\Software\Medal\ClipFolders\<id>`).
+  - `Clips\`: **about 2,000 MP4 / ~411 GB** (various games and screen recordings, …)
+  - `Top Clips` 13, `Imported` 12, `Edits` 142, `editor\` (Drafts/Render) 177, `.Thumbnails` (JPGs)
+- Metadaten: `%APPDATA%\Medal\store\clips.json` (20,9 MB, Objekt mit ~2.010 UUID-Einträgen):
+  `GameTitle`, `TimeCreated` (Unix), `duration`, `Size`, `clipType`, `FilePath`, `originalFilePath`,
+  `clipID`/`Content.contentId`, `metadata.bitrate`, `Content.sourceWidth/Height`. SQLite-DB als Backup.
+- Videos: H.264, meist 1920×1080 ~60 fps, **7–21 Mbit/s (Median 16,3)**, 5-Min-Clips 560–740 MB; einzelne
+  1600×900/720p, VFR und lange Screen Recordings (25 Min / 5,3 GB). Remux nach MKV möglich, Kompressionspotenzial groß.
+- Pfade in `clips.json` sind teils veraltet (`C:\Medal\...`): Zuordnung zuerst über Dateiname im aktuellen
+  Clip-Ordner, dann über Metadaten; Dateien ohne Metadateneintrag werden aus Dateiname/Ordner/Timestamp importiert.
+
+**Import:**
+
+- Standard: echte Roh-Clips aus `Clips\`; `Top Clips`/`Imported` optional; `Edits`/`editor` standardmäßig aus
+  (bearbeitete Exporte/Entwürfe, Duplikate).
+- Optionen: **Remux** (Original behalten) oder **komprimieren** (Presets + Custom/Ampel, 1080p, 30/60 fps,
+  optional Downscale). Batch-Queue, Pause/Fortsetzen, Duplikaterkennung, Größenprognose.
+- Pro importierter MKV Tags: `MEDAL_SOURCE_ID` (= Medal-UUID, sonst Pfad+Größe-Hash), Originaldateiname,
+  Originaltitel (`GameTitle`), `TimeCreated` (UTC + lokal), Dauer, Spiel/Kategorie, Quellpfad, Quell-Bitrate.
+  Neue Datei im eigenen Schema (`Zeit_Titel_kurzID.mkv`).
+- **ClipStudio löscht niemals Medal-Originale** (Löschen ausschließlich in Medal selbst).
+
+**Automatischer Abschluss-Checkup:**
+
+- Inventar (`clips.json` + Dateisystem) gegen Bibliothek abgleichen: jeder erwartete Clip muss als gültige MKV mit
+  `MEDAL_SOURCE_ID`, passender Dauer und Video-Stream vorliegen.
+- Bericht: „X von Y übernommen“ + Liste fehlend/fehlerhaft/verwaist, Buttons „Fehlende nachimportieren“ und
+  „Erneut prüfen“. Erneutes Scannen findet neue Medal-Clips, ohne Duplikate anzulegen.
 
 ## 9. Reihenfolge
 
@@ -96,8 +114,9 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 
 ## 10. Noch zu klären
 
-- Medal-Datenstruktur auf dem Haupt-PC: PowerShell-Report (Ordner, Clips, Metadaten/DB, ffprobe-Beispiele)
-  wird dort ausgeführt und hier eingefügt; daraus bauen wir Importer + Checkup.
+- Medal-Sonderordner: Vorschlag = nur `Clips\` (1.978 Dateien / 410,8 GB) standardmäßig importieren;
+  `Top Clips`/`Imported` optional, `Edits`/`editor` weglassen. Bitte bestätigen.
+- Bibliotheksordner auf dem Haupt-PC: Vorschlag `P:\ClipStudio` (9,9 TB frei; C: nur 77 GB, G: 275 GB frei).
 - Benchmark auf dem Haupt-PC (AMF, mehrere Monitore, AV1) später – legt Ampel-Schwellen und maximale
   Anzahl Videospuren fest; bis dahin Auto-Erkennung mit Software-Fallback.
 
