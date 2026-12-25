@@ -395,16 +395,20 @@ developed, and no existing clip has to be moved or deleted.
 
 ---
 
-## 10. Decisions needed before phase 1
+## 10. Decisions (answered by the owner, frozen)
 
-1. **Domain & access:** which domain/subdomain (`clips.example.org`)? Port forwarding possible or CGNAT (→ Cloudflare
-   Tunnel / Tailscale)? Own reverse proxy already on Unraid (NPM/SWAG) or should Caddy be part of the compose stack?
-   Is `clipstudio`/`appdata` share naming OK (array share with cache: yes)?
-2. **LAN URL:** should PCs use `http://<unraid-ip>:8080` directly for uploads/streaming (fastest, no hairpin NAT) and
-   the domain only for the web/external access?
-3. **Local retention default per device:** "keep everything" on the main gaming PC / archive, and what for the other
-   PCs (last N days, N GB LRU, or cloud-only)? Cache-on-play limit (e.g. 10 GB)? (Can be changed per device at any time.)
-4. **Users:** just one admin account, or logins for friends/family? (affects registration UI / roles)
-5. **Backup of the clip share:** Unraid parity only, or an additional copy/offsite target for the clip share?
-6. **Proxy transcoding:** is CPU transcoding in the container fine (previews cached), or is there a GPU/iGPU in the
-   Unraid box that FFmpeg should use (QSV/VAAPI)?
+The open questions above have been decided; the detailed implementation plan is in
+[`cloud-plan.md`](cloud-plan.md) (§0 has the decision table).
+
+1. **Core model:** two-medium merged library (local + cloud), presence badges, per-device retention policies.
+2. **Local retention:** selectable per device, default "keep everything"; options keep-all / last N days / up to N GB
+   LRU / cloud-only; pins protected.
+3. **External access:** existing reverse proxy on Unraid (NPM/SWAG) → container on `:8080` for `clips.example.org`;
+   no Caddy in the default stack. Domain/Branding only in deployment config — software stays generic.
+4. **LAN URL:** preferred for API/streaming/upload with public-domain fallback.
+5. **Web login:** single admin account; friends/family only via share links.
+6. **Share links:** per-clip list with revoke (X), expiry, optional PIN, view-only (no download), screen-record
+   deterrents (best effort + watermark; browsers cannot truly block OS capture).
+7. **Transcoding:** NVIDIA GPU in the Unraid → NVENC/NVDEC for browser proxies only; heavy lifting stays on
+   the clients. Appdata NVMe-only; clips on the HDD array.
+8. **Start:** write the detailed plan first (done: `cloud-plan.md`), then implement milestone by milestone.
