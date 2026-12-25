@@ -7,9 +7,9 @@ internal static class UiFormat
 {
     private static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-DE");
 
-    public static string ClipTitle(DateTimeOffset startedAt)
+    public static string ClipTitle(DateTimeOffset startedLocal)
     {
-        var local = startedAt.ToLocalTime();
+        var local = startedLocal;
         var today = DateTime.Today;
         if (local.Date == today) return $"Heute · {local:HH:mm:ss}";
         if (local.Date == today.AddDays(-1)) return $"Gestern · {local:HH:mm:ss}";
@@ -27,33 +27,35 @@ internal static class UiFormat
 
     public static string FileSize(long bytes)
     {
-        if (bytes >= 1024L * 1024 * 1024)
-        {
-            return (bytes / (1024.0 * 1024 * 1024)).ToString("0.0", German) + " GB";
-        }
+        if (bytes >= 1024L * 1024 * 1024) return (bytes / (1024.0 * 1024 * 1024)).ToString("0.00", German) + " GB";
         if (bytes >= 1024L * 1024)
         {
             double mb = bytes / (1024.0 * 1024);
             return mb >= 100 ? Math.Round(mb).ToString("0", German) + " MB" : mb.ToString("0.0", German) + " MB";
         }
-        if (bytes >= 1024)
-        {
-            return Math.Round(bytes / 1024.0).ToString("0", German) + " KB";
-        }
+        if (bytes >= 1024) return Math.Round(bytes / 1024.0).ToString("0", German) + " KB";
         return bytes + " B";
     }
 
-    public static string ClipMeta(ClipResult r)
-    {
-        string tracks;
-        bool hasStems = r.StemWavPaths.Length >= 3;
-        if (r.MultiTrackAvailable && hasStems) tracks = "MKV + WAV-Spuren";
-        else if (r.MultiTrackAvailable) tracks = "4 Spuren im MKV";
-        else if (hasStems) tracks = "3 Spuren als WAV";
-        else tracks = "nur Mix-WAV";
+    public static string Gb(double gb) => gb.ToString("0.0", German) + " GB";
 
-        string meta = $"{DurationShort(r.DurationSeconds)} · {tracks} · {FileSize(r.SizeBytes)}";
-        if (!string.IsNullOrWhiteSpace(r.Warning)) meta += " · Hinweis";
-        return meta;
+    public static string Megabits(double mbps) => mbps.ToString("0.0", German) + " Mbit/s";
+
+    public static string ClipMeta(LibraryClip c)
+    {
+        var parts = new List<string> { DurationShort(c.DurationSeconds) };
+        if (!string.IsNullOrEmpty(c.ResolutionLabel)) parts.Add(c.ResolutionLabel);
+        parts.Add(c.TracksLabel);
+        parts.Add(c.SourceLabel);
+        parts.Add(FileSize(c.SizeBytes));
+        return string.Join(" · ", parts);
+    }
+
+    public static string MonitorTitle(IEnumerable<string> labels) => ClipNaming.BuildMonitorTitle(labels);
+
+    public static string BrushPath(string path, int maxChars = 60)
+    {
+        if (string.IsNullOrEmpty(path) || path.Length <= maxChars) return path;
+        return "…" + path[^Math.Max(1, maxChars - 1)..];
     }
 }

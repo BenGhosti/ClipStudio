@@ -248,10 +248,14 @@ public static class MedalImportService
         try { await library.SyncAsync(null, ct).ConfigureAwait(false); } catch (Exception ex) { Log.Warn("Bibliotheks-Sync beim Medal-Checkup fehlgeschlagen", ex); }
         var missing = new List<MedalClipEntry>();
         int found = 0;
+        var byMedal = new Dictionary<string, LibraryClip>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in library.GetAll())
+        {
+            if (!string.IsNullOrWhiteSpace(c.MedalSourceId)) byMedal[c.MedalSourceId!] = c;
+        }
         foreach (var e in inventory.Entries)
         {
-            var clip = library.GetByMedalSourceId(e.SourceId);
-            if (clip != null && File.Exists(clip.FilePath) && clip.SizeBytes > 0 && clip.VideoTracks > 0)
+            if (byMedal.TryGetValue(e.SourceId, out var clip) && File.Exists(clip.FilePath) && clip.SizeBytes > 0 && clip.VideoTracks > 0)
             {
                 found++;
             }

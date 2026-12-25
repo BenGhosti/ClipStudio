@@ -95,6 +95,13 @@ public sealed class AppSettings
         }
     }
 
+    public AppSettings Clone()
+    {
+        var copy = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions) ?? CreateDefault();
+        copy.Normalize();
+        return copy;
+    }
+
     public void Normalize()
     {
         MicGain = Math.Clamp(MicGain, 0, 200);
