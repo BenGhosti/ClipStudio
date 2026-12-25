@@ -20,11 +20,12 @@ public static class ThumbnailService
     }
 
     /// <summary>Liefert den Pfad zum Vorschaubild; erzeugt es bei Bedarf mit FFmpeg. null = kein Video/kein FFmpeg/Fehler.</summary>
-    public static async Task<string?> EnsureAsync(LibraryClip clip, string dataDir, string ffmpegPath, CancellationToken ct = default)
+    public static async Task<string?> EnsureAsync(LibraryClip clip, string dataDir, string ffmpegPath, CancellationToken ct = default, string? inputHeaders = null)
     {
         if (clip.VideoTracks <= 0) return null;
         if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) return null;
-        if (!File.Exists(clip.FilePath)) return null;
+        bool remote = CloudMediaInput.IsHttpUrl(clip.FilePath);
+        if (!remote && !File.Exists(clip.FilePath)) return null;
         string path = PathFor(dataDir, clip);
         try
         {
@@ -32,7 +33,7 @@ public static class ThumbnailService
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             string temp = path + ".tmp.jpg";
             double seek = Math.Clamp(Math.Min(1.0, clip.DurationSeconds * 0.2), 0.0, 2.0);
-            var args = MediaCommands.ThumbnailArgs(clip.FilePath, 0, seek, temp, 480);
+            var args = MediaCommands.ThumbnailArgs(clip.FilePath, 0, seek, temp, 480, inputHeaders);
             var psi = new ProcessStartInfo(ffmpegPath)
             {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true

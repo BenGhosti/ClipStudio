@@ -14,6 +14,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
 {
     private readonly string _ffmpegPath;
     private readonly string _filePath;
+    private readonly string? _httpHeaders;
     private readonly int _videoStream;
     private readonly int _fps;
     private readonly bool _loop;
@@ -63,10 +64,11 @@ internal sealed class FfmpegMediaPlayer : IDisposable
     private WaveOut? _waveOut;
 
     public FfmpegMediaPlayer(string ffmpegPath, string filePath, int videoStream, int width, int height, int fps,
-        bool loop, bool audioEnabled, double durationSeconds, IEnumerable<AudioMixStem>? stems = null)
+        bool loop, bool audioEnabled, double durationSeconds, IEnumerable<AudioMixStem>? stems = null, string? httpHeaders = null)
     {
         _ffmpegPath = ffmpegPath;
         _filePath = filePath;
+        _httpHeaders = httpHeaders;
         _videoStream = videoStream;
         Width = width;
         Height = height;
@@ -204,7 +206,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                         UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
                         RedirectStandardInput = true, CreateNoWindow = true
                     };
-                    foreach (var a in MediaCommands.PreviewVideoArgs(_filePath, _videoStream, Width, Height, pos, _fps)) psi.ArgumentList.Add(a);
+                    foreach (var a in MediaCommands.PreviewVideoArgs(_filePath, _videoStream, Width, Height, pos, _fps, _httpHeaders)) psi.ArgumentList.Add(a);
                     proc = Process.Start(psi);
                     if (proc == null) break;
                     _videoProc = proc;
@@ -278,7 +280,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         var active = _stems.Where(s => s.Enabled && s.Gain > 0.0001 && s.StreamIndex >= 0).ToList();
         if (active.Count == 0) return;
         List<string> args;
-        try { args = MediaCommands.AudioMixArgs(_filePath, active, startPos); }
+        try { args = MediaCommands.AudioMixArgs(_filePath, active, startPos, _httpHeaders); }
         catch { return; }
         var cts = new CancellationTokenSource();
         _audioCts = cts;

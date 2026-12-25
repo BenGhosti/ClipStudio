@@ -69,9 +69,11 @@ internal sealed class ClipViewerForm : Form
     private string _ffmpegPath;
     private readonly string _ffprobePath;
     private readonly bool _startPlaying;
+    private ClipMediaSource _source = new(string.Empty, null, false, null);
+    private readonly ContextMenuStrip _deleteMenu = new();
 
     private readonly Label _titleLabel, _metaLabel, _timeLabel, _volumePctLabel, _exportStatus;
-    private readonly FlatButton _playButton, _nameButton, _folderButton, _volumeMuteButton;
+    private readonly FlatButton _playButton, _nameButton, _folderButton, _volumeMuteButton, _pinButton, _deleteButton;
     private readonly ToolTip _tips = new() { AutoPopDelay = 8000, InitialDelay = 350, ShowAlways = true };
     private readonly FlatButton _changeFolderButton, _exportButton, _openFolderButton, _doneButton;
     private readonly VideoSurface _surface;
@@ -140,8 +142,16 @@ internal sealed class ClipViewerForm : Form
         _folderButton = new FlatButton { Text = "Open folder", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _folderButton.Click += (_, _) => OpenInExplorer(_clip.FilePath);
         _tips.SetToolTip(_folderButton, "Show clip in Explorer");
-        Controls.AddRange([_nameButton, _folderButton]);
+        _pinButton = new FlatButton { Text = "Pin", Icon = AppIcon.Check, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _pinButton.Click += (_, _) => _ = TogglePinAsync();
+        _tips.SetToolTip(_pinButton, "Keep on this PC (never evicted by the local retention policy)");
+        _deleteButton = new FlatButton { Text = "Delete", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall, ForegroundOverride = Theme.Red };
+        _deleteButton.Click += (_, _) => ShowDeleteMenu();
+        BuildDeleteMenu();
+        Controls.AddRange([_nameButton, _folderButton, _pinButton, _deleteButton]);
         _nameButton.BringToFront();
+        _pinButton.BringToFront();
+        _deleteButton.BringToFront();
 
         _surface = new VideoSurface { CornerRadius = 12, ShowPlayGlyph = true, BackColor = Theme.Bg, FillColor = Theme.WaveBg, Enabled = false };
         Controls.Add(_surface);
@@ -250,8 +260,41 @@ internal sealed class ClipViewerForm : Form
             _surface.PlaceholderTitle = clip.VideoTracks > 0 ? "Loading preview …" : "Audio only";
             _surface.PlaceholderSub = clip.VideoTracks > 0 ? clip.Monitors : "No video track – use the mixer and export on the right.";
         }
+        ResolveSource();
         UpdateHeader();
         UpdateExportControls();
+    }
+
+    private void ResolveSource()
+    {
+        _source = ClipSourceResolver.Resolve(_host.Settings, _clip, _host.CloudIndex.BaseUrl);
+        if (!_source.IsAvailable)
+        {
+            _surface.PlaceholderTitle = _clip.IsCloudOnly ? "Cloud clip unavailable" : "Clip file not found";
+            _surface.PlaceholderSub = _source.Error ?? "The clip source is not available.";
+            _exportStatus.Text = _source.Error ?? "The clip source is not available.";
+            _exportStatus.ForeColor = Theme.Amber;
+        }
+    }
+
+    private void BuildDeleteMenu()
+    {
+        _deleteMenu.Items.Clear();
+        _deleteMenu.Items.Add("Remove from this PC…", null, async (_, _) => await RemoveFromThisPcAsync());
+        _deleteMenu.Items.Add("Delete from cloud…", null, async (_, _) => await DeleteFromCloudAsync());
+        _deleteMenu.Items.Add(new ToolStripSeparator());
+        _deleteMenu.Items.Add("Delete everywhere…", null, async (_, _) => await DeleteEverywhereAsync());
+    }
+
+    private void ShowDeleteMenu()
+    {
+        if (_deleteMenu.Items.Count >= 3)
+        {
+            _deleteMenu.Items[0].Enabled = _clip.IsLocal;
+            _deleteMenu.Items[1].Enabled = _clip.IsCloud;
+            _deleteMenu.Items[3].Enabled = _clip.IsLocal || _clip.IsCloud;
+        }
+        _deleteMenu.Show(_deleteButton, new Point(0, _deleteButton.Height));
     }
 
     private static DrawCard MakeCard(string title) => new()
@@ -265,9 +308,90 @@ internal sealed class ClipViewerForm : Form
         bool untitled = ClipTitles.IsUntitled(_clip);
         _titleLabel.Text = ClipTitles.DisplayTitle(_clip);
         string auto = untitled && ClipTitles.SplitMonitors(_clip.Monitors).Length > 0 ? "Auto title: " + ClipTitles.AutoTitle(_clip.Monitors) + "  ·  " : string.Empty;
-        _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip);
+        string presence = _host.Settings.Cloud.Enabled ? "  ·  " + CloudLibraryState.DescribePresence(_clip) : string.Empty;
+        _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip) + presence;
         Text = "ClipStudio – " + ClipTitles.DisplayTitle(_clip);
+        _folderButton.Visible = _clip.IsLocal;
+        _deleteButton.Visible = _clip.IsLocal || _clip.IsCloud;
+        _pinButton.Visible = _clip.IsLocal || _clip.IsCloudOnly;
+        _pinButton.Text = _clip.Pinned ? "Pinned" : (_clip.IsCloudOnly ? "Save to PC" : "Pin");
+        _pinButton.ForegroundOverride = _clip.Pinned ? Theme.Accent : null;
+        _tips.SetToolTip(_pinButton, _clip.IsCloudOnly ? "Save to this PC (download from cloud and pin)" : "Pin: keep on this PC (never evicted by the local retention policy)");
         if (_built) LayoutChildren();
+    }
+
+    private async Task TogglePinAsync()
+    {
+        if (_clip.IsCloudOnly)
+        {
+            bool wasPlaying = _player?.IsPlaying == true;
+            double pos = _player?.PositionSeconds ?? 0;
+            if (!await _host.DownloadCloudClipAsync(_clip)) return;
+            var local = _host.GetMergedLibraryClips().FirstOrDefault(c => string.Equals(c.Id, _clip.Id, StringComparison.OrdinalIgnoreCase));
+            if (local != null)
+            {
+                StopAndDropPlayer();
+                _clip = local;
+                ResolveSource();
+                UpdateHeader();
+                CreatePlayer(pos, autoplay: wasPlaying);
+                UpdateTransport();
+                SetExportStatus("Saved to this PC and pinned.", Theme.Green);
+            }
+            return;
+        }
+        await _host.TogglePinAsync(_clip);
+        UpdateHeader();
+        SetExportStatus(_clip.Pinned ? "Pinned – this clip stays on this PC." : "Unpinned – the retention policy applies again.", Theme.Green);
+    }
+
+    private async Task RemoveFromThisPcAsync()
+    {
+        if (!_clip.IsLocal) return;
+        string message = _clip.IsCloud
+            ? "Remove the local copy from this PC? The clip stays in the cloud and remains available there."
+            : "This clip is not in the cloud. Removing it from this PC permanently deletes the local MKV file.";
+        var r = MessageBox.Show(this, message, "Remove from this PC", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (r != DialogResult.Yes) return;
+        StopAndDropPlayer();
+        _host.RemoveFromThisPc(_clip);
+        Close();
+    }
+
+    private async Task DeleteFromCloudAsync()
+    {
+        if (!_clip.IsCloud) return;
+        var r = MessageBox.Show(this,
+            "Delete this clip from the cloud?\n\nIt is moved to the cloud trash (purged after the retention period) and all share links for it stop working.\nA local copy on this PC is kept.",
+            "Delete from cloud", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (r != DialogResult.Yes) return;
+        if (!await _host.DeleteFromCloudAsync(_clip.Id)) return;
+        var merged = _host.GetMergedLibraryClips().FirstOrDefault(c => string.Equals(c.Id, _clip.Id, StringComparison.OrdinalIgnoreCase));
+        if (merged != null)
+        {
+            _clip = merged;
+            UpdateHeader();
+            SetExportStatus("Deleted from cloud – the local copy stays on this PC.", Theme.Green);
+        }
+        else
+        {
+            StopAndDropPlayer();
+            Close();
+        }
+    }
+
+    private async Task DeleteEverywhereAsync()
+    {
+        if (!_clip.IsLocal && !_clip.IsCloud) return;
+        var r = MessageBox.Show(this,
+            _clip.IsCloud
+                ? "Delete this clip everywhere?\n\nThe cloud copy is moved to the cloud trash (share links stop working) and the local file on this PC is deleted permanently."
+                : "Delete this clip on this PC?\n\nThe local MKV file is deleted permanently (it is not in the cloud).",
+            "Delete everywhere", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (r != DialogResult.Yes) return;
+        if (!await _host.DeleteEverywhereAsync(_clip)) return;
+        StopAndDropPlayer();
+        Close();
     }
 
     private void BuildMixerRows()
@@ -319,13 +443,23 @@ internal sealed class ClipViewerForm : Form
         if (!_built) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 10);
-        _titleLabel.Bounds = new Rectangle(pad, top, Theme.S(this, 680), Theme.S(this, 28));
-        _metaLabel.Bounds = new Rectangle(pad, top + Theme.S(this, 28), Theme.S(this, 680), Theme.S(this, 18));
-        _folderButton.Bounds = new Rectangle(ClientSize.Width - pad - Theme.S(this, 114), top, Theme.S(this, 114), Theme.S(this, 32));
-        int titleW = Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width);
+        int btnH = Theme.S(this, 32);
+        int bx = ClientSize.Width - pad;
+        void PlaceTop(FlatButton b, int w)
+        {
+            if (!b.Visible) return;
+            b.Bounds = new Rectangle(bx - w, top, w, btnH);
+            bx -= w + Theme.S(this, 6);
+        }
+        PlaceTop(_folderButton, Theme.S(this, 114));
+        PlaceTop(_deleteButton, Theme.S(this, 86));
+        PlaceTop(_pinButton, Theme.S(this, 108));
+        int titleMax = Math.Max(Theme.S(this, 80), bx - pad - Theme.S(this, 42));
+        int titleW = Math.Min(titleMax, Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + Theme.S(this, 16)));
         // +14 logisch: Label-Innenabstand, damit der Titel nicht abgeschnitten wird ("Untit...")
-        _titleLabel.Bounds = new Rectangle(pad, top, Math.Max(Theme.S(this, 60), titleW + Theme.S(this, 16)), Theme.S(this, 28));
+        _titleLabel.Bounds = new Rectangle(pad, top, Math.Max(Theme.S(this, 60), titleW), Theme.S(this, 28));
         _nameButton.Bounds = new Rectangle(_titleLabel.Right + Theme.S(this, 6), top + Theme.S(this, 2), Theme.S(this, 30), Theme.S(this, 26));
+        _metaLabel.Bounds = new Rectangle(pad, top + Theme.S(this, 28), Math.Min(Theme.S(this, 660), Math.Max(Theme.S(this, 160), ClientSize.Width - pad * 2 - Theme.S(this, 330))), Theme.S(this, 18));
 
         int bodyTop = top + Theme.S(this, 54);
         int rightX = Theme.S(this, 694), rightW = ClientSize.Width - pad - rightX;
@@ -428,7 +562,7 @@ internal sealed class ClipViewerForm : Form
     {
         int vIdx = VideoStreamIndex;
         int w = 960, h = 540;
-        var p = new FfmpegMediaPlayer(_ffmpegPath, _clip.FilePath, vIdx, w, h, 30, loop: false, audioEnabled: !_probeMuteAudio, _clip.DurationSeconds, CurrentStems());
+        var p = new FfmpegMediaPlayer(_ffmpegPath, _source.Input, vIdx, w, h, 30, loop: false, audioEnabled: !_probeMuteAudio, _clip.DurationSeconds, CurrentStems(), _source.Headers);
         _player?.Dispose();
         _player = p;
         _surface.Player = p;
@@ -443,6 +577,12 @@ internal sealed class ClipViewerForm : Form
         _startingPlayback = true;
         try
         {
+            if (!_source.IsAvailable)
+            {
+                _exportStatus.Text = _source.Error ?? "The clip source is not available.";
+                _exportStatus.ForeColor = Theme.Amber;
+                return;
+            }
             if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
             {
                 _exportStatus.Text = "FFmpeg was not found – playback is unavailable.";
@@ -624,6 +764,11 @@ internal sealed class ClipViewerForm : Form
             SetExportStatus("FFmpeg was not found.", Theme.Red);
             return;
         }
+        if (!_source.IsAvailable)
+        {
+            SetExportStatus(_source.Error ?? "The clip source is not available.", Theme.Red);
+            return;
+        }
         // Audio-Only (Soundboard): Zeitbereich prüfen, bevor der Export startet
         bool audioOnly = IsAudioOnly;
         double rangeStart = 0, rangeEnd = _clip.DurationSeconds;
@@ -670,7 +815,7 @@ internal sealed class ClipViewerForm : Form
                     EndSeconds = rangeEnd,
                     BitrateKbps = 192
                 };
-                path = await ExportService.ExportAudioOnlyAsync(_ffmpegPath, _clip.FilePath, ClipTitles.DisplayTitle(_clip), _clip.Id, aopts);
+                path = await ExportService.ExportAudioOnlyAsync(_ffmpegPath, _source.Input, ClipTitles.DisplayTitle(_clip), _clip.Id, aopts, _source.Headers);
             }
             else
             {
@@ -683,7 +828,7 @@ internal sealed class ClipViewerForm : Form
                     AudioTracks = tracks,
                     AudioBitrateKbps = 192
                 };
-                path = await ExportService.ExportAsync(_ffmpegPath, _clip.FilePath, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts);
+                path = await ExportService.ExportAsync(_ffmpegPath, _source.Input, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts, _source.Headers);
             }
             _lastExportPath = path;
             _openFolderButton.Enabled = true;
@@ -721,6 +866,11 @@ internal sealed class ClipViewerForm : Form
 
     private void OpenInExplorer(string path)
     {
+        if (!File.Exists(path))
+        {
+            _host.SetToast("Clip is only in the cloud – save it to this PC first.", ToastKind.Warning, 4);
+            return;
+        }
         try
         {
             if (File.Exists(path)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
@@ -735,27 +885,37 @@ internal sealed class ClipViewerForm : Form
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         string newTitle = dlg.NewTitle;
         if (string.IsNullOrWhiteSpace(newTitle) || newTitle == _clip.Title) return;
+        bool cloudOnly = _clip.IsCloudOnly;
         bool wasPlaying = _player?.IsPlaying == true;
         double pos = _player?.PositionSeconds ?? 0;
-        StopAndDropPlayer();
+        if (!cloudOnly) StopAndDropPlayer();
         try
         {
-            var updated = await Task.Run(() => _host.Library.RetagAndRenameAsync(_clip, newTitle.Trim()));
+            var updated = await _host.RenameClipAsync(_clip, newTitle.Trim());
+            if (updated == null) return;
             _clip = updated;
             _ffmpegPath = _host.FfmpegPath;
+            ResolveSource();
             UpdateHeader();
-            CreatePlayer(pos, autoplay: wasPlaying);
-            UpdateTransport();
-            if (wasPlaying) _playButton.Text = "Pause";
-            _playButton.Icon = wasPlaying ? AppIcon.Stop : AppIcon.Play;
-            SetExportStatus("Title updated (MKV tag + file name).", Theme.Green);
+            if (cloudOnly)
+            {
+                SetExportStatus(_host.Settings.Cloud.Enabled ? "Rename queued for the cloud copy." : "Title updated.", Theme.Green);
+            }
+            else
+            {
+                CreatePlayer(pos, autoplay: wasPlaying);
+                UpdateTransport();
+                if (wasPlaying) _playButton.Text = "Pause";
+                _playButton.Icon = wasPlaying ? AppIcon.Stop : AppIcon.Play;
+                SetExportStatus(_host.Settings.Cloud.Enabled && _clip.IsCloud ? "Title updated (MKV tag + file name) – cloud copy is being renamed." : "Title updated (MKV tag + file name).", Theme.Green);
+            }
             _nameButton.Focus();
         }
         catch (Exception ex)
         {
             Log.Error("Renaming failed", ex);
             SetExportStatus("Renaming failed: " + ex.Message, Theme.Red);
-            try { CreatePlayer(pos, autoplay: false); UpdateTransport(); } catch { /* ignore */ }
+            try { if (!cloudOnly) { CreatePlayer(pos, autoplay: false); UpdateTransport(); } } catch { /* ignore */ }
         }
     }
 
@@ -773,7 +933,11 @@ internal sealed class ClipViewerForm : Form
         _mixDebounce.Stop();
         StopAndDropPlayer();
         base.OnFormClosing(e);
-        if (!e.Cancel) _tips.Dispose();
+        if (!e.Cancel)
+        {
+            _tips.Dispose();
+            try { _deleteMenu.Dispose(); } catch { /* ignore */ }
+        }
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

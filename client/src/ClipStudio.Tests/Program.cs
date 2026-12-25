@@ -1,6 +1,9 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using ClipStudio.Core;
@@ -57,6 +60,8 @@ internal static class Program
             await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
             await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
             await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
+            await RunTest("Cloud: settings/token, merge, presence/device filters, retention rules, clip sources", TestCloudLogic);
+            await RunTest("Cloud integration: client upload/list/thumb/stream/export/PATCH/DELETE + upload queue", TestCloudIntegration);
             await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
             await RunTest("Time text parsing (seconds / m:ss)", TestTimeText);
             await RunTest("Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range", TestAudioOnlyExport);
@@ -1216,6 +1221,375 @@ internal static class Program
         var own = mainLib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing");
         Equal(4, own.AudioTracks, "master clip has 4 audio tracks");
         Equal("0", string.Join(",", MediaCommands.BuildPreviewStems(own).Select(s => s.StreamIndex)), "master clip preview uses the mix track only");
+    }
+
+    private static async Task TestCloudLogic()
+    {
+        // --- settings normalisation & token protection ---
+        var def = AppSettings.CreateDefault();
+        Equal(false, def.Cloud.Enabled, "cloud off by default");
+        Equal("keepAll", def.Cloud.RetentionMode, "default retention keep everything");
+        Equal(true, def.Cloud.UseLanPreferentially, "LAN preferred by default");
+        Equal(true, def.Cloud.UseLanForUploads, "LAN uploads default on");
+        Equal(true, def.Cloud.UploadAuto, "auto upload default on");
+        var norm = AppSettings.CreateDefault();
+        norm.Cloud.RetentionMode = "CLOUDONLY";
+        norm.Cloud.RetentionDays = 0;
+        norm.Cloud.RetentionMaxGb = -5;
+        norm.Cloud.CacheMaxGb = 0;
+        norm.Normalize();
+        Equal("cloudOnly", norm.Cloud.RetentionMode, "retention mode normalized");
+        Equal(1, norm.Cloud.RetentionDays, "retention days clamped");
+        Equal(1, norm.Cloud.RetentionMaxGb, "max GB clamped");
+        Equal(1, norm.Cloud.CacheMaxGb, "cache GB clamped");
+
+        string token = "csd_" + new string('A', 43);
+        string stored = CloudToken.Protect(token);
+        Check(stored != token && stored.Length > 10, "device token is not stored in plain text");
+        Equal(token, CloudToken.Unprotect(stored), "token round trip");
+        Equal(string.Empty, CloudToken.Unprotect("not-a-token"), "invalid token decrypts to empty");
+
+        // --- merge: local+cloud, local only, tombstone, pending upload, cloud only ---
+        LibraryClip Make(string id, string title, DateTimeOffset recorded, long size = 1000) => new()
+        {
+            Id = id, Title = title, Monitors = "Main Monitor", RecordedAtUtc = recorded, DurationSeconds = 30, SizeBytes = size,
+            FileName = id + ".mkv", FilePath = Path.Combine(_dataDir, "clips", id + ".mkv"), Source = "clipstudio", Mode = "replay",
+            VideoTracks = 1, AudioTracks = 1, VideoTitles = "Main Monitor", AudioTitles = "Mix", VideoCodec = "h264", AudioCodec = "aac",
+            Width = 1920, Height = 1080, Fps = 60
+        };
+        var now = DateTimeOffset.UtcNow;
+        string sha = new string('a', 64);
+        string sha2 = new string('b', 64);
+        var localBoth = Make("a", "Named", now.AddHours(-1)); localBoth.Sha256 = sha;
+        var localOnly = Make("b", "Main Monitor", now.AddHours(-2));
+        var localTomb = Make("c", "Main Monitor", now.AddHours(-3));
+        var localPending = Make("d", "Main Monitor", now.AddHours(-4));
+        var cloudA = new CloudClipDto { Id = "a", Title = "Named", Sha256 = sha, DeviceName = "Desktop", UpdatedAt = "2026-01-01T00:00:00Z", RecordedAtUtc = now.AddHours(-1).ToString("o"), Monitors = "Main Monitor", Duration = 30 };
+        var cloudE = new CloudClipDto { Id = "e", Title = "Main Monitor", Monitors = "Main Monitor", Sha256 = sha2, DeviceName = "Laptop", UpdatedAt = "2026-01-02T00:00:00Z", RecordedAtUtc = now.AddHours(-5).ToString("o"), Duration = 45, VideoTracks = 1, AudioTracks = 1, Source = "clipstudio", Mode = "replay" };
+        string cacheFile = CloudPaths.IndexCacheFile(_dataDir);
+        Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
+        File.WriteAllText(cacheFile, JsonSerializer.Serialize(new { FetchedAtUtc = now, BaseUrl = "http://cloud.test", Clips = new[] { cloudA, cloudE }, Tombstones = new[] { "c" } }));
+        var state = new CloudLibraryState(_dataDir);
+        state.LoadCache();
+        Equal(2, state.Clips.Count, "cloud state loaded from cache");
+        Equal(false, state.Online, "cached state is offline until refreshed");
+
+        var merged = state.Merge([localBoth, localOnly, localTomb, localPending],
+            id => id == "d" ? (true, "Uploading 42%", (string?)null) : (false, null, null),
+            id => id == "a");
+        Equal(5, merged.Count, "merged clip count (4 local + 1 cloud-only)");
+        var ma = merged.First(c => c.Id == "a");
+        Check(ma.IsLocal && ma.IsCloud && !ma.IsCloudOnly && ma.CloudSha256 == sha && ma.DeviceName == "Desktop", "local+cloud clip carries both presences");
+        Equal("Renaming queued", ma.PendingState, "pending rename flagged on merged clip");
+        var mb = merged.First(c => c.Id == "b");
+        Check(mb.IsLocal && !mb.IsCloud && !mb.CloudTombstone && !mb.PendingUpload && !string.IsNullOrWhiteSpace(mb.DeviceName), "local-only clip");
+        var mc = merged.First(c => c.Id == "c");
+        Check(mc.IsLocal && !mc.IsCloud && mc.CloudTombstone, "cloud tombstone flagged on local replica");
+        var md = merged.First(c => c.Id == "d");
+        Check(md.IsLocal && !md.IsCloud && md.PendingUpload && md.PendingState == "Uploading 42%", "pending upload flagged");
+        var me = merged.First(c => c.Id == "e");
+        Check(me.IsCloudOnly && me.IsCloud && !me.IsLocal && me.DeviceName == "Laptop" && string.IsNullOrEmpty(me.FilePath), "cloud-only clip");
+        Equal("Untitled", ClipTitles.DisplayTitle(me), "auto title of cloud clip displays as Untitled");
+
+        // --- presence & device filters ---
+        Equal(4, new LibraryQuery { Presence = "local" }.Apply(merged).Count, "presence local");
+        Equal("e", string.Join(",", new LibraryQuery { Presence = "cloudOnly" }.Apply(merged).Select(c => c.Id)), "presence cloud only");
+        Equal("b,d", string.Join(",", new LibraryQuery { Presence = "notInCloud" }.Apply(merged).Select(c => c.Id).OrderBy(x => x)), "presence only on this PC excludes tombstones");
+        Equal("a", string.Join(",", new LibraryQuery { Presence = "both" }.Apply(merged).Select(c => c.Id)), "presence both");
+        Equal("a", string.Join(",", new LibraryQuery { Device = "desktop" }.Apply(merged).Select(c => c.Id)), "device filter case-insensitive");
+        Equal("c", string.Join(",", new LibraryQuery { Text = "removed from cloud" }.Apply(merged).Select(c => c.Id)), "search finds removed from cloud");
+        Equal("e", string.Join(",", new LibraryQuery { Text = "cloud only" }.Apply(merged).Select(c => c.Id)), "search finds cloud only");
+        Equal("Laptop", merged.First(c => c.Id == "e").DeviceName, "cloud clip device name");
+
+        // --- retention selection rules ---
+        LibraryClip MakeCloud(string id, string title, string cloudSha, DateTimeOffset recorded, long size = 1000) => new()
+        {
+            Id = id, Title = title, CloudSha256 = cloudSha, RecordedAtUtc = recorded, SizeBytes = size, IsCloud = true, IsCloudOnly = true, DeviceName = "Desktop"
+        };
+        var cloudMap = new Dictionary<string, LibraryClip>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["a"] = MakeCloud("a", "Named", sha, now),
+            ["pin"] = MakeCloud("pin", "Pinned", sha2, now),
+            ["h"] = MakeCloud("h", "Hash differs", new string('c', 64), now),
+            ["g"] = MakeCloud("g", "Local changed", new string('d', 64), now),
+            ["old"] = MakeCloud("old", "Old", new string('e', 64), now),
+            ["new"] = MakeCloud("new", "New", new string('f', 64), now),
+            ["big1"] = MakeCloud("big1", "Big old", new string('1', 64), now),
+            ["big2"] = MakeCloud("big2", "Big new", new string('2', 64), now)
+        };
+        static LibraryClip LocalFrom(string id, string title, string? localSha, bool pinned = false, DateTimeOffset? recorded = null, long size = 1000) => new()
+        {
+            Id = id, Title = title, Sha256 = localSha, Pinned = pinned, RecordedAtUtc = recorded ?? DateTimeOffset.UtcNow, SizeBytes = size,
+            FileName = id + ".mkv", FilePath = "X:\\clips\\" + id + ".mkv", Source = "clipstudio", Mode = "replay", VideoTracks = 1, AudioTracks = 1
+        };
+        var locals = new List<LibraryClip>
+        {
+            LocalFrom("a", "Named", sha),
+            LocalFrom("pin", "Pinned", sha2, pinned: true),
+            LocalFrom("h", "Hash differs", sha),
+            LocalFrom("g", "Local changed", new string('d', 64)),
+            LocalFrom("old", "Old", new string('e', 64), recorded: now.AddDays(-20)),
+            LocalFrom("new", "New", new string('f', 64), recorded: now.AddDays(-2)),
+            LocalFrom("big1", "Big old", new string('1', 64), recorded: now.AddDays(-11), size: 700L * 1024 * 1024),
+            LocalFrom("big2", "Big new", new string('2', 64), recorded: now.AddDays(-1), size: 700L * 1024 * 1024)
+        };
+        string? Verify(LibraryClip c) => c.Id == "g" ? new string('9', 64) : c.Sha256;
+        bool Pending(string id) => id == "new";
+
+        var cloudOnlyPolicy = new CloudSettings { Enabled = true, RetentionMode = "cloudOnly" };
+        var ev = RetentionService.SelectEvictions(locals, cloudMap, cloudOnlyPolicy, Pending, now, Verify);
+        // a + big1 + big2 are verified; pin is pinned; h cloud sha differs; g local hash changed; old/new have no cloud entry
+        Equal("old,big1,big2,a", string.Join(",", ev.Select(c => c.Id)), "cloud-only policy evicts only verified non-pinned clips (oldest first)");
+
+        var keepAll = new CloudSettings { Enabled = true, RetentionMode = "keepAll" };
+        Equal(0, RetentionService.SelectEvictions(locals, cloudMap, keepAll, Pending, now, Verify).Count, "keep everything evicts nothing");
+        var freeAll = RetentionService.SelectEvictions(locals, cloudMap, keepAll, Pending, now, Verify, freeUpAll: true);
+        Equal("old,big1,big2,a", string.Join(",", freeAll.Select(c => c.Id)), "free up local space evicts all verified non-pinned clips");
+
+        var daysPolicy = new CloudSettings { Enabled = true, RetentionMode = "days", RetentionDays = 10 };
+        var evDays = RetentionService.SelectEvictions(locals, cloudMap, daysPolicy, Pending, now, Verify);
+        Equal("old,big1", string.Join(",", evDays.Select(c => c.Id)), "days policy evicts verified clips older than N days (oldest first)");
+
+        var maxPolicy = new CloudSettings { Enabled = true, RetentionMode = "maxGb", RetentionMaxGb = 1 };
+        Equal("big1", string.Join(",", RetentionService.SelectEvictions(new[] { locals[6], locals[7] }, cloudMap, maxPolicy, _ => false, now, Verify).Select(c => c.Id)), "max GB evicts oldest verified clips until under the limit");
+        var pendingSkip = new CloudSettings { Enabled = true, RetentionMode = "cloudOnly" };
+        Equal(0, RetentionService.SelectEvictions(new[] { LocalFrom("a", "Named", sha) }, cloudMap, pendingSkip, _ => true, now, Verify).Count, "pending upload/patch blocks eviction");
+        Equal(0, RetentionService.SelectEvictions(new[] { LocalFrom("a", "Renamed elsewhere", sha) }, cloudMap, pendingSkip, _ => false, now, Verify).Count, "title mismatch blocks eviction");
+
+        // --- clip source resolver (local → cloud URL with bearer headers) ---
+        var appSettings = AppSettings.CreateDefault();
+        appSettings.Cloud.Enabled = true;
+        appSettings.Cloud.PublicUrl = "https://cloud.example.test";
+        appSettings.Cloud.DeviceToken = CloudToken.Protect(token);
+        var cloudOnlyClip = new LibraryClip { Id = "e", FilePath = "", IsCloudOnly = true, IsCloud = true };
+        var cloudSource = ClipSourceResolver.Resolve(appSettings, cloudOnlyClip, "http://192.168.1.50:8080");
+        Check(cloudSource.IsAvailable && cloudSource.IsRemote, "cloud-only clip resolves to a remote source");
+        Equal("http://192.168.1.50:8080/api/v1/clips/e/stream", cloudSource.Input, "cloud stream URL uses the resolved base URL");
+        Check(cloudSource.Headers != null && cloudSource.Headers.Contains("Bearer " + token) && cloudSource.Headers.EndsWith("\r\n"), "cloud stream headers carry the device token");
+        appSettings.Cloud.Enabled = false;
+        var disabledSource = ClipSourceResolver.Resolve(appSettings, cloudOnlyClip, "http://192.168.1.50:8080");
+        Check(!disabledSource.IsAvailable && !string.IsNullOrWhiteSpace(disabledSource.Error), "cloud-only clip unavailable when cloud is disabled");
+        string localFile = Path.Combine(_dataDir, "clips", "local-source-test.mkv");
+        File.WriteAllBytes(localFile, [1, 2, 3, 4]);
+        var localClip = new LibraryClip { Id = "loc", FilePath = localFile, IsCloudOnly = false, IsCloud = true };
+        var localSource = ClipSourceResolver.Resolve(appSettings, localClip, "http://192.168.1.50:8080");
+        Check(localSource.IsAvailable && !localSource.IsRemote && localSource.Input == localFile && localSource.Headers == null, "local replica always plays from disk");
+
+        // --- library.db migration: sha256 + pinned columns, MarkUploaded / SetPinned / DeleteLocalClip ---
+        string libDir = Path.Combine(_testRoot, "cloud-lib");
+        Directory.CreateDirectory(Path.Combine(libDir, "clips"));
+        string fakeName = "fake-clip.mkv";
+        File.WriteAllBytes(Path.Combine(libDir, "clips", fakeName), [1, 2, 3]);
+        var lib = new LibraryService(libDir, _ffmpeg, _ffprobe);
+        var fakeClip = new LibraryClip { Id = "fake", FileName = fakeName, FilePath = Path.Combine(libDir, "clips", fakeName), Title = "Fake", RecordedAtUtc = now, DurationSeconds = 1, Source = "clipstudio", Mode = "replay" };
+        lib.Upsert(fakeClip);
+        lib.MarkUploaded("fake", sha);
+        lib.SetPinned("fake", true);
+        var storedClip = lib.GetById("fake") ?? throw new TestFailure("fake clip missing");
+        Equal(sha, storedClip.Sha256, "sha256 stored in library.db");
+        Equal(true, storedClip.Pinned, "pinned stored in library.db");
+        lib.Upsert(fakeClip); // re-probe after rename/import must keep pin + verified hash
+        var afterUpsert = lib.GetById("fake")!;
+        Check(afterUpsert.Pinned && afterUpsert.Sha256 == sha, "upsert keeps pin and confirmed sha");
+        lib.SetPinned("fake", false);
+        Equal(false, lib.GetById("fake")!.Pinned, "unpin");
+        Check(lib.DeleteLocalClip("fake"), "DeleteLocalClip succeeds");
+        Check(!File.Exists(Path.Combine(libDir, "clips", fakeName)) && lib.GetById("fake") == null, "local clip file and row removed");
+        await Task.CompletedTask;
+    }
+
+    private static async Task TestCloudIntegration()
+    {
+        // Locate the built cloud server (skip when the server project was not built in this configuration).
+        string dir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string config = Directory.GetParent(dir)?.Name ?? "Debug";
+        string? root = dir;
+        while (!string.IsNullOrEmpty(root) && !File.Exists(Path.Combine(root, "ClipStudio.slnx")))
+            root = Directory.GetParent(root)?.FullName;
+        if (string.IsNullOrEmpty(root)) throw new SkipException("repository root not found");
+        string serverDll = Path.Combine(root, "server", "ClipStudio.Cloud", "bin", config, "net10.0", "ClipStudio.Cloud.dll");
+        if (!File.Exists(serverDll)) throw new SkipException("server build not found: " + serverDll);
+
+        string itRoot = Path.Combine(_testRoot, "cloud-it");
+        Directory.CreateDirectory(itRoot);
+        string clipsDir = Path.Combine(itRoot, "clips");
+        string appDir = Path.Combine(itRoot, "app");
+        Directory.CreateDirectory(clipsDir);
+        Directory.CreateDirectory(appDir);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        string baseUrl = $"http://127.0.0.1:{port}";
+
+        var psi = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(serverDll)!
+        };
+        psi.ArgumentList.Add(serverDll);
+        psi.Environment["ASPNETCORE_URLS"] = baseUrl;
+        psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
+        psi.Environment["CLIPSTUDIO__DATA_CLIPS"] = clipsDir;
+        psi.Environment["CLIPSTUDIO__DATA_APP"] = appDir;
+        psi.Environment["CLIPSTUDIO__BASEURL"] = baseUrl;
+        psi.Environment["CLIPSTUDIO__INSTANCE_NAME"] = "IT Cloud";
+        psi.Environment["CLIPSTUDIO__ADMIN_USER"] = "admin";
+        psi.Environment["CLIPSTUDIO__ADMIN_PASSWORD"] = "Integration-Test-Pass-123";
+        psi.Environment["CLIPSTUDIO__TRANSCODE"] = "cpu";
+        psi.Environment["CLIPSTUDIO__FFMPEG"] = _ffmpeg;
+        psi.Environment["CLIPSTUDIO__FFPROBE"] = _ffprobe;
+        var logs = new StringBuilder();
+        using var proc = new Process { StartInfo = psi };
+        proc.OutputDataReceived += (_, e) => { if (e.Data != null) lock (logs) logs.AppendLine(e.Data); };
+        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) lock (logs) logs.AppendLine(e.Data); };
+        proc.Start();
+        proc.BeginOutputReadLine();
+        proc.BeginErrorReadLine();
+        CloudClient? client = null;
+        CloudUploadQueue? queue = null;
+        try
+        {
+            using var probeHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            bool up = false;
+            while (DateTime.UtcNow < deadline)
+            {
+                if (proc.HasExited) throw new TestFailure("cloud server exited early: " + logs);
+                try
+                {
+                    var r = await probeHttp.GetAsync(baseUrl + "/api/v1/clips");
+                    if (r.StatusCode == HttpStatusCode.Unauthorized) { up = true; break; }
+                }
+                catch { /* not yet */ }
+                await Task.Delay(150);
+            }
+            if (!up) throw new TestFailure("cloud server did not become reachable: " + logs);
+
+            // Admin login + device creation via the public web API.
+            var cookies = new CookieContainer();
+            using var adminHttp = new HttpClient(new HttpClientHandler { CookieContainer = cookies, UseCookies = true }) { BaseAddress = new Uri(baseUrl) };
+            var loginResp = await adminHttp.PostAsync("/api/auth/login", new StringContent(JsonSerializer.Serialize(new { username = "admin", password = "Integration-Test-Pass-123" }), Encoding.UTF8, "application/json"));
+            Check(loginResp.IsSuccessStatusCode, "IT admin login");
+            using var loginDoc = JsonDocument.Parse(await loginResp.Content.ReadAsStringAsync());
+            string csrf = loginDoc.RootElement.GetProperty("csrf").GetString()!;
+            using var devReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/devices") { Content = new StringContent(JsonSerializer.Serialize(new { name = "Test PC" }), Encoding.UTF8, "application/json") };
+            devReq.Headers.TryAddWithoutValidation("X-CSRF", csrf);
+            var devResp = await adminHttp.SendAsync(devReq);
+            Check(devResp.IsSuccessStatusCode, "IT create device");
+            using var devDoc = JsonDocument.Parse(await devResp.Content.ReadAsStringAsync());
+            string token = devDoc.RootElement.GetProperty("token").GetString()!;
+
+            var settings = AppSettings.CreateDefault();
+            settings.Cloud.Enabled = true;
+            settings.Cloud.PublicUrl = baseUrl;
+            settings.Cloud.DeviceToken = CloudToken.Protect(token);
+            settings.Cloud.DeviceName = "Test PC";
+            client = new CloudClient(settings);
+            var test = await client.TestConnectionAsync();
+            Check(test.Ok, "TestConnectionAsync: " + test.Message);
+            Equal("IT Cloud", test.InstanceName, "connection test returns instance name");
+            Check((await client.ListAsync()).Clips.Count == 0, "fresh cloud list is empty");
+
+            // Generate a real clip and upload it through CloudClient (progress, SHA-256 verification).
+            string clipId = Guid.NewGuid().ToString("N");
+            string clipFile = Path.Combine(itRoot, "cloud-upload.mkv");
+            await RunFfmpegAsync([
+                "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                "-t", "2", "-map", "0:v:0", "-map", "1:a:0", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-metadata", "title=Main Monitor",
+                "-metadata", "CLIPSTUDIO_ID=" + clipId, "-metadata", "CLIPSTUDIO_DURATION=2", "-metadata", "CLIPSTUDIO_MODE=replay",
+                "-metadata", "CLIPSTUDIO_SOURCE=clipstudio", "-metadata", "CLIPSTUDIO_MONITORS=Main Monitor",
+                "-metadata", "CLIPSTUDIO_ENCODER=libx264", "-metadata:s:v:0", "title=Main Monitor", "-metadata:s:a:0", "title=Mix",
+                "-f", "matroska", clipFile
+            ], "IT clip generation");
+            string localSha = (await CloudHash.Sha256FileAsync(clipFile)).ToLowerInvariant();
+            double lastProgress = 0;
+            var dto = await client.UploadAsync(clipFile, clipId, new Progress<double>(p => lastProgress = Math.Max(lastProgress, p)));
+            Equal(clipId, dto.Id, "uploaded clip id");
+            Equal(localSha, dto.Sha256.ToLowerInvariant(), "server-confirmed sha256 matches local hash");
+            Check(lastProgress >= 99, $"upload progress reached 100 (got {lastProgress:0.0})");
+            var listed = await client.ListAsync();
+            Check(listed.Clips.Any(c => c.Id == clipId), "uploaded clip appears in cloud list");
+            var cloudItem = listed.Clips.First(c => c.Id == clipId);
+            Equal("Untitled", cloudItem.DisplayTitle, "auto title displays as Untitled in cloud DTO");
+            byte[]? thumb = await client.DownloadThumbAsync(clipId);
+            Check(thumb != null && thumb.Length > 500 && thumb[0] == 0xFF && thumb[1] == 0xD8, "cloud thumbnail downloaded as JPEG");
+
+            string downloaded = await client.DownloadClipAsync(clipId, Path.Combine(itRoot, "download.mkv"));
+            Check(File.Exists(downloaded) && new FileInfo(downloaded).Length == new FileInfo(clipFile).Length, "DownloadClipAsync returns the full MKV");
+            byte[] downloadedBytes = await File.ReadAllBytesAsync(downloaded);
+            byte[] uploadedBytes = await File.ReadAllBytesAsync(clipFile);
+            Check(downloadedBytes.SequenceEqual(uploadedBytes), "downloaded clip bytes equal uploaded bytes");
+
+            // Cloud-only clip playback/export source with bearer headers.
+            var mergedState = new CloudLibraryState(_dataDir);
+            // use a dedicated state so the shared cache is not polluted
+            mergedState = new CloudLibraryState(itRoot);
+            Directory.CreateDirectory(Path.Combine(itRoot, "cache", "cloud"));
+            File.WriteAllText(CloudPaths.IndexCacheFile(itRoot), JsonSerializer.Serialize(new { FetchedAtUtc = DateTimeOffset.UtcNow, BaseUrl = baseUrl, Clips = new[] { cloudItem }, Tombstones = Array.Empty<string>() }));
+            mergedState.LoadCache();
+            var cloudOnly = mergedState.Merge([]).FirstOrDefault(c => c.Id == clipId);
+            Check(cloudOnly != null && cloudOnly.IsCloudOnly, "cloud-only merge entry created");
+            var source = ClipSourceResolver.Resolve(settings, cloudOnly!, baseUrl);
+            Check(source.IsAvailable && source.IsRemote && source.Headers != null, "cloud-only clip resolves to authenticated stream URL");
+            string exportDir = Path.Combine(itRoot, "exports");
+            string exported = await ExportService.ExportAudioOnlyAsync(_ffmpeg, source.Input, "Cloud Test", clipId,
+                new AudioExportOptions
+                {
+                    OutputDirectory = exportDir, Format = AudioExportFormat.Wav, StartSeconds = 0, EndSeconds = 1.0,
+                    AudioTracks = [new ExportAudioTrack { StreamIndex = 0, Title = "Mix", Gain = 1.0, Enabled = true }]
+                }, source.Headers);
+            Check(File.Exists(exported) && new FileInfo(exported).Length > 50_000, "audio-only export from cloud URL works (" + exported + ")");
+
+            // Rename via PATCH → server retags MKV → updated title visible in list.
+            var patched = await client.PatchTitleAsync(clipId, "Cloud Renamed");
+            Equal("Cloud Renamed", patched.Title, "PATCH returns new title");
+            bool renamed = false;
+            for (int i = 0; i < 80; i++)
+            {
+                var l = await client.ListAsync();
+                var c = l.Clips.FirstOrDefault(x => x.Id == clipId);
+                if (c != null && c.Title == "Cloud Renamed" && !c.PendingRetag) { renamed = true; break; }
+                await Task.Delay(250);
+            }
+            Check(renamed, "server retag job completed and list shows new title");
+
+            // Upload queue integration: persistent queue → UploadCompleted event → clip in cloud.
+            string clip2Id = Guid.NewGuid().ToString("N");
+            string clip2File = Path.Combine(itRoot, "cloud-queue.mkv");
+            File.Copy(clipFile, clip2File);
+            // A different file name/content ID requires its own CLIPSTUDIO_ID tag: remux quickly with ffmpeg.
+            await RunFfmpegAsync(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", clipFile, "-map", "0", "-c", "copy", "-metadata", "CLIPSTUDIO_ID=" + clip2Id, "-f", "matroska", clip2File], "IT queue clip");
+            string queueRoot = Path.Combine(itRoot, "queue");
+            Directory.CreateDirectory(queueRoot);
+            queue = new CloudUploadQueue(() => settings, client, queueRoot);
+            var completed = new TaskCompletionSource<CloudUploadCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+            queue.UploadCompleted += e => { if (e.ClipId == clip2Id) completed.TrySetResult(e); };
+            queue.Enqueue(clip2File, clip2Id);
+            queue.Start();
+            var done = await completed.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            Equal(clip2Id, done.ClipId, "queued upload completed");
+            Equal((await CloudHash.Sha256FileAsync(clip2File)).ToLowerInvariant(), done.Sha256.ToLowerInvariant(), "queued upload confirmed sha256");
+            Check((await client.ListAsync()).Clips.Any(c => c.Id == clip2Id), "queued upload visible in cloud list");
+            Check(File.Exists(CloudPaths.UploadQueueFile(queueRoot)), "persistent queue file written");
+            queue.Stop();
+
+            // Delete (tombstone) via device token.
+            await client.DeleteClipAsync(clipId);
+            var afterDelete = await client.ListAsync();
+            Check(!afterDelete.Clips.Any(c => c.Id == clipId), "deleted clip no longer in active list");
+            Check(afterDelete.Deleted.Any(d => d.Id == clipId), "deleted clip listed as tombstone");
+            Console.WriteLine("       upload/list/thumb/stream/export/PATCH/DELETE + queue verified against the real server");
+        }
+        finally
+        {
+            try { queue?.Dispose(); } catch { /* ignore */ }
+            try { client?.Dispose(); } catch { /* ignore */ }
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            try { proc.WaitForExit(3000); } catch { /* ignore */ }
+        }
     }
 
     // ------------------------------------------------------------------ ffmpeg-Helfer

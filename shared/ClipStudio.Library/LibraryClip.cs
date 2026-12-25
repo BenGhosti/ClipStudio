@@ -37,6 +37,25 @@ public sealed class LibraryClip
     public string? OriginalPath { get; set; }
     public string ExtraJson { get; set; } = "{}";
 
+    // Local library bookkeeping (desktop DB only).
+    /// <summary>SHA-256 of the verified uploaded bytes (empty/unknown until uploaded and confirmed).</summary>
+    public string? Sha256 { get; set; }
+    /// <summary>Pinned clips are never evicted by the local retention policy.</summary>
+    public bool Pinned { get; set; }
+
+    // Two-medium cloud view state (not persisted in the local DB).
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsCloud { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsCloudOnly { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool CloudTombstone { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool PendingUpload { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? PendingState { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? CloudUpdatedAt { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? CloudSha256 { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? DeviceName { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public string? CloudError { get; set; }
+    /// <summary>True when this replica exists on this PC's local library (not a cloud-only entry).</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool IsLocal => !IsCloudOnly && !string.IsNullOrEmpty(FilePath);
+
     public DateTimeOffset RecordedAtLocal => RecordedAtUtc.ToOffset(TimeSpan.FromMinutes(RecordedOffsetMinutes));
 
     public string[] GetVideoTitleList() => SplitTitles(VideoTitles);

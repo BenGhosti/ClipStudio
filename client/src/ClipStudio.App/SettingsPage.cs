@@ -15,11 +15,11 @@ internal sealed class SettingsPage : Panel
     }
 
     private readonly MainForm _host;
-    private readonly DrawCard _storageCard, _hotkeyCard, _soundCard, _overlayCard, _generalCard, _setupCard;
+    private readonly DrawCard _storageCard, _hotkeyCard, _soundCard, _overlayCard, _generalCard, _setupCard, _cloudCard;
 
     private readonly DropdownBox _hotkeyKeyBox;
     private readonly ToggleSwitch _modCtrl, _modAlt, _modShift, _soundToggle, _overlayToggle, _autostartToggle;
-    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _storageManager, _encoderTest, _rebuildIndex, _setupButton;
+    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _storageManager, _encoderTest, _rebuildIndex, _setupButton, _cloudOpen;
     private readonly GainSlider _soundVolume;
     private readonly TextBox _overlayTextBox;
 
@@ -40,7 +40,8 @@ internal sealed class SettingsPage : Panel
         _overlayCard = MakeCard("OVERLAY");
         _generalCard = MakeCard("GENERAL & ENCODER");
         _setupCard = MakeCard("SETUP");
-        Controls.AddRange([_storageCard, _hotkeyCard, _soundCard, _overlayCard, _generalCard, _setupCard]);
+        _cloudCard = MakeCard("CLIPSTUDIO CLOUD");
+        Controls.AddRange([_storageCard, _hotkeyCard, _soundCard, _overlayCard, _generalCard, _setupCard, _cloudCard]);
 
         // Storage
         _storageSetup = new FlatButton { Text = "Change data folder / Setup…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
@@ -112,6 +113,12 @@ internal sealed class SettingsPage : Panel
         _setupCard.Controls.Add(_setupButton);
         _setupCard.Painter = PaintSetupCard;
 
+        // ClipStudio Cloud
+        _cloudOpen = new FlatButton { Text = "Cloud settings…", Icon = AppIcon.External, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _cloudOpen.Click += (_, _) => _host.OpenCloudSettings();
+        _cloudCard.Controls.Add(_cloudOpen);
+        _cloudCard.Painter = PaintCloudCard;
+
         RefreshFromSettings();
     }
 
@@ -126,7 +133,7 @@ internal sealed class SettingsPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_storageCard is null || _hotkeyCard is null || _soundCard is null || _overlayCard is null || _generalCard is null || _setupCard is null) return;
+        if (_storageCard is null || _hotkeyCard is null || _soundCard is null || _overlayCard is null || _generalCard is null || _setupCard is null || _cloudCard is null) return;
         int pad = Theme.S(this, 16), top = Theme.S(this, 8), gap = Theme.S(this, 10), colGap = Theme.S(this, 14);
         int colW = Math.Max(Theme.S(this, 380), (Width - pad * 2 - colGap) / 2);
         int lx = pad, rx = pad + colW + colGap;
@@ -137,7 +144,8 @@ internal sealed class SettingsPage : Panel
         y = top;
         _overlayCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 132)); y += _overlayCard.Height + gap;
         _generalCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 148)); y += _generalCard.Height + gap;
-        _setupCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 112));
+        _setupCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 112)); y += _setupCard.Height + gap;
+        _cloudCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 124));
         LayoutCardContents();
     }
 
@@ -146,7 +154,7 @@ internal sealed class SettingsPage : Panel
         // Während des Konstruktors löst Controls.Add bereits OnLayout aus, bevor alle Controls existieren.
         if (_storageSetup is null || _storageOpen is null || _storageManager is null || _hotkeyKeyBox is null || _modCtrl is null || _modAlt is null || _modShift is null ||
             _hotkeyApply is null || _soundToggle is null || _soundVolume is null || _soundPreview is null || _soundChoose is null || _soundDefault is null ||
-            _overlayToggle is null || _overlayTextBox is null || _overlayPreview is null || _autostartToggle is null || _encoderTest is null || _rebuildIndex is null || _setupButton is null)
+            _overlayToggle is null || _overlayTextBox is null || _overlayPreview is null || _autostartToggle is null || _encoderTest is null || _rebuildIndex is null || _setupButton is null || _cloudOpen is null)
             return;
         // Storage
         int cw = _storageCard.Width;
@@ -192,6 +200,9 @@ internal sealed class SettingsPage : Panel
 
         // Setup
         _setupButton.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 58), Theme.S(this, 226), Theme.S(this, 36));
+
+        // Cloud
+        _cloudOpen.Bounds = new Rectangle(Theme.S(this, 14), _cloudCard.Height - Theme.S(this, 36), Theme.S(this, 150), Theme.S(this, 28));
     }
 
     private int HoverHint { get; set; } = 326;
@@ -255,12 +266,59 @@ internal sealed class SettingsPage : Panel
         TextRenderer.DrawText(g, status, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 80), w, Theme.S(c, 20)), sc, Theme.LeftCenter);
     }
 
+    private void PaintCloudCard(Graphics g, DrawCard c)
+    {
+        int pad = Theme.S(c, 14), w = c.Width - pad * 2;
+        var s = _host.Settings.Cloud;
+        string line1, line2, line3;
+        Color line2Color = Theme.TextMuted;
+        if (!s.Enabled)
+        {
+            line1 = "Cloud mode: off";
+            line2 = "Turn it on to upload clips and browse the merged PC + cloud library.";
+            line3 = "The library stays local until cloud mode is enabled.";
+        }
+        else if (!s.IsConfigured)
+        {
+            line1 = "Cloud mode: on – not configured";
+            line2 = "Set the server URL and device token in Cloud settings.";
+            line3 = "Uploads wait until both are filled in.";
+            line2Color = Theme.Amber;
+        }
+        else
+        {
+            var snap = _host.CloudQueue.Snapshot();
+            if (_host.CloudIndex.Online)
+            {
+                line1 = $"Online: {_host.CloudIndex.InstanceName ?? "connected"} · {_host.CloudIndex.Clips.Count} clip(s) in cloud";
+                line2 = $"Retention: {s.RetentionModeLabel}";
+                line2Color = Theme.TextMuted;
+            }
+            else
+            {
+                line1 = "Cloud offline – showing local + cached clips";
+                line2 = string.IsNullOrWhiteSpace(_host.CloudIndex.LastError) ? "The server is not reachable." : _host.CloudIndex.LastError!;
+                line2Color = Theme.Amber;
+            }
+            string queue = snap.Uploads.Count > 0 || snap.PatchCount > 0
+                ? $"{snap.Uploads.Count} upload(s) queued · {snap.PatchCount} rename(s) queued"
+                : (s.UploadAuto ? "Upload auto: on" : "Upload auto: off");
+            line3 = $"Device: {s.DeviceName} · {queue}";
+        }
+        const TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+        TextRenderer.DrawText(g, line1, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 32), w - Theme.S(c, 150), Theme.S(c, 18)), Theme.Text, flags);
+        TextRenderer.DrawText(g, line2, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 51), w, Theme.S(c, 16)), line2Color, flags);
+        TextRenderer.DrawText(g, line3, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 68), w - Theme.S(c, 150), Theme.S(c, 16)), Theme.TextDim, flags);
+    }
+
+    public void RefreshCloudStatus() => _cloudCard?.Invalidate();
+
     private void PaintSetupCard(Graphics g, DrawCard c)
     {
         int pad = Theme.S(c, 14), w = c.Width - pad * 2;
         TextRenderer.DrawText(g, "Review data folder, sources, quality, hotkey, sound & overlay once more.", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 30), w, Theme.S(c, 20)), Theme.TextMuted, Theme.LeftCenter);
         int nx = Theme.S(c, 254);
-        TextRenderer.DrawText(g, "ClipStudio 2.0 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "ClipStudio 2.1 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 
     // ---------- Daten / Aktionen ----------
@@ -282,7 +340,7 @@ internal sealed class SettingsPage : Panel
         _autostartToggle.SetCheckedSilent(s.AutostartWithWindows);
         _loading = false;
         UpdateStorageInfo();
-        foreach (var c in new[] { _hotkeyCard, _soundCard, _overlayCard, _generalCard, _storageCard, _setupCard }) c.Invalidate();
+        foreach (var c in new[] { _hotkeyCard, _soundCard, _overlayCard, _generalCard, _storageCard, _setupCard, _cloudCard }) c.Invalidate();
     }
 
     public void UpdateStorageInfo()

@@ -2,7 +2,7 @@ using System.Globalization;
 
 namespace ClipStudio.Core;
 
-/// <summary>Filter- und Sortierkriterien der Bibliothek (Suche, Quelle, Titel-Art, Monitor, Reihenfolge).</summary>
+/// <summary>Filter- und Sortierkriterien der Bibliothek (Suche, Quelle, Titel-Art, Monitor, Presence, Gerät, Reihenfolge).</summary>
 public sealed class LibraryQuery
 {
     public string Text { get; set; } = string.Empty;
@@ -12,6 +12,10 @@ public sealed class LibraryQuery
     public string TitleKind { get; set; } = "all";
     /// <summary>all | none (Audio only) | monitor label (e.g. "Main Monitor")</summary>
     public string Monitor { get; set; } = "all";
+    /// <summary>all | local (This PC) | cloudOnly | notInCloud (Only on this PC) | both</summary>
+    public string Presence { get; set; } = "all";
+    /// <summary>all | device name (case-insensitive)</summary>
+    public string Device { get; set; } = "all";
     /// <summary>newest | oldest | title | largest | longest</summary>
     public string Sort { get; set; } = "newest";
 
@@ -30,6 +34,28 @@ public sealed class LibraryQuery
         else if (Monitor != "all")
         {
             if (!ClipTitles.SplitMonitors(c.Monitors).Any(m => string.Equals(m, Monitor, StringComparison.OrdinalIgnoreCase))) return false;
+        }
+
+        switch (Presence.ToLowerInvariant())
+        {
+            case "local":
+                if (!c.IsLocal) return false;
+                break;
+            case "cloudonly":
+                if (!c.IsCloudOnly) return false;
+                break;
+            case "notincloud":
+                if (c.IsCloud || c.CloudTombstone) return false;
+                break;
+            case "both":
+                if (!(c.IsLocal && c.IsCloud)) return false;
+                break;
+        }
+
+        if (Device != "all")
+        {
+            string dn = c.DeviceName ?? string.Empty;
+            if (!string.Equals(dn, Device, StringComparison.OrdinalIgnoreCase)) return false;
         }
 
         string q = Text.Trim();
@@ -60,11 +86,15 @@ public sealed class LibraryQuery
         {
             c.Title, ClipTitles.DisplayTitle(c), c.Monitors, c.SourceLabel, c.ModeLabel,
             c.OriginalFileName ?? string.Empty, c.FileName, c.ResolutionLabel, c.TracksLabel,
-            c.VideoCodec, c.AudioCodec,
+            c.VideoCodec, c.AudioCodec, c.DeviceName ?? string.Empty,
             local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
             local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             local.ToString("HH:mm", CultureInfo.InvariantCulture),
-            ClipTitles.IsUntitled(c) ? "untitled" : "named"
+            ClipTitles.IsUntitled(c) ? "untitled" : "named",
+            c.IsCloudOnly ? "cloud cloud only" : c.IsLocal ? "this pc local" : string.Empty,
+            c.IsCloud ? "cloud" : string.Empty,
+            c.CloudTombstone ? "removed from cloud" : string.Empty,
+            c.PendingUpload ? "uploading pending" : string.Empty
         };
         return string.Join(" ", parts.Where(p => !string.IsNullOrEmpty(p))).ToLowerInvariant();
     }

@@ -94,8 +94,11 @@ reverse proxy (body size/ranges/timeouts), backups, updates and troubleshooting.
   `HEAD/GET /api/v1/clips/{id}/stream`, `GET /api/v1/clips/{id}/thumb`, `GET /api/v1/clips/{id}/proxy`,
   `PATCH /api/v1/clips/{id}`, `DELETE /api/v1/clips/{id}`.
 
-## Not included yet
+## Desktop app cloud mode (M4)
 
-The desktop app's two-medium cloud mode (plan milestone M4: cloud settings, upload queue, merged library with
-presence badges, retention/pins, streaming playback) is not implemented; the server API and device tokens are ready
-for it.
+The Windows app (`client/`) connects to this server: **Settings → CLIPSTUDIO CLOUD → Cloud settings…** lets you enable
+cloud mode, enter public/LAN URLs and the device token (DPAPI-protected), test the connection, choose the local
+retention policy, upload all local clips or free up local space. Newly saved/imported clips upload automatically
+(persistent queue with retries and offline renames), the library shows the merged PC + cloud view with presence badges
+(This PC, Cloud, Cloud only, Only on this PC, Removed from cloud, Uploading x %), presence/device filters, pin/save to
+PC, streaming playback and export from the cloud, and cloud/local rename and delete actions. See the root README.

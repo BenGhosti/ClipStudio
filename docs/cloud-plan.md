@@ -4,9 +4,12 @@ Companion to [`cloud-sync.md`](cloud-sync.md) (concept & two-medium model). This
 frozen decisions, detailed specs (data model, API, web UI, container, client work packages), milestones and test
 checklists – precise enough to start implementation at any time.
 
-Status: **M0–M3 implemented** – shared library (`shared/ClipStudio.Library`), server foundation + data/API/jobs
+Status: **M0–M4 implemented** – shared library (`shared/ClipStudio.Library`), server foundation + data/API/jobs
 (`server/ClipStudio.Cloud`), web UI incl. mobile layout, shares, proxies, Docker Compose + Unraid notes
-(`server/deploy`). **Next: M4** (desktop app two-medium mode).
+(`server/deploy`), and the desktop app's two-medium cloud mode (Cloud settings dialog, persistent upload/rename
+queue, merged library with presence/device filters and pin, streaming playback/export with device-token headers,
+retention policies + "Free up local space…", offline cache). **Remaining: M5** – test round on the target Docker
+host with the real stack and final screenshots/acceptance run.
 
 ---
 

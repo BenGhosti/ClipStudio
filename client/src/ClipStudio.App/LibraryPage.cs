@@ -18,6 +18,7 @@ internal sealed class LibraryPage : Panel
         private readonly FlatButton _noteButton;
         private readonly FlatButton _renameButton;
         private readonly FlatButton _folderButton;
+        private readonly FlatButton _pinButton;
         private Image? _thumb;
         private bool _hoverCard;
         private bool _opening;
@@ -28,7 +29,7 @@ internal sealed class LibraryPage : Panel
         public bool IsHovered => _hoverCard || ClientRectangle.Contains(PointToClient(Cursor.Position));
         public bool Previewing { get; set; }
 
-        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, HoverStart, HoverEnd, PreviewSoundToggleRequested;
+        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, PinRequested, HoverStart, HoverEnd, PreviewSoundToggleRequested;
 
         public ClipCard(LibraryClip clip, ToolTip? tips)
         {
@@ -47,19 +48,33 @@ internal sealed class LibraryPage : Panel
             _renameButton.Click += (_, _) => RenameRequested?.Invoke(this, EventArgs.Empty);
             _folderButton = MakeIconButton(AppIcon.Folder);
             _folderButton.Click += (_, _) => FolderRequested?.Invoke(this, EventArgs.Empty);
+            _pinButton = MakeIconButton(AppIcon.Check);
+            _pinButton.Click += (_, _) => PinRequested?.Invoke(this, EventArgs.Empty);
             Controls.Add(_noteButton);
             Controls.Add(_renameButton);
             Controls.Add(_folderButton);
+            Controls.Add(_pinButton);
+            SetPinState(clip.Pinned, clip.IsCloudOnly);
 
             if (tips != null)
             {
-                string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}\nClick to open the viewer";
+                string where = clip.IsCloudOnly ? "Cloud only" : string.IsNullOrEmpty(clip.FilePath) ? "Cloud" : clip.FilePath;
+                string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{CloudLibraryState.DescribePresence(clip)}\n{where}\nClick to open the viewer";
+                if (!string.IsNullOrWhiteSpace(clip.DeviceName)) tip += $"\nDevice: {clip.DeviceName}";
                 if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
                 tips.SetToolTip(this, tip);
                 tips.SetToolTip(_noteButton, "Preview sound on/off (hover previews play audio when on)");
-                tips.SetToolTip(_renameButton, "Rename clip (MKV tag + file name)");
+                tips.SetToolTip(_renameButton, "Rename clip (updates MKV tag/name and the cloud copy)");
                 tips.SetToolTip(_folderButton, "Show clip in Explorer");
+                tips.SetToolTip(_pinButton, clip.IsCloudOnly ? "Save to this PC (download from cloud and pin)" : "Pin: keep on this PC (never evicted by the retention policy)");
             }
+        }
+
+        public void SetPinState(bool pinned, bool cloudOnly)
+        {
+            if (_pinButton.IsDisposed) return;
+            _pinButton.ForegroundOverride = pinned ? Theme.Accent : (cloudOnly ? Theme.Purple : Theme.TextDim);
+            _pinButton.Invalidate();
         }
 
         private static FlatButton MakeIconButton(AppIcon icon) => new()
@@ -108,13 +123,14 @@ internal sealed class LibraryPage : Panel
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            if (Surface is null || _renameButton is null || _folderButton is null || _noteButton is null) return;
+            if (Surface is null || _renameButton is null || _folderButton is null || _noteButton is null || _pinButton is null) return;
             Surface.Bounds = ImageRect;
             int b = Theme.S(this, 28), gap = Theme.S(this, 2);
             int y = Height - Theme.S(this, 8) - b - Theme.S(this, 5);
             int x = Width - Pad - b;
             _folderButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
             _renameButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
+            _pinButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
             _noteButton.Bounds = new Rectangle(x, y, b, b);
         }
 
@@ -189,6 +205,9 @@ internal sealed class LibraryPage : Panel
                 g.Restore(state);
             }
 
+            // Presence-Badges oben links im Bild (This PC / Cloud / Uploading / Only on this PC / Removed from cloud)
+            if (!Surface.Visible || !Previewing) DrawPresenceBadges(g, img);
+
             // Dauer-Badge unten rechts im Bild
             if (!Surface.Visible || !Previewing)
             {
@@ -226,6 +245,58 @@ internal sealed class LibraryPage : Panel
             TextRenderer.DrawText(g, hot ? "Click to open" : "", Theme.FontTiny, new Rectangle(tx, fy, _noteButton.Left - tx - Theme.S(this, 6), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
         }
 
+        private void DrawPresenceBadges(Graphics g, Rectangle img)
+        {
+            var badges = new List<(string Text, Color Color)>();
+            if (Clip.IsCloudOnly)
+            {
+                badges.Add(("Cloud only", Theme.Purple));
+                if (Clip.PendingUpload) badges.Add((Clip.PendingState ?? "Uploading…", Theme.Amber));
+            }
+            else
+            {
+                bool renaming = !string.IsNullOrEmpty(Clip.PendingState) && Clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase);
+                if (Clip.IsCloud)
+                {
+                    badges.Add(("This PC", Theme.Accent));
+                    badges.Add(("Cloud", Theme.Purple));
+                }
+                else if (Clip.CloudTombstone)
+                {
+                    badges.Add(("This PC", Theme.Accent));
+                    badges.Add(("Removed from cloud", Theme.Red));
+                }
+                else if (Clip.PendingUpload || renaming)
+                {
+                    badges.Add(("This PC", Theme.Accent));
+                }
+                else
+                {
+                    badges.Add(("Only on this PC", Theme.TextMuted));
+                }
+                if (Clip.PendingUpload) badges.Add((Clip.PendingState ?? "Uploading…", Theme.Amber));
+            }
+            if (!Clip.PendingUpload && !string.IsNullOrEmpty(Clip.PendingState) && Clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase))
+                badges.Add((Clip.PendingState, Theme.Amber));
+            if (badges.Count == 0) return;
+
+            int x = img.X + Theme.S(this, 6);
+            int y = img.Y + Theme.S(this, 6);
+            int maxX = img.Right - Theme.S(this, 6);
+            foreach (var (text, color) in badges)
+            {
+                var size = TextRenderer.MeasureText(text, Theme.FontTiny, new Size(400, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int w = size.Width + Theme.S(this, 18), h = Theme.S(this, 17);
+                if (x + w > maxX) break;
+                var rect = new RectangleF(x, y, w, h);
+                Theme.FillRound(g, Color.FromArgb(190, 5, 8, 12), rect, Theme.S(this, 6));
+                float dot = Theme.F(this, 4.5f);
+                using (var db = new SolidBrush(color)) g.FillEllipse(db, x + Theme.S(this, 5), y + (h - dot) / 2f, dot, dot);
+                TextRenderer.DrawText(g, text, Theme.FontTiny, new Rectangle(x + Theme.S(this, 12), y, w - Theme.S(this, 12), h), color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                x += w + Theme.S(this, 4);
+            }
+        }
+
         private static string CompactDuration(double seconds)
         {
             long t = Math.Max(0, (long)Math.Round(seconds));
@@ -241,16 +312,19 @@ internal sealed class LibraryPage : Panel
 
     private readonly MainForm _host;
     private readonly TextBox _searchBox;
-    private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _sortBox;
+    private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _sortBox;
     private readonly FlatButton _refreshButton;
     private readonly FlatButton _rebuildButton;
     private readonly Label _countLabel;
     private readonly FlowLayoutPanel _grid;
     private readonly Label _emptyLabel;
     private readonly ToolTip _tips;
+    private readonly List<(string Label, int X, int Width)> _filterLabels = [];
 
     private List<LibraryClip> _allClips = [];
     private readonly List<string> _monitorValues = ["all"];
+    private readonly List<string> _presenceValues = ["all", "local", "cloudOnly", "notInCloud", "both"];
+    private readonly List<string> _deviceValues = ["all"];
     private bool _syncing, _busy, _loadingMonitorOptions;
 
     // Hover-Vorschau
@@ -281,9 +355,13 @@ internal sealed class LibraryPage : Panel
         _titleBox.SelectedIndexChanged += (_, _) => ApplyFilter();
         _monitorBox = MakeFilterBox(["All monitors", "Audio only"]);
         _monitorBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
+        _presenceBox = MakeFilterBox(["All clips", "This PC", "Cloud only", "Only this PC", "PC + Cloud"]);
+        _presenceBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
+        _deviceBox = MakeFilterBox(["All devices"]);
+        _deviceBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
         _sortBox = MakeFilterBox(["Newest first", "Oldest first", "Title A–Z", "Largest first", "Longest first"]);
         _sortBox.SelectedIndexChanged += (_, _) => ApplyFilter();
-        Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _sortBox]);
+        Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _sortBox]);
 
         _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _refreshButton.Click += async (_, _) => await SyncAsync(true);
@@ -405,10 +483,51 @@ internal sealed class LibraryPage : Panel
     {
         if (IsDisposed) return;
         StopPreview();
-        try { _allClips = _host.Library.GetAll(); }
+        try { _allClips = _host.GetMergedLibraryClips(); }
         catch (Exception ex) { Log.Warn("Library could not be read", ex); _allClips = []; }
         UpdateMonitorOptions();
+        UpdateDeviceOptions();
         ApplyFilter();
+    }
+
+    private void UpdateDeviceOptions()
+    {
+        var devices = new List<string>();
+        foreach (var c in _allClips)
+        {
+            string? dn = c.DeviceName;
+            if (string.IsNullOrWhiteSpace(dn) && c.IsLocal && !c.IsCloudOnly) dn = Environment.MachineName;
+            if (!string.IsNullOrWhiteSpace(dn) && !devices.Contains(dn!, StringComparer.OrdinalIgnoreCase)) devices.Add(dn!);
+        }
+        devices.Sort(StringComparer.OrdinalIgnoreCase);
+        var values = new List<string> { "all" };
+        values.AddRange(devices);
+        if (values.SequenceEqual(_deviceValues, StringComparer.OrdinalIgnoreCase) && _deviceBox.Items.Count == values.Count) return;
+        string current = _deviceBox.SelectedIndex >= 0 && _deviceBox.SelectedIndex < _deviceValues.Count ? _deviceValues[_deviceBox.SelectedIndex] : "all";
+        _loadingMonitorOptions = true;
+        _deviceValues.Clear();
+        _deviceValues.AddRange(values);
+        var items = new List<string> { "All devices" };
+        items.AddRange(devices);
+        _deviceBox.SetItems(items, Math.Max(0, values.FindIndex(v => string.Equals(v, current, StringComparison.OrdinalIgnoreCase))));
+        _loadingMonitorOptions = false;
+    }
+
+    /// <summary>Updates presence/upload badges on existing cards without rebuilding the grid (called on queue progress).</summary>
+    public void RefreshCloudBadges()
+    {
+        if (IsDisposed || _grid is null || _grid.IsDisposed) return;
+        foreach (Control c in _grid.Controls)
+        {
+            if (c is not ClipCard card || card.IsDisposed) continue;
+            var st = _host.CloudQueue.GetStatus(card.Clip.Id);
+            string? previous = card.Clip.PendingState;
+            bool wasPending = card.Clip.PendingUpload;
+            card.Clip.PendingUpload = st.Pending;
+            card.Clip.PendingState = st.State;
+            card.Clip.CloudError = st.Error;
+            if (wasPending != st.Pending || previous != st.State) card.Invalidate();
+        }
     }
 
     private void UpdateMonitorOptions()
@@ -437,6 +556,8 @@ internal sealed class LibraryPage : Panel
         Source = _sourceBox.SelectedIndex switch { 1 => "clipstudio", 2 => "medal", 3 => "external", _ => "all" },
         TitleKind = _titleBox.SelectedIndex switch { 1 => "untitled", 2 => "named", _ => "all" },
         Monitor = _monitorBox.SelectedIndex >= 0 && _monitorBox.SelectedIndex < _monitorValues.Count ? _monitorValues[_monitorBox.SelectedIndex] : "all",
+        Presence = _presenceBox.SelectedIndex >= 0 && _presenceBox.SelectedIndex < _presenceValues.Count ? _presenceValues[_presenceBox.SelectedIndex] : "all",
+        Device = _deviceBox.SelectedIndex >= 0 && _deviceBox.SelectedIndex < _deviceValues.Count ? _deviceValues[_deviceBox.SelectedIndex] : "all",
         Sort = _sortBox.SelectedIndex switch { 1 => "oldest", 2 => "title", 3 => "largest", 4 => "longest", _ => "newest" }
     };
 
@@ -449,11 +570,12 @@ internal sealed class LibraryPage : Panel
         var list = filtered.Take(MaxCards).ToList();
         int total = _allClips.Count;
         int untitledCount = _allClips.Count(c => ClipTitles.IsUntitled(c));
-        bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all";
+        bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all" || query.Presence != "all" || query.Device != "all";
         if (total == 0) _countLabel.Text = "No clips in the library.";
         else
         {
             string left = filteredActive ? $"{filtered.Count} of {total} clips ({untitledCount} untitled)" : $"{total} clips · {untitledCount} untitled";
+            if (_host.Settings.Cloud.Enabled) left += $" · {CloudIndexSummary()}";
             if (filtered.Count > MaxCards) left += $" · showing the first {MaxCards} – use search/filters to narrow down";
             _countLabel.Text = left;
         }
@@ -470,6 +592,7 @@ internal sealed class LibraryPage : Panel
             card.OpenRequested += (_, _) => OpenViewer(captured);
             card.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
             card.FolderRequested += (_, _) => OpenClipInExplorer(captured);
+            card.PinRequested += (_, _) => _ = PinClipAsync(captured);
             card.PreviewSoundToggleRequested += (_, _) => TogglePreviewSound();
             card.HoverStart += (_, _) => OnCardHoverStart(card);
             card.HoverEnd += (_, _) => OnCardHoverEnd(card);
@@ -508,6 +631,13 @@ internal sealed class LibraryPage : Panel
         _grid.ResumeLayout(true);
     }
 
+    private string CloudIndexSummary()
+    {
+        if (!_host.Settings.Cloud.IsConfigured) return "cloud not configured";
+        if (!_host.CloudIndex.Online) return "cloud offline";
+        return _host.CloudIndex.Clips.Count + " in cloud";
+    }
+
     /// <summary>Lädt Vorschaubilder nur für sichtbare Karten (plus etwas Vorlauf) – wichtig bei großen Bibliotheken.</summary>
     private void LoadVisibleThumbs()
     {
@@ -526,19 +656,39 @@ internal sealed class LibraryPage : Panel
 
     private async Task LoadThumbAsync(ClipCard card)
     {
-        string? path = ThumbnailService.PathFor(AppPaths.DataDir, card.Clip);
-        bool cached = false;
-        try { cached = File.Exists(path) && new FileInfo(path).Length > 500; } catch { /* ignore */ }
-        if (!cached)
+        bool cloudOnly = card.Clip.IsCloudOnly || (!File.Exists(card.Clip.FilePath) && card.Clip.IsCloud);
+        string? path;
+        if (cloudOnly)
         {
-            try { await _thumbGate.WaitAsync(); } catch { return; }
-            try
+            path = CloudThumbs.FindCached(AppPaths.DataDir, card.Clip.Id, card.Clip.CloudUpdatedAt);
+            if (path == null)
             {
-                if (card.IsDisposed) return;
-                path = await Task.Run(() => ThumbnailService.EnsureAsync(card.Clip, AppPaths.DataDir, _host.FfmpegPath));
+                try { await _thumbGate.WaitAsync(); } catch { return; }
+                try
+                {
+                    if (card.IsDisposed) return;
+                    path = await CloudThumbs.EnsureAsync(_host.CloudApi, card.Clip, AppPaths.DataDir);
+                }
+                catch { path = null; }
+                finally { _thumbGate.Release(); }
             }
-            catch { path = null; }
-            finally { _thumbGate.Release(); }
+        }
+        else
+        {
+            path = ThumbnailService.PathFor(AppPaths.DataDir, card.Clip);
+            bool cached = false;
+            try { cached = File.Exists(path) && new FileInfo(path).Length > 500; } catch { /* ignore */ }
+            if (!cached)
+            {
+                try { await _thumbGate.WaitAsync(); } catch { return; }
+                try
+                {
+                    if (card.IsDisposed) return;
+                    path = await Task.Run(() => ThumbnailService.EnsureAsync(card.Clip, AppPaths.DataDir, _host.FfmpegPath));
+                }
+                catch { path = null; }
+                finally { _thumbGate.Release(); }
+            }
         }
         if (path == null) return;
         ApplyThumb(card, path);
@@ -575,14 +725,18 @@ internal sealed class LibraryPage : Panel
     {
         if (card.IsDisposed || card.Clip.VideoTracks <= 0) return;
         string ff = _host.FfmpegPath;
-        if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff) || !File.Exists(card.Clip.FilePath)) return;
+        if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff)) return;
+        var source = ClipSourceResolver.Resolve(_host.Settings, card.Clip, _host.CloudIndex.BaseUrl);
+        if (!source.IsAvailable) return;
+        // Avoid streaming huge remote clips for hover previews when offline.
+        if (source.IsRemote && !_host.CloudIndex.Online) return;
         StopPreview();
         try
         {
             bool sound = _host.Settings.PreviewSoundEnabled;
             // Mit Ton: ClipStudio-Master spielen ihren Mix (Spur 0), Medal-Multi-Track-Clips werden komplett gemischt.
             List<AudioMixStem>? stems = sound ? MediaCommands.BuildPreviewStems(card.Clip, 0.8) : null;
-            var p = new FfmpegMediaPlayer(ff, card.Clip.FilePath, 0, 384, 216, 24, loop: true, audioEnabled: sound && stems is { Count: > 0 }, card.Clip.DurationSeconds, stems);
+            var p = new FfmpegMediaPlayer(ff, source.Input, 0, 384, 216, 24, loop: true, audioEnabled: sound && stems is { Count: > 0 }, card.Clip.DurationSeconds, stems, source.Headers);
             card.Surface.Player = p;
             card.Surface.Visible = true;
             card.Previewing = true;
@@ -641,7 +795,7 @@ internal sealed class LibraryPage : Panel
     private void OpenViewer(LibraryClip clip)
     {
         StopPreview();
-        if (!File.Exists(clip.FilePath))
+        if (!clip.IsLocal && !clip.IsCloud)
         {
             _host.SetToast("Clip file not found – please refresh the library.", ToastKind.Warning, 4);
             ReloadFromLibrary();
@@ -655,6 +809,20 @@ internal sealed class LibraryPage : Panel
         _ = SyncAsync(false);
         _host.SettingsPageControl?.UpdateStorageInfo();
         _host.UpdateFreeSpace();
+        _ = _host.RefreshCloudAsync(false);
+    }
+
+    private async Task PinClipAsync(LibraryClip clip)
+    {
+        StopPreview();
+        if (clip.IsCloudOnly)
+        {
+            await _host.DownloadCloudClipAsync(clip);
+            ReloadFromLibrary();
+            return;
+        }
+        await _host.TogglePinAsync(clip);
+        ReloadFromLibrary();
     }
 
     private async Task RenameClipAsync(LibraryClip clip)
@@ -664,12 +832,14 @@ internal sealed class LibraryPage : Panel
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         string newTitle = dlg.NewTitle;
         if (string.IsNullOrWhiteSpace(newTitle)) return;
-        _host.SetToast("Updating title (MKV tag + file name) …", ToastKind.Info, 4);
+        bool cloudOnly = clip.IsCloudOnly;
+        _host.SetToast(cloudOnly ? "Renaming clip in the cloud …" : "Updating title (MKV tag + file name) …", ToastKind.Info, 4);
         try
         {
-            var updated = await Task.Run(() => _host.Library.RetagAndRenameAsync(clip, newTitle.Trim()));
+            var updated = await _host.RenameClipAsync(clip, newTitle.Trim());
             ReloadFromLibrary();
-            _host.SetToast($"Title changed: {ClipTitles.DisplayTitle(updated)}", ToastKind.Info, 4);
+            if (updated != null)
+                _host.SetToast(cloudOnly ? "Rename queued for the cloud copy." : $"Title changed: {ClipTitles.DisplayTitle(updated)}", ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
@@ -680,12 +850,14 @@ internal sealed class LibraryPage : Panel
 
     private void OpenClipInExplorer(LibraryClip clip)
     {
+        if (!clip.IsLocal || string.IsNullOrEmpty(clip.FilePath) || !File.Exists(clip.FilePath))
+        {
+            _host.SetToast("Clip is only in the cloud – save it to this PC first.", ToastKind.Warning, 4);
+            return;
+        }
         try
         {
-            if (File.Exists(clip.FilePath))
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{clip.FilePath}\"") { UseShellExecute = true });
-            else if (Directory.Exists(_host.Library.ClipsDir))
-                Process.Start(new ProcessStartInfo { FileName = _host.Library.ClipsDir, UseShellExecute = true });
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{clip.FilePath}\"") { UseShellExecute = true });
         }
         catch (Exception ex)
         {
@@ -700,24 +872,38 @@ internal sealed class LibraryPage : Panel
     {
         base.OnLayout(e);
         if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
-            _sourceBox is null || _titleBox is null || _monitorBox is null || _sortBox is null) return;
+            _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
         int h = Theme.S(this, 28);
-        _searchBox.Bounds = new Rectangle(pad, top + 1, Theme.S(this, 320), h);
+        int searchW = Math.Min(Theme.S(this, 320), Math.Max(Theme.S(this, 180), Width / 3));
+        _searchBox.Bounds = new Rectangle(pad, top + 1, searchW, h);
         int rx = Width - pad;
         _rebuildButton.Bounds = new Rectangle(rx - Theme.S(this, 196), top, Theme.S(this, 196), h); rx -= Theme.S(this, 202);
-        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 108), top, Theme.S(this, 108), h);
+        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 108), top, Theme.S(this, 108), h); rx -= Theme.S(this, 114);
+        _countLabel.Bounds = new Rectangle(pad + searchW + Theme.S(this, 12), top, Math.Max(Theme.S(this, 60), rx - (pad + searchW + Theme.S(this, 12))), h);
 
-        int fy = top + h + Theme.S(this, 6);
+        int fy = top + h + Theme.S(this, 8);
+        int labelH = Theme.S(this, 14);
         int fh = Theme.S(this, 27);
-        _sourceBox.Bounds = new Rectangle(pad + Theme.S(this, 48), fy, Theme.S(this, 142), fh);
-        _titleBox.Bounds = new Rectangle(pad + Theme.S(this, 246), fy, Theme.S(this, 128), fh);
-        _monitorBox.Bounds = new Rectangle(pad + Theme.S(this, 432), fy, Theme.S(this, 186), fh);
-        _sortBox.Bounds = new Rectangle(pad + Theme.S(this, 668), fy, Theme.S(this, 150), fh);
-        _countLabel.Bounds = new Rectangle(pad + Theme.S(this, 828), fy, Math.Max(Theme.S(this, 60), Width - pad - (pad + Theme.S(this, 828))), fh);
+        int gap = Theme.S(this, 8);
+        int avail = Width - pad * 2;
+        int colW = Math.Max(Theme.S(this, 90), (avail - gap * 5) / 6);
+        var filters = new (DropdownBox Box, string Label)[]
+        {
+            (_sourceBox, "Source"), (_titleBox, "Titles"), (_monitorBox, "Monitor"),
+            (_presenceBox, "Presence"), (_deviceBox, "Device"), (_sortBox, "Sort")
+        };
+        _filterLabels.Clear();
+        int x = pad;
+        foreach (var (box, label) in filters)
+        {
+            box.Bounds = new Rectangle(x, fy + labelH + Theme.S(this, 2), colW, fh);
+            _filterLabels.Add((label, x, colW));
+            x += colW + gap;
+        }
 
-        int gridTop = fy + fh + Theme.S(this, 8);
+        int gridTop = fy + labelH + Theme.S(this, 2) + fh + Theme.S(this, 8);
         _grid.Bounds = new Rectangle(pad, gridTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - gridTop - Theme.S(this, 8)));
         _emptyLabel.Bounds = _grid.Bounds;
     }
@@ -725,12 +911,11 @@ internal sealed class LibraryPage : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (_sourceBox is null) return;
-        void L(string t, int x) => TextRenderer.DrawText(e.Graphics, t, Theme.FontSmall, new Rectangle(x, _sourceBox.Top, Theme.S(this, 46), _sourceBox.Height), Theme.TextMuted, Theme.LeftCenter);
-        L("Source", _sourceBox.Left - Theme.S(this, 46));
-        L("Titles", _titleBox.Left - Theme.S(this, 44));
-        L("Monitor", _monitorBox.Left - Theme.S(this, 52));
-        L("Sort", _sortBox.Left - Theme.S(this, 32));
+        if (_sourceBox is null || _filterLabels.Count == 0) return;
+        foreach (var (label, x, w) in _filterLabels)
+        {
+            TextRenderer.DrawText(e.Graphics, label, Theme.FontTiny, new Rectangle(x + Theme.S(this, 1), _sourceBox.Top - Theme.S(this, 15), w, Theme.S(this, 14)), Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
     }
 
     protected override void Dispose(bool disposing)

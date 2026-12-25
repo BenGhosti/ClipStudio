@@ -378,6 +378,7 @@ internal sealed class ImportPage : Panel
                 if (outcome.Status == MedalImportStatus.Imported)
                 {
                     imported++;
+                    _host.OnClipCreated(outcome.Clip);
                     int n = imported;
                     if (n <= 8 || n % 10 == 0) AppendLog($"OK: {entry.RecordedAtLocal:yyyy-MM-dd HH:mm} | {entry.Title} -> {outcome.Clip!.FileName} ({UiFormat.FileSize(outcome.Clip.SizeBytes)})");
                 }

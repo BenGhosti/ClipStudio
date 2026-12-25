@@ -86,10 +86,10 @@ public static class ExportService
     /// Exportiert nur den Audio-Mix (Soundboard): Format WAV/MP3/OGG/FLAC/M4A, optional auf einen Zeitbereich
     /// [StartSeconds, EndSeconds] zugeschnitten. Dateiname: Titel_kurzID.ext im Zielordner.
     /// </summary>
-    public static async Task<string> ExportAudioOnlyAsync(string ffmpegPath, string sourceMkvPath, string title, string clipId, AudioExportOptions options)
+    public static async Task<string> ExportAudioOnlyAsync(string ffmpegPath, string sourceMkvPath, string title, string clipId, AudioExportOptions options, string? inputHeaders = null)
     {
         if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
-        if (!File.Exists(sourceMkvPath)) throw new FileNotFoundException("Source clip not found.", sourceMkvPath);
+        if (!CloudMediaInput.IsHttpUrl(sourceMkvPath) && !File.Exists(sourceMkvPath)) throw new FileNotFoundException("Source clip not found.", sourceMkvPath);
         string outDir = string.IsNullOrWhiteSpace(options.OutputDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
             : options.OutputDirectory;
@@ -118,6 +118,7 @@ public static class ExportService
             args.Add("-ss");
             args.Add(start.ToString("0.###", CultureInfo.InvariantCulture));
         }
+        if (!string.IsNullOrEmpty(inputHeaders)) args.AddRange(["-headers", inputHeaders]);
         args.AddRange(["-i", sourceMkvPath]);
         if (length.HasValue)
         {
@@ -161,10 +162,10 @@ public static class ExportService
         }
     }
 
-    public static async Task<string> ExportAsync(string ffmpegPath, string sourceMkvPath, string title, DateTimeOffset recordedAtLocal, string clipId, ExportOptions options)
+    public static async Task<string> ExportAsync(string ffmpegPath, string sourceMkvPath, string title, DateTimeOffset recordedAtLocal, string clipId, ExportOptions options, string? inputHeaders = null)
     {
         if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
-        if (!File.Exists(sourceMkvPath)) throw new FileNotFoundException("Source clip not found.", sourceMkvPath);
+        if (!CloudMediaInput.IsHttpUrl(sourceMkvPath) && !File.Exists(sourceMkvPath)) throw new FileNotFoundException("Source clip not found.", sourceMkvPath);
         string outDir = string.IsNullOrWhiteSpace(options.OutputDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
             : options.OutputDirectory;
@@ -180,9 +181,10 @@ public static class ExportService
 
         var args = new List<string>
         {
-            "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-i", sourceMkvPath
+            "-y", "-hide_banner", "-loglevel", "error", "-nostdin"
         };
+        if (!string.IsNullOrEmpty(inputHeaders)) args.AddRange(["-headers", inputHeaders]);
+        args.AddRange(["-i", sourceMkvPath]);
 
         // Video-Mapping
         if (options.AllVideoTracks)

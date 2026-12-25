@@ -15,8 +15,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
-    <Version>2.0.0</Version>
-    <FileVersion>2.0.0.0</FileVersion>
+    <Version>2.1.0</Version>
+    <FileVersion>2.1.0.0</FileVersion>
     <Product>ClipStudio</Product>
     <AssemblyTitle>ClipStudio – Clip Buffer, Continuous Recording &amp; MKV Library</AssemblyTitle>
     <Description>Lightweight Medal-style recorder: RAM clip buffer, continuous MKV recording, library, export and Medal import.</Description>

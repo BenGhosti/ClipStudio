@@ -60,6 +60,23 @@ public sealed class LibraryService
         return conn;
     }
 
+    private const string ClipsTableSql = """
+        CREATE TABLE IF NOT EXISTS clips (
+            id TEXT PRIMARY KEY, file_name TEXT NOT NULL, title TEXT NOT NULL, recorded_utc TEXT NOT NULL,
+            offset_min INTEGER NOT NULL, duration REAL NOT NULL, mode TEXT NOT NULL, source TEXT NOT NULL,
+            monitors TEXT NOT NULL, video_tracks INTEGER NOT NULL, audio_tracks INTEGER NOT NULL,
+            video_titles TEXT NOT NULL, audio_titles TEXT NOT NULL, video_codec TEXT NOT NULL,
+            audio_codec TEXT NOT NULL, encoder TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+            fps REAL NOT NULL, bitrate REAL NOT NULL, size_bytes INTEGER NOT NULL, mtime_ticks INTEGER NOT NULL,
+            medal_source_id TEXT, original_file_name TEXT, original_path TEXT,
+            extra_json TEXT NOT NULL DEFAULT '{}', updated_utc TEXT NOT NULL,
+            sha256 TEXT, pinned INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_clips_recorded ON clips(recorded_utc);
+        CREATE INDEX IF NOT EXISTS idx_clips_medal ON clips(medal_source_id);
+        CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+        """;
+
     private void EnsureSchema()
     {
         lock (_dbLock)
@@ -68,41 +85,9 @@ public sealed class LibraryService
             {
                 using var conn = Open();
                 using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    CREATE TABLE IF NOT EXISTS clips (
-                        id TEXT PRIMARY KEY,
-                        file_name TEXT NOT NULL,
-                        title TEXT NOT NULL,
-                        recorded_utc TEXT NOT NULL,
-                        offset_min INTEGER NOT NULL,
-                        duration REAL NOT NULL,
-                        mode TEXT NOT NULL,
-                        source TEXT NOT NULL,
-                        monitors TEXT NOT NULL,
-                        video_tracks INTEGER NOT NULL,
-                        audio_tracks INTEGER NOT NULL,
-                        video_titles TEXT NOT NULL,
-                        audio_titles TEXT NOT NULL,
-                        video_codec TEXT NOT NULL,
-                        audio_codec TEXT NOT NULL,
-                        encoder TEXT NOT NULL,
-                        width INTEGER NOT NULL,
-                        height INTEGER NOT NULL,
-                        fps REAL NOT NULL,
-                        bitrate REAL NOT NULL,
-                        size_bytes INTEGER NOT NULL,
-                        mtime_ticks INTEGER NOT NULL,
-                        medal_source_id TEXT,
-                        original_file_name TEXT,
-                        original_path TEXT,
-                        extra_json TEXT NOT NULL DEFAULT '{}',
-                        updated_utc TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_clips_recorded ON clips(recorded_utc);
-                    CREATE INDEX IF NOT EXISTS idx_clips_medal ON clips(medal_source_id);
-                    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-                    """;
+                cmd.CommandText = ClipsTableSql;
                 cmd.ExecuteNonQuery();
+                EnsureColumns(conn);
             }
             catch (Exception ex)
             {
@@ -112,23 +97,33 @@ public sealed class LibraryService
                 try { if (File.Exists(_dbPath)) File.Delete(_dbPath); } catch { /* egal */ }
                 using var conn = Open();
                 using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    CREATE TABLE IF NOT EXISTS clips (
-                        id TEXT PRIMARY KEY, file_name TEXT NOT NULL, title TEXT NOT NULL, recorded_utc TEXT NOT NULL,
-                        offset_min INTEGER NOT NULL, duration REAL NOT NULL, mode TEXT NOT NULL, source TEXT NOT NULL,
-                        monitors TEXT NOT NULL, video_tracks INTEGER NOT NULL, audio_tracks INTEGER NOT NULL,
-                        video_titles TEXT NOT NULL, audio_titles TEXT NOT NULL, video_codec TEXT NOT NULL,
-                        audio_codec TEXT NOT NULL, encoder TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-                        fps REAL NOT NULL, bitrate REAL NOT NULL, size_bytes INTEGER NOT NULL, mtime_ticks INTEGER NOT NULL,
-                        medal_source_id TEXT, original_file_name TEXT, original_path TEXT,
-                        extra_json TEXT NOT NULL DEFAULT '{}', updated_utc TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_clips_recorded ON clips(recorded_utc);
-                    CREATE INDEX IF NOT EXISTS idx_clips_medal ON clips(medal_source_id);
-                    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-                    """;
+                cmd.CommandText = ClipsTableSql;
                 cmd.ExecuteNonQuery();
             }
+        }
+    }
+
+    /// <summary>Schema-Migration: ergänzt Spalten, die in älteren library.db-Dateien fehlen.</summary>
+    private static void EnsureColumns(SqliteConnection conn)
+    {
+        var cols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var info = conn.CreateCommand())
+        {
+            info.CommandText = "PRAGMA table_info(clips);";
+            using var r = info.ExecuteReader();
+            while (r.Read()) cols.Add(r.GetString(1));
+        }
+        if (!cols.Contains("sha256"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE clips ADD COLUMN sha256 TEXT;";
+            alter.ExecuteNonQuery();
+        }
+        if (!cols.Contains("pinned"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE clips ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
         }
     }
 
@@ -147,10 +142,10 @@ public sealed class LibraryService
         cmd.CommandText = """
             INSERT INTO clips (id, file_name, title, recorded_utc, offset_min, duration, mode, source, monitors,
                 video_tracks, audio_tracks, video_titles, audio_titles, video_codec, audio_codec, encoder,
-                width, height, fps, bitrate, size_bytes, mtime_ticks, medal_source_id, original_file_name, original_path, extra_json, updated_utc)
+                width, height, fps, bitrate, size_bytes, mtime_ticks, medal_source_id, original_file_name, original_path, extra_json, updated_utc, sha256, pinned)
             VALUES ($id, $file_name, $title, $recorded_utc, $offset_min, $duration, $mode, $source, $monitors,
                 $video_tracks, $audio_tracks, $video_titles, $audio_titles, $video_codec, $audio_codec, $encoder,
-                $width, $height, $fps, $bitrate, $size_bytes, $mtime_ticks, $medal_source_id, $original_file_name, $original_path, $extra_json, $updated_utc)
+                $width, $height, $fps, $bitrate, $size_bytes, $mtime_ticks, $medal_source_id, $original_file_name, $original_path, $extra_json, $updated_utc, $sha256, $pinned)
             ON CONFLICT(id) DO UPDATE SET
                 file_name=excluded.file_name, title=excluded.title, recorded_utc=excluded.recorded_utc, offset_min=excluded.offset_min,
                 duration=excluded.duration, mode=excluded.mode, source=excluded.source, monitors=excluded.monitors,
@@ -158,7 +153,8 @@ public sealed class LibraryService
                 audio_titles=excluded.audio_titles, video_codec=excluded.video_codec, audio_codec=excluded.audio_codec,
                 encoder=excluded.encoder, width=excluded.width, height=excluded.height, fps=excluded.fps, bitrate=excluded.bitrate,
                 size_bytes=excluded.size_bytes, mtime_ticks=excluded.mtime_ticks, medal_source_id=excluded.medal_source_id,
-                original_file_name=excluded.original_file_name, original_path=excluded.original_path, extra_json=excluded.extra_json, updated_utc=excluded.updated_utc;
+                original_file_name=excluded.original_file_name, original_path=excluded.original_path, extra_json=excluded.extra_json, updated_utc=excluded.updated_utc,
+                sha256=CASE WHEN excluded.sha256 IS NOT NULL AND excluded.sha256 <> '' THEN excluded.sha256 ELSE sha256 END;
             """;
         cmd.Parameters.AddWithValue("$id", c.Id);
         cmd.Parameters.AddWithValue("$file_name", c.FileName);
@@ -187,7 +183,62 @@ public sealed class LibraryService
         cmd.Parameters.AddWithValue("$original_path", (object?)c.OriginalPath ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$extra_json", string.IsNullOrWhiteSpace(c.ExtraJson) ? "{}" : c.ExtraJson);
         cmd.Parameters.AddWithValue("$updated_utc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$sha256", (object?)c.Sha256 ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$pinned", c.Pinned ? 1 : 0);
         cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Stores the SHA-256 of the bytes that the cloud server confirmed for this clip.</summary>
+    public void MarkUploaded(string clipId, string sha256)
+    {
+        lock (_dbLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE clips SET sha256=$sha WHERE id=$id;";
+            cmd.Parameters.AddWithValue("$sha", sha256);
+            cmd.Parameters.AddWithValue("$id", clipId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public void SetPinned(string clipId, bool pinned)
+    {
+        lock (_dbLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE clips SET pinned=$p WHERE id=$id;";
+            cmd.Parameters.AddWithValue("$p", pinned ? 1 : 0);
+            cmd.Parameters.AddWithValue("$id", clipId);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>Removes the local replica (file, thumbnails and library row) – used by eviction and "Remove from this PC".</summary>
+    public bool DeleteLocalClip(string clipId)
+    {
+        var clip = GetById(clipId);
+        if (clip == null) return false;
+        string path = Path.Combine(_clipsDir, clip.FileName);
+        try { if (File.Exists(path)) File.Delete(path); }
+        catch (Exception ex) { Log.Warn("Local clip file could not be deleted: " + path, ex); return false; }
+        ThumbnailService.DeleteForClip(_dataDir, clipId);
+        try
+        {
+            string cloudCache = Path.Combine(_dataDir, "cache", "cloud", "playback", clipId + ".mkv");
+            if (File.Exists(cloudCache)) File.Delete(cloudCache);
+        }
+        catch { /* ignore */ }
+        lock (_dbLock)
+        {
+            using var conn = Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM clips WHERE id=$id;";
+            cmd.Parameters.AddWithValue("$id", clipId);
+            cmd.ExecuteNonQuery();
+        }
+        return true;
     }
 
     /// <summary>Synchronisiert die DB mit den MKV-Dateien im clips-Ordner (inkrementell, ohne erneutes ffprobe bei unveränderten Dateien).</summary>
@@ -373,38 +424,45 @@ public sealed class LibraryService
 
     private static LibraryClip ReadRow(SqliteDataReader r)
     {
+        static string Str(SqliteDataReader rd, string name) { int i = rd.GetOrdinal(name); return rd.IsDBNull(i) ? string.Empty : rd.GetString(i); }
+        static string? StrN(SqliteDataReader rd, string name) { int i = rd.GetOrdinal(name); return rd.IsDBNull(i) ? null : rd.GetString(i); }
+        static int Int(SqliteDataReader rd, string name) { int i = rd.GetOrdinal(name); return rd.IsDBNull(i) ? 0 : rd.GetInt32(i); }
+        static double Dbl(SqliteDataReader rd, string name) { int i = rd.GetOrdinal(name); return rd.IsDBNull(i) ? 0 : rd.GetDouble(i); }
+        static long Lng(SqliteDataReader rd, string name) { int i = rd.GetOrdinal(name); return rd.IsDBNull(i) ? 0 : rd.GetInt64(i); }
         DateTimeOffset utc;
-        if (!DateTimeOffset.TryParse(r.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utc))
+        if (!DateTimeOffset.TryParse(Str(r, "recorded_utc"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utc))
             utc = DateTimeOffset.UtcNow;
         return new LibraryClip
         {
-            Id = r.GetString(0),
-            FileName = r.GetString(1),
-            FilePath = Path.Combine(r.GetString(1)), // wird vom Aufrufer ergänzt? nein: nur Dateiname; Aufrufer kennt ClipsDir
-            Title = r.GetString(2),
+            Id = Str(r, "id"),
+            FileName = Str(r, "file_name"),
+            FilePath = string.Empty,
+            Title = Str(r, "title"),
             RecordedAtUtc = utc,
-            RecordedOffsetMinutes = r.GetInt32(4),
-            DurationSeconds = r.GetDouble(5),
-            Mode = r.GetString(6),
-            Source = r.GetString(7),
-            Monitors = r.GetString(8),
-            VideoTracks = r.GetInt32(9),
-            AudioTracks = r.GetInt32(10),
-            VideoTitles = r.GetString(11),
-            AudioTitles = r.GetString(12),
-            VideoCodec = r.GetString(13),
-            AudioCodec = r.GetString(14),
-            Encoder = r.GetString(15),
-            Width = r.GetInt32(16),
-            Height = r.GetInt32(17),
-            Fps = r.GetDouble(18),
-            BitrateMbps = r.GetDouble(19),
-            SizeBytes = r.GetInt64(20),
-            MtimeUtcTicks = r.GetInt64(21),
-            MedalSourceId = r.IsDBNull(22) ? null : r.GetString(22),
-            OriginalFileName = r.IsDBNull(23) ? null : r.GetString(23),
-            OriginalPath = r.IsDBNull(24) ? null : r.GetString(24),
-            ExtraJson = r.IsDBNull(25) ? "{}" : r.GetString(25)
+            RecordedOffsetMinutes = Int(r, "offset_min"),
+            DurationSeconds = Dbl(r, "duration"),
+            Mode = Str(r, "mode"),
+            Source = Str(r, "source"),
+            Monitors = Str(r, "monitors"),
+            VideoTracks = Int(r, "video_tracks"),
+            AudioTracks = Int(r, "audio_tracks"),
+            VideoTitles = Str(r, "video_titles"),
+            AudioTitles = Str(r, "audio_titles"),
+            VideoCodec = Str(r, "video_codec"),
+            AudioCodec = Str(r, "audio_codec"),
+            Encoder = Str(r, "encoder"),
+            Width = Int(r, "width"),
+            Height = Int(r, "height"),
+            Fps = Dbl(r, "fps"),
+            BitrateMbps = Dbl(r, "bitrate"),
+            SizeBytes = Lng(r, "size_bytes"),
+            MtimeUtcTicks = Lng(r, "mtime_ticks"),
+            MedalSourceId = StrN(r, "medal_source_id"),
+            OriginalFileName = StrN(r, "original_file_name"),
+            OriginalPath = StrN(r, "original_path"),
+            ExtraJson = Str(r, "extra_json") is { Length: > 0 } extra ? extra : "{}",
+            Sha256 = StrN(r, "sha256"),
+            Pinned = Int(r, "pinned") != 0
         };
     }
 

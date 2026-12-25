@@ -30,6 +30,11 @@ internal sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 33 };
     private readonly System.Windows.Forms.Timer _monitorTimer = new() { Interval = 1500 };
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer _cloudTimer = new() { Interval = 20000 };
+    private bool _cloudRefreshing;
+    private bool _cloudWasOffline;
+    private DateTime _lastRetentionUtc = DateTime.MinValue;
+    private CloudSettingsDialog? _cloudDialog;
 
     private Icon? _appIcon;
     private int _activeTab;
@@ -61,6 +66,9 @@ internal sealed class MainForm : Form
     internal LibraryService Library { get; private set; }
     internal List<MonitorInfo> Monitors { get; private set; }
     internal ClipSoundService ClipSound { get; } = new();
+    internal CloudClient CloudApi { get; private set; } = null!;
+    internal CloudLibraryState CloudIndex { get; private set; } = null!;
+    internal CloudUploadQueue CloudQueue { get; private set; } = null!;
 
     internal CapturePage CapturePageControl { get; private set; } = null!;
     internal LibraryPage LibraryPageControl { get; private set; } = null!;
@@ -80,6 +88,11 @@ internal sealed class MainForm : Form
         FfprobePath = FfmpegLocator.FindFfprobe() ?? string.Empty;
         Monitors = DxgiMonitorEnumerator.GetMonitors();
         Library = new LibraryService(AppPaths.DataDir, FfmpegPath, FfprobePath);
+        CloudApi = new CloudClient(Settings);
+        CloudIndex = new CloudLibraryState(AppPaths.DataDir);
+        CloudIndex.LoadCache();
+        CloudQueue = new CloudUploadQueue(() => Settings, CloudApi, AppPaths.DataDir);
+        WireCloudQueue();
 
         Text = "ClipStudio – Continuous Recording, Clip Buffer & Library";
         AutoScaleMode = AutoScaleMode.None;
@@ -126,8 +139,16 @@ internal sealed class MainForm : Form
         _uiTimer.Tick += OnUiTick;
         _monitorTimer.Tick += OnMonitorTick;
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Settings.Save(); };
+        _cloudTimer.Tick += OnCloudTimerTick;
         _uiTimer.Start();
         _monitorTimer.Start();
+    }
+
+    private void WireCloudQueue()
+    {
+        CloudQueue.Changed += () => RunOnUi(OnCloudQueueChanged);
+        CloudQueue.UploadCompleted += e => RunOnUi(() => _ = HandleCloudUploadCompletedAsync(e));
+        CloudQueue.PatchCompleted += e => RunOnUi(() => _ = HandleCloudPatchCompletedAsync(e));
     }
 
     protected override bool ShowWithoutActivation => _probeNoActivate;
@@ -182,6 +203,7 @@ internal sealed class MainForm : Form
             SetToast($"Hotkey {HotkeyDisplay} is already in use – please change it in Settings.", ToastKind.Warning, 7);
         }
         StartInitialLibrarySync();
+        StartCloudIfEnabled();
     }
 
     private void StartInitialLibrarySync()
@@ -364,6 +386,7 @@ internal sealed class MainForm : Form
             else
                 SetToast($"Clip saved: {result.Title} · {UiFormat.DurationShort(result.DurationSeconds)} · {UiFormat.FileSize(result.SizeBytes)}", ToastKind.Info, 5);
             if (clip == null) Log.Warn("Saved clip could not be added to the library: " + result.MkvPath);
+            else OnClipCreated(clip);
         }
         catch (Exception ex)
         {
@@ -594,6 +617,7 @@ internal sealed class MainForm : Form
             BuildPages(0);
             _initialSyncStarted = false;
             StartInitialLibrarySync();
+            ReinitCloudForDataDir();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
             SetToast("Setup applied – data folder: " + AppPaths.DataDir, ToastKind.Info, 5);
@@ -628,6 +652,7 @@ internal sealed class MainForm : Form
         {
             AppPaths.SetDataDir(newDir);
             Library = new LibraryService(AppPaths.DataDir, FfmpegPath, FfprobePath);
+            ReinitCloudForDataDir();
             LibraryPageControl?.ReloadFromLibrary();
             LibraryPageControl?.TriggerSync();
             SettingsPageControl?.RefreshFromSettings();
@@ -639,6 +664,408 @@ internal sealed class MainForm : Form
         {
             ShowStartError("Data folder could not be changed", ex);
         }
+    }
+
+    // ------------------------------------------------------------------ ClipStudio Cloud
+
+    private void StartCloudIfEnabled()
+    {
+        if (!Settings.Cloud.IsConfigured)
+        {
+            UpdateFooterCloud();
+            return;
+        }
+        CloudQueue.Start();
+        if (!_cloudTimer.Enabled) _cloudTimer.Start();
+        _ = RefreshCloudAsync(false);
+        _ = RunRetentionAsync(false);
+    }
+
+    private async void OnCloudTimerTick(object? sender, EventArgs e)
+    {
+        if (!Settings.Cloud.IsConfigured) return;
+        await RefreshCloudAsync(false);
+        if ((DateTime.UtcNow - _lastRetentionUtc).TotalMinutes >= 15)
+            await RunRetentionAsync(false);
+    }
+
+    internal async Task RefreshCloudAsync(bool manual)
+    {
+        if (!Settings.Cloud.IsConfigured)
+        {
+            CloudIndex.MarkOffline("Cloud is not configured.");
+            ReloadMergedUi();
+            return;
+        }
+        if (_cloudRefreshing) return;
+        _cloudRefreshing = true;
+        bool ok = false;
+        string? err = null;
+        try
+        {
+            ok = await CloudIndex.RefreshAsync(CloudApi);
+            err = CloudIndex.LastError;
+        }
+        catch (Exception ex)
+        {
+            err = ex.Message;
+            CloudIndex.MarkOffline(err);
+        }
+        finally
+        {
+            _cloudRefreshing = false;
+        }
+        RunOnUi(() =>
+        {
+            if (IsDisposed) return;
+            ReloadMergedUi();
+            UpdateFooterCloud();
+            SettingsPageControl?.RefreshCloudStatus();
+            _cloudDialog?.RefreshStatus();
+            if (manual || (ok && _cloudWasOffline))
+                SetToast(ok ? $"Cloud library updated ({CloudIndex.Clips.Count} clip(s))." : "Cloud refresh failed: " + err, ok ? ToastKind.Info : ToastKind.Warning, 4);
+            else if (!ok && !_cloudWasOffline)
+                SetToast("Cloud not reachable – showing local + cached clips.", ToastKind.Warning, 5);
+            _cloudWasOffline = !ok;
+        });
+    }
+
+    internal void ReloadMergedUi()
+    {
+        LibraryPageControl?.ReloadFromLibrary();
+        UpdateFooterCloud();
+    }
+
+    internal List<LibraryClip> GetMergedLibraryClips()
+    {
+        var local = Library.GetAll();
+        if (!Settings.Cloud.Enabled) return local;
+        return CloudIndex.Merge(local,
+            id =>
+            {
+                var st = CloudQueue.GetStatus(id);
+                return (st.Pending, st.State, st.Error);
+            },
+            id => CloudQueue.HasPendingPatch(id));
+    }
+
+    private void OnCloudQueueChanged()
+    {
+        LibraryPageControl?.RefreshCloudBadges();
+        UpdateFooterCloud();
+        SettingsPageControl?.RefreshCloudStatus();
+        _cloudDialog?.RefreshStatus();
+    }
+
+    private async Task HandleCloudUploadCompletedAsync(CloudUploadCompleted e)
+    {
+        try
+        {
+            Library.MarkUploaded(e.ClipId, e.Sha256);
+            await RefreshCloudAsync(false);
+            ReloadMergedUi();
+            SettingsPageControl?.UpdateStorageInfo();
+            var result = await RunRetentionAsync(false);
+            if (result.EvictedCount == 0)
+            {
+                string title = string.IsNullOrWhiteSpace(e.CloudClip.DisplayTitle) ? e.CloudClip.Title : e.CloudClip.DisplayTitle;
+                SetToast("Uploaded to cloud: " + title, ToastKind.Info, 4);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Post-upload handling failed", ex);
+        }
+    }
+
+    private async Task HandleCloudPatchCompletedAsync(CloudPatchCompleted e)
+    {
+        await RefreshCloudAsync(false);
+        ReloadMergedUi();
+        _cloudDialog?.RefreshStatus();
+    }
+
+    private async Task<RetentionResult> RunRetentionAsync(bool freeUpAll)
+    {
+        _lastRetentionUtc = DateTime.UtcNow;
+        if (!Settings.Cloud.Enabled || !CloudIndex.Online) return new RetentionResult();
+        RetentionResult result;
+        try
+        {
+            result = await RetentionService.ApplyAsync(Settings, Library, CloudIndex, CloudQueue, freeUpAll);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Retention policy failed", ex);
+            return new RetentionResult();
+        }
+        if (result.EvictedCount > 0)
+        {
+            RunOnUi(() =>
+            {
+                ReloadMergedUi();
+                SettingsPageControl?.UpdateStorageInfo();
+                _lastFreeSpaceCheckUtc = DateTime.MinValue;
+                UpdateFreeSpace();
+                _cloudDialog?.RefreshStatus();
+                SetToast(result.ToString(), ToastKind.Info, 5);
+            });
+        }
+        return result;
+    }
+
+    /// <summary>Evicts every verified, non-pinned local clip that has no pending upload/rename ("Free up local space…").</summary>
+    internal async Task<RetentionResult> FreeUpLocalSpaceAsync()
+    {
+        if (!Settings.Cloud.IsConfigured) return new RetentionResult();
+        if (!CloudIndex.Online) await RefreshCloudAsync(false);
+        return await RunRetentionAsync(true);
+    }
+
+    /// <summary>Called after a clip was saved or imported: auto-uploads it when cloud mode is active.</summary>
+    internal void OnClipCreated(LibraryClip? clip)
+    {
+        if (clip == null) return;
+        if (!Settings.Cloud.Enabled || !Settings.Cloud.IsConfigured || !Settings.Cloud.UploadAuto) return;
+        if (string.IsNullOrEmpty(clip.FilePath) || !File.Exists(clip.FilePath)) return;
+        CloudQueue.Enqueue(clip.FilePath, clip.Id);
+        CloudQueue.Start();
+    }
+
+    /// <summary>Applies changed cloud settings (from the cloud dialog): restarts queue/refresh as needed.</summary>
+    internal void ApplyCloudSettingsChanged()
+    {
+        CloudApi.UpdateSettings(Settings);
+        if (Settings.Cloud.IsConfigured)
+        {
+            CloudQueue.Start();
+            if (!_cloudTimer.Enabled) _cloudTimer.Start();
+            _ = RefreshCloudAsync(true);
+            _ = RunRetentionAsync(false);
+        }
+        else
+        {
+            if (!Settings.Cloud.Enabled) CloudIndex.MarkOffline("Cloud disabled.");
+            ReloadMergedUi();
+            UpdateFooterCloud();
+            SettingsPageControl?.RefreshCloudStatus();
+            _cloudDialog?.RefreshStatus();
+        }
+    }
+
+    /// <summary>Recreates cloud state/queue after the data folder changed (queue/cache files live in the data folder).</summary>
+    private void ReinitCloudForDataDir()
+    {
+        _cloudTimer.Stop();
+        try { CloudQueue.Stop(); CloudQueue.Dispose(); } catch { /* ignore */ }
+        _cloudRefreshing = false;
+        _cloudWasOffline = false;
+        _lastRetentionUtc = DateTime.MinValue;
+        CloudApi.UpdateSettings(Settings);
+        CloudIndex = new CloudLibraryState(AppPaths.DataDir);
+        CloudIndex.LoadCache();
+        CloudQueue = new CloudUploadQueue(() => Settings, CloudApi, AppPaths.DataDir);
+        WireCloudQueue();
+        ReloadMergedUi();
+        SettingsPageControl?.RefreshCloudStatus();
+        _cloudDialog?.RefreshStatus();
+        if (_formReady) StartCloudIfEnabled();
+    }
+
+    internal void OpenCloudSettings()
+    {
+        using var dlg = new CloudSettingsDialog(this);
+        _cloudDialog = dlg;
+        try { dlg.ShowDialog(this); }
+        finally
+        {
+            _cloudDialog = null;
+            try { Settings.Save(); } catch { /* ignore */ }
+            CloudApi.UpdateSettings(Settings);
+            ApplyCloudSettingsChanged();
+            if (_formReady)
+            {
+                ReloadMergedUi();
+                SettingsPageControl?.RefreshFromSettings();
+            }
+        }
+    }
+
+    /// <summary>Renames a clip: local replica via MKV retag, cloud copy via PATCH (queued offline; cloud-only clips are renamed via PATCH only).</summary>
+    internal async Task<LibraryClip?> RenameClipAsync(LibraryClip clip, string newTitle)
+    {
+        newTitle = (newTitle ?? string.Empty).Trim();
+        if (newTitle.Length == 0) return null;
+        if (clip.IsLocal && File.Exists(clip.FilePath))
+        {
+            var updated = await Task.Run(() => Library.RetagAndRenameAsync(clip, newTitle));
+            if (Settings.Cloud.Enabled && clip.IsCloud) EnqueueCloudRename(clip, newTitle);
+            return updated;
+        }
+        if (clip.IsCloud)
+        {
+            clip.Title = newTitle;
+            clip.PendingState = "Renaming queued";
+            EnqueueCloudRename(clip, newTitle);
+            return clip;
+        }
+        return null;
+    }
+
+    private void EnqueueCloudRename(LibraryClip clip, string newTitle)
+    {
+        if (!Settings.Cloud.Enabled || !clip.IsCloud) return;
+        CloudQueue.EnqueuePatch(clip.Id, newTitle);
+        CloudQueue.Start();
+    }
+
+    internal async Task TogglePinAsync(LibraryClip clip)
+    {
+        if (clip.IsCloudOnly)
+        {
+            await DownloadCloudClipAsync(clip);
+            return;
+        }
+        if (!clip.IsLocal) return;
+        bool pinned = !clip.Pinned;
+        Library.SetPinned(clip.Id, pinned);
+        clip.Pinned = pinned;
+        ReloadMergedUi();
+        SettingsPageControl?.RefreshCloudStatus();
+        _cloudDialog?.RefreshStatus();
+        SetToast(pinned ? "Pinned – this clip stays on this PC." : "Unpinned – the retention policy applies again.", ToastKind.Info, 3);
+    }
+
+    /// <summary>Downloads a cloud-only clip to this PC (verified stream), stores it in the local library and pins it.</summary>
+    internal async Task<bool> DownloadCloudClipAsync(LibraryClip clip)
+    {
+        if (!clip.IsCloud || !Settings.Cloud.Enabled || !Settings.Cloud.IsConfigured)
+        {
+            SetToast("Cloud clip is not available.", ToastKind.Warning, 4);
+            return false;
+        }
+        string tmp = Path.Combine(AppPaths.WorkRoot, "cloud-" + CloudPaths.SanitizeId(clip.Id) + ".download.mkv");
+        try
+        {
+            Directory.CreateDirectory(AppPaths.WorkRoot);
+            SetToast($"Saving “{ClipTitles.DisplayTitle(clip)}” to this PC …", ToastKind.Info, 3.5);
+            await CloudApi.DownloadClipAsync(clip.Id, tmp);
+            string fileName = ClipNaming.BuildFileName(clip.RecordedAtLocal, clip.Title, clip.Id);
+            string target = ClipNaming.GetUniqueFilePath(Library.ClipsDir, fileName);
+            File.Move(tmp, target, overwrite: true);
+            var probed = await Library.ProbeFileAsync(target);
+            if (probed == null) throw new InvalidOperationException("The downloaded clip could not be read.");
+            Library.SetPinned(clip.Id, true);
+            ReloadMergedUi();
+            SettingsPageControl?.UpdateStorageInfo();
+            _lastFreeSpaceCheckUtc = DateTime.MinValue;
+            UpdateFreeSpace();
+            _cloudDialog?.RefreshStatus();
+            SetToast("Saved to this PC and pinned: " + ClipTitles.DisplayTitle(probed), ToastKind.Info, 4);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Cloud clip could not be saved locally", ex);
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+            SetToast("Saving to this PC failed: " + ex.Message, ToastKind.Error, 6);
+            return false;
+        }
+    }
+
+    /// <summary>Queues all local clips that are not yet verified in the cloud (skips tombstoned clips).</summary>
+    internal int UploadAllLocalClips()
+    {
+        if (!Settings.Cloud.IsConfigured) return 0;
+        int count = 0;
+        foreach (var c in GetMergedLibraryClips())
+        {
+            if (!c.IsLocal || c.IsCloudOnly) continue;
+            if (string.IsNullOrEmpty(c.FilePath) || !File.Exists(c.FilePath)) continue;
+            if (c.CloudTombstone) continue;
+            bool verified = c.IsCloud && !string.IsNullOrEmpty(c.Sha256) && string.Equals(c.Sha256, c.CloudSha256, StringComparison.OrdinalIgnoreCase);
+            if (verified) continue;
+            CloudQueue.Enqueue(c.FilePath, c.Id);
+            count++;
+        }
+        if (count > 0) CloudQueue.Start();
+        return count;
+    }
+
+    internal async Task<bool> DeleteFromCloudAsync(string clipId)
+    {
+        if (!Settings.Cloud.IsConfigured)
+        {
+            SetToast("Cloud is not configured.", ToastKind.Warning, 4);
+            return false;
+        }
+        try
+        {
+            CloudQueue.RemoveUpload(clipId);
+            CloudQueue.RemovePatch(clipId);
+            await CloudApi.DeleteClipAsync(clipId);
+            await RefreshCloudAsync(false);
+            ReloadMergedUi();
+            SettingsPageControl?.UpdateStorageInfo();
+            _cloudDialog?.RefreshStatus();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Delete from cloud failed", ex);
+            SetToast("Delete from cloud failed: " + ex.Message, ToastKind.Error, 6);
+            return false;
+        }
+    }
+
+    internal async Task<bool> DeleteEverywhereAsync(LibraryClip clip)
+    {
+        if (clip.IsCloud || (Settings.Cloud.IsConfigured && clip.IsCloudOnly))
+        {
+            if (!await DeleteFromCloudAsync(clip.Id)) return false;
+        }
+        if (clip.IsLocal)
+        {
+            Library.DeleteLocalClip(clip.Id);
+            ReloadMergedUi();
+            SettingsPageControl?.UpdateStorageInfo();
+            _lastFreeSpaceCheckUtc = DateTime.MinValue;
+            UpdateFreeSpace();
+        }
+        return true;
+    }
+
+    internal void RemoveFromThisPc(LibraryClip clip)
+    {
+        if (!clip.IsLocal) return;
+        if (Library.DeleteLocalClip(clip.Id))
+        {
+            ReloadMergedUi();
+            SettingsPageControl?.UpdateStorageInfo();
+            _lastFreeSpaceCheckUtc = DateTime.MinValue;
+            UpdateFreeSpace();
+            SetToast("Removed from this PC.", ToastKind.Info, 3);
+        }
+    }
+
+    private string BuildCloudFooterText()
+    {
+        if (!Settings.Cloud.Enabled) return string.Empty;
+        var snap = CloudQueue.Snapshot();
+        int queued = snap.Uploads.Count + snap.PatchCount;
+        if (!Settings.Cloud.IsConfigured) return "Cloud: not configured";
+        if (!CloudIndex.Online) return "Cloud offline" + (queued > 0 ? $" · {queued} queued" : string.Empty);
+        var active = snap.Uploads.FirstOrDefault(u => u.State == "uploading");
+        if (active != null) return $"Cloud: uploading {active.Progress:0}%";
+        if (snap.Uploads.Count > 0) return $"Cloud: {snap.Uploads.Count} upload{(snap.Uploads.Count == 1 ? "" : "s")} queued";
+        if (snap.PatchCount > 0) return $"Cloud: {snap.PatchCount} rename queued";
+        return $"Cloud: synced ({CloudIndex.Clips.Count} clip{(CloudIndex.Clips.Count == 1 ? "" : "s")})";
+    }
+
+    private void UpdateFooterCloud()
+    {
+        if (IsDisposed) return;
+        InvalidateFooter();
     }
 
     internal static void ApplyAutostart(bool enable)
@@ -730,7 +1157,9 @@ internal sealed class MainForm : Form
         }
 
         bool ffmpegOk = !string.IsNullOrEmpty(FfmpegPath) && File.Exists(FfmpegPath);
-        string right = (ffmpegOk ? "FFmpeg ready" : "FFmpeg missing") + (_freeSpaceText.Length > 0 ? "  ·  " + _freeSpaceText : "");
+        string cloudText = BuildCloudFooterText();
+        string right = (cloudText.Length > 0 ? cloudText + "  ·  " : string.Empty)
+            + (ffmpegOk ? "FFmpeg ready" : "FFmpeg missing") + (_freeSpaceText.Length > 0 ? "  ·  " + _freeSpaceText : "");
         Color rightColor = ffmpegOk ? Theme.TextDim : Theme.Amber;
         int footerHeight = Theme.S(this, 24);
         int footerY = ClientSize.Height - footerHeight;
@@ -791,7 +1220,10 @@ internal sealed class MainForm : Form
         _uiTimer.Stop();
         _monitorTimer.Stop();
         _saveTimer.Stop();
+        _cloudTimer.Stop();
         _closeAfterStopRequested = true;
+        try { CloudQueue?.Dispose(); } catch (Exception ex) { Log.Warn("Cloud queue dispose error", ex); }
+        try { CloudApi?.Dispose(); } catch { /* ignore */ }
         UnregisterHotkey();
         try { _overlay?.Close(); } catch { /* egal */ }
         try { ClipSound.Dispose(); } catch { /* egal */ }

@@ -46,6 +46,9 @@ public sealed class AppSettings
     // Zuletzt verwendeter Medal-Ordner (Import)
     public string? LastMedalFolder { get; set; }
 
+    // ClipStudio Cloud (Zwei-Medien-Bibliothek: dieser PC + Server)
+    public CloudSettings Cloud { get; set; } = new();
+
     [JsonIgnore]
     public AudioCodecKind AudioCodec
     {
@@ -122,6 +125,9 @@ public sealed class AppSettings
         ClipSoundPath ??= string.Empty;
         if (string.IsNullOrWhiteSpace(OverlayText)) OverlayText = "Clipped!";
         if (OverlayText.Length > 40) OverlayText = OverlayText[..40];
+
+        Cloud ??= new CloudSettings();
+        Cloud.Normalize();
     }
 
     public void Save()
