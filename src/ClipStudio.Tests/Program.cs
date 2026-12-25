@@ -336,7 +336,7 @@ internal static class Program
           },
           "99999999-2222-3333-4444-555555555555": {
             "GameTitle": "Deleted clip",
-            "FilePath": "D:\\Medal\\Clips\\Weg\\fehlt.mp4"
+            "FilePath": "D:\\Medal\\Clips\\Gone\\missing.mp4"
           }
         }
         """);
@@ -1035,7 +1035,7 @@ internal static class Program
 
     private static async Task TestMedalImport()
     {
-        string medalRoot = @"C:\Medal";
+        string medalRoot = Environment.GetEnvironmentVariable("CLIPSTUDIO_TEST_MEDAL") is { Length: > 0 } envMedalRoot ? envMedalRoot : @"C:\Medal";
         string clipsDir = Path.Combine(medalRoot, "Clips");
         if (!Directory.Exists(clipsDir)) throw new SkipException(@"C:\Medal\Clips not present – skipping the Medal integration test.");
 

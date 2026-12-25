@@ -14,13 +14,13 @@ Status: **planning complete, implementation not started.**
 |---|---|
 | Core model | **Two-medium merged library**: local clips of this PC + cloud clips of all devices in one list; presence badges; "cloud-only" is just a per-device retention policy |
 | Local retention | **Selectable per device** in settings; default `keep everything`; options: keep everything · keep last N days · keep up to N GB (LRU) · cloud-only (evict after verified upload). Pins always kept. |
-| Web exposure | **Existing reverse proxy on Unraid** (NPM/SWAG or similar) terminates TLS for `clips.example.org` and proxies to the container on port 8080. No Caddy in the default stack (optional Caddy compose for standalone tests only). |
-| LAN access | App prefers the **LAN URL** (`http://<unraid-ip>:8080`) for API/streaming/upload and **falls back to the public domain** when the LAN URL is not reachable. (Assumption: also used for uploads; there is a `UseLanForUploads` toggle, default on – see §11.) |
+| Web exposure | **Existing reverse proxy on the Docker host** (e.g. NPM/SWAG or similar) terminates TLS for the instance domain (placeholder `clips.example.org`) and proxies to the container on port 8080. No Caddy in the default stack (optional Caddy compose for standalone tests only). |
+| LAN access | App prefers the **LAN URL** (`http://<host-lan-ip>:8080`) for API/streaming/upload and **falls back to the public domain** when the LAN URL is not reachable. (Assumption: also used for uploads; there is a `UseLanForUploads` toggle, default on – see §11.) |
 | Web login | **Single admin account** (no self-registration). Schema prepared for more users later. Friends/family only get share links. |
 | Share links | Per-clip list in the web UI, each row with an **X (revoke)** button; **expiry** setting (days/date/never); optional **PIN** protection; **view-only** (no download button/route); **screen recording deterrents** in the shared player (see §6 – browsers cannot truly block OS screen capture, best effort + watermark). |
-| Transcoding | Unraid has an **NVIDIA GPU**: browser proxies via **NVENC/NVDEC** (`h264_nvenc`), CPU fallback. Heavy work (Medal import/compress, exports, soundboard) stays on the **clients**. |
-| Storage on Unraid | **Clips on HDD array** (`/mnt/user/clipstudio/clips`, no cache). **Appdata is NVMe-only** (`/mnt/user/appdata/clipstudio`): SQLite, thumbnails, proxies, tmp, logs, optional cache subfolders. |
-| Domain | `clips.example.org` for this instance. The software itself stays **generic** (may become public on GitHub): domain, instance name, logo/colour are configuration, never hard-coded. |
+| Transcoding | Optional **NVIDIA GPU** on the Docker host (NVENC/NVDEC, `h264_nvenc`); browser proxies use it when available, CPU fallback otherwise (older GPUs have no AV1 decode → CPU decode + NVENC or libx264). Heavy work (Medal import/compress, exports, soundboard) stays on the **clients**. |
+| Storage layout | **Clips on the HDD array** (e.g. Unraid `/mnt/user/clipstudio/clips`), **appdata on a fast SSD/NVMe share** (e.g. `/mnt/user/appdata/clipstudio`): SQLite, thumbnails, proxies, tmp, logs, optional cache subfolders. Paths are configurable via env (`CLIPSTUDIO__DATA_CLIPS`, `CLIPSTUDIO__DATA_APP`). |
+| Domain & branding | Configured per deployment (placeholder `clips.example.org`). Real domains/instance names live only in the untracked `.env` or local notes. The software stays **generic** (may become public on GitHub): domain, instance name, logo/colour are configuration, never hard-coded. |
 | Start | Write this plan first; implementation follows milestone by milestone (§8). |
 | Snapshots | NAS snapshots / recycle bin protect the cloud medium; appdata (users, tokens, shares, tombstones) goes into the appdata backup. |
 
@@ -30,8 +30,8 @@ Status: **planning complete, implementation not started.**
 
 | Component | Where | Notes |
 |---|---|---|
-| `clipstudio-cloud` | Unraid Docker (compose) | ASP.NET Core **.NET 10**, port 8080 (HTTP, internal/LAN), web UI + REST API + background workers; FFmpeg inside (NVENC); SQLite |
-| Reverse proxy (existing) | Unraid | `clips.example.org` → `http://<unraid-ip>:8080`; Let's Encrypt by the existing proxy; request body limit off/large (8 GB); `proxy_request_buffering off`; `proxy_read_timeout 600s` |
+| `clipstudio-cloud` | Docker host (compose; e.g. Unraid, NAS, home server) | ASP.NET Core **.NET 10**, port 8080 (HTTP, internal/LAN), web UI + REST API + background workers; FFmpeg inside (NVENC if available); SQLite |
+| Reverse proxy (existing) | Docker host | `clips.example.org` → `http://<host-lan-ip>:8080`; Let's Encrypt by the existing proxy; request body limit off/large (8 GB); `proxy_request_buffering off`; `proxy_read_timeout 600s` |
 | ClipStudio desktop app | each gaming PC | v3 cloud mode: upload queue, merged library, streaming/cache, retention, pins, cloud rename/delete |
 | Shares | Unraid | `clipstudio` (array/HDD, no cache) → `/data/clips`; `appdata/clipstudio` (NVMe cache pool only) → `/data/app` |
 
@@ -261,7 +261,7 @@ deploy/docker-compose.yml, .env.example, Dockerfile, unraid-notes.md
 | `CLIPSTUDIO__FFMPEG` / `__FFPROBE` | `/usr/bin/ffmpeg` / `/usr/bin/ffprobe` | binary paths |
 | `TZ` | `Europe/Berlin` | for log timestamps |
 
-### 5.5 Compose sketch (Unraid compose plugin)
+### 5.5 Compose sketch (Docker Compose, e.g. Unraid Compose Manager)
 
 ```yaml
 services:
@@ -294,7 +294,7 @@ Reverse proxy notes: `client_max_body_size 0; proxy_request_buffering off; proxy
 
 ### 5.6 Branding / generic product
 
-- No hard-coded domain, no hard-coded owner name in code. `clips.example.org` appears only in `.env.example`/docs.
+- No hard-coded domain, no hard-coded owner name in code. Real domains appear only in the untracked `.env` (see `.env.example` for placeholders).
 - Instance name, accent colour, logo (`/data/app/branding/logo.svg`) configurable per deployment; default name
   "ClipStudio Cloud". The desktop app keeps its name/icon (later: optional white-label via build config).
 - Repository split stays open: cloud lives under `server/` + `deploy/` in this repo now; can be moved to its own
@@ -400,7 +400,7 @@ cache size, "Free up local space…", "Upload all local clips"). Setup assistant
 | M2 | **Upload / list / stream / tombstones** | POST clips pipeline (hash, probe, validate, commit, idempotent), GET list with cursor + tombstones, stream with Range, PATCH retag, DELETE → trash, restore, thumbnail worker, reindex | curl upload from PC visible in list; ffprobe/ffmpeg can stream from URL; xunit tests green |
 | M3 | **Web UI + shares + proxies** | login page, gallery, detail + player, share panel (expiry, PIN, revoke-X) + public share page with protections/watermark, devices page, storage page, proxy worker (NVENC → CPU, cache), admin actions | browser shows gallery, plays clips via proxy, share link works with PIN/expiry/revoke |
 | M4 | **App two-medium mode** | settings + token (+DPAPI), `CloudClient`, upload queue, merged library (badges, Presence/Device filters, footer), source resolver (cache/stream), export from either medium, rename/delete two-medium, retention worker + pins + "Free up local space…", offline fallback, "Upload all local clips" | F9 on PC → clip in cloud & web; second PC sees it; eviction only after verification; server off → app still works locally |
-| M5 | **Packaging & docs** | compose + Unraid notes, README section, test round on Unraid with GPU, acceptance checklist (§10), screenshots | owner can run the stack and the app end-to-end |
+| M5 | **Packaging & docs** | compose + host notes, README section, test round on the target Docker host (GPU and CPU paths), acceptance checklist (§10), screenshots | owner can run the stack and the app end-to-end |
 
 Optional later (phase 3): TOTP 2FA, share analytics, PWA/mobile polish, in-app share dialog, chunked/resumable uploads,
 device presence reporting to the web UI, per-clip encryption, server-side soundboard export.
@@ -419,8 +419,8 @@ device presence reporting to the web UI, per-clip encryption, server-side soundb
 - [ ] Rename in app → tag in cloud copy updated (server retag), other PC shows new title after refresh; rename offline → queued PATCH applied later.
 - [ ] Delete from cloud in web → app shows "Removed from cloud" (local copy stays); "Upload again" restores; "Delete everywhere" removes both; trash purge after `TRASH_DAYS`.
 - [ ] Server down: app lists local + cached cloud clips, queues keep retrying; server up → queue drains.
-- [ ] Unraid mover/snapshots: clip files on array; appdata on NVMe; snapshot restore of a deleted clip works from the share.
-- [ ] Performance: LAN upload of a 500 MB clip ≈ ≤ 10 s on 1 GbE; gallery (1,000 clips) opens < 1 s; proxy for a 5-min 1080p60 clip ready in ≤ 60 s via GPU.
+- [ ] Host shares/snapshots: clip files on the HDD share; appdata on the SSD/NVMe share; snapshot restore of a deleted clip works from the share.
+- [ ] Performance: LAN upload of a 500 MB clip ≈ ≤ 10 s on 1 GbE; gallery (1,000 clips) opens < 1 s; proxy for a 5-min 1080p60 clip ready in ≤ 60 s with GPU (NVENC); CPU-only hosts use the slower libx264 fallback.
 
 ---
 
@@ -438,10 +438,11 @@ device presence reporting to the web UI, per-clip encryption, server-side soundb
 
 1. **LAN URL scope:** preferred for API + streaming **and** uploads, with public-domain fallback; if uploads should
    always use the domain, set `UseLanForUploads=false` (toggle exists).
-2. **Reverse proxy:** assumed NPM/SWAG-like proxy on Unraid handling TLS for `clips.example.org` → `:8080`; exact
+2. **Reverse proxy:** assumed an NPM/SWAG-like proxy on the Docker host handling TLS for the instance domain (placeholder
+   `clips.example.org`) → `:8080`; exact proxy product to be confirmed when deploying (settings are listed in §5.5).
    proxy product to be confirmed when deploying (settings are listed in §5.5).
-3. **Unraid NVIDIA:** NVIDIA driver plugin + compose `runtime: nvidia`; GPU (Pascal) has NVENC H.264 and NVDEC
-   H.264/HEVC, **no AV1 decode** → AV1 clips are CPU-decoded and NVENC-encoded (fallback chain handles it).
+3. **NVIDIA GPU (optional):** compose `runtime: nvidia`; recent GPUs offer NVENC H.264 + NVDEC H.264/HEVC, while
+   older/Pascal-class GPUs have **no AV1 decode** → AV1 clips are CPU-decoded and NVENC-encoded (fallback chain handles it).
 4. **Share recording deterrents** are best effort (no download, no PiP, watermark, gating); OS-level screen capture
    cannot be blocked by a web page.
 5. Share-link creation in the desktop app: web UI first; optional in-app "Share" button later.

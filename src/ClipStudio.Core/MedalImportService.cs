@@ -229,7 +229,7 @@ public static class MedalImportService
             string enc = encoder?.Name ?? "libx264";
             // Geschwindigkeit hängt am Qualitäts-Preset: Platzsparend = schneller Modus, Ausgewogen = Standard,
             // Hohe Qualität = langsamster/bester Modus. Die Bitrate bleibt dabei wie gewählt (CBR).
-            // AMF (AMD RDNA GPU): quality = speed / balanced / quality – GPU-beschleunigt, weit schneller als Echtzeit.
+            // AMF: quality = speed / balanced / quality – GPU-accelerated, far faster than real time.
             string qualityName = options.Preset switch { QualityPreset.SpaceSaving => "speed", QualityPreset.High => "quality", _ => "balanced" };
             string swPreset = options.Preset switch { QualityPreset.SpaceSaving => "veryfast", QualityPreset.High => "medium", _ => "fast" };
             if (enc.EndsWith("_amf", StringComparison.OrdinalIgnoreCase))

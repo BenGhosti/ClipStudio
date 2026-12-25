@@ -86,9 +86,28 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 `dist\`, `bin\` and `obj\` are not tracked in Git (the self-contained EXE is about 129 MB, above GitHub's file size limit).
 
+### Private data & Git hygiene
+
+Deployment-specific details (real domains, hosts, hardware, local paths) never belong in tracked files, commits or
+release builds. They live in **untracked** files only:
+
+- `docs/local/` and `*.private.*` – local notes (git-ignored)
+- `.env` / `deploy/.env` – deployment configuration (git-ignored; `.env.example` holds placeholders only)
+- `scripts/private_terms.local.txt` – list of private terms that must never be committed (git-ignored)
+
+A guard script checks the working tree, the staged changes and the whole history against that term list plus common
+secret patterns (private keys, GitHub/AWS/Slack tokens):
+
+```powershell
+git config core.hooksPath .githooks                     # enable the pre-commit hook once per clone (needs Python)
+python scripts/check_private_data.py                    # scan tracked files
+python scripts/check_private_data.py --staged           # what the pre-commit hook runs
+python scripts/check_private_data.py --history          # scan every commit
+```
+
 ### Silent tests
 
-`src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection and library filter/sort logic, thumbnail generation, FFmpeg preview-video and audio-mix command checks (decode only, never played), audio-only export in all formats with time ranges, storage statistics/cache clearing/data-folder moves incl. conflict merging and index rebuild, Medal import/checkup using the local `C:\Medal` samples (skipped if not present) and multi-track Medal import (synthetic MP4 with Game/Microphone/Discord tracks). The tests never play audible tones (clip sound is disabled in tests; preview audio is not started).
+`src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection and library filter/sort logic, thumbnail generation, FFmpeg preview-video and audio-mix command checks (decode only, never played), audio-only export in all formats with time ranges, storage statistics/cache clearing/data-folder moves incl. conflict merging and index rebuild, Medal import/checkup using local Medal sample clips (folder from `CLIPSTUDIO_TEST_MEDAL`, default `C:\Medal`; skipped if not present) and multi-track Medal import (synthetic MP4 with Game/Microphone/Discord tracks). The tests never play audible tones (clip sound is disabled in tests; preview audio is not started).
 
 ## Installer
 
@@ -96,7 +115,7 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 ## Ideas / future
 
-- **ClipStudio Cloud – two-medium library (PC + Unraid)** – a Docker stack (`clipstudio-cloud` + Caddy) for the Unraid server: clips live on two media as replicas of the same immutable MKVs – the local library of each PC and the cloud library on the Unraid array. The app shows the merged view with presence badges ("This PC", "Cloud", "Only on this PC", "Cloud only"), filters by presence/device, streams from local, cache or LAN/cloud and keeps whatever the device's retention policy allows locally ("keep everything", "last N days", "up to N GB", or strict "cloud-only" = evict after verified upload). The web interface with login shows all cloud clips of all devices bundled (gallery, filters, browser player via on-demand H.264/AAC proxy, download, device tokens, share links). Architecture plan, Unraid shares, clip lifecycle with deletion/tombstone rules, API sketch, credentials/security model, app work packages, risks and roadmap: [`docs/cloud-sync.md`](docs/cloud-sync.md). The frozen decisions and the detailed implementation plan (data model, API spec, web UI, container/NVENC setup, client work packages, milestones, acceptance checklist) are in [`docs/cloud-plan.md`](docs/cloud-plan.md).
+- **ClipStudio Cloud – two-medium library (PC + self-hosted cloud)** – a Docker stack (`clipstudio-cloud`, reverse proxy optional) for a Docker host (e.g. Unraid/NAS): clips live on two media as replicas of the same immutable MKVs – the local library of each PC and the cloud library on the server's storage share. The app shows the merged view with presence badges ("This PC", "Cloud", "Only on this PC", "Cloud only"), filters by presence/device, streams from local, cache or LAN/cloud and keeps whatever the device's retention policy allows locally ("keep everything", "last N days", "up to N GB", or strict "cloud-only" = evict after verified upload). The web interface with login shows all cloud clips of all devices bundled (gallery, filters, browser player via on-demand H.264/AAC proxy, download, device tokens, share links). Architecture plan, Unraid shares, clip lifecycle with deletion/tombstone rules, API sketch, credentials/security model, app work packages, risks and roadmap: [`docs/cloud-sync.md`](docs/cloud-sync.md). The frozen decisions and the detailed implementation plan (data model, API spec, web UI, container/NVENC setup, client work packages, milestones, acceptance checklist) are in [`docs/cloud-plan.md`](docs/cloud-plan.md).
 
 ## Safety notes
 

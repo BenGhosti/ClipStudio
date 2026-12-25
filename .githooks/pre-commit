@@ -1,0 +1,11 @@
+#!/bin/sh
+# Pre-commit guard: blocks staged content containing private terms (scripts/private_terms.local.txt,
+# untracked) or common secret patterns. Enable once per clone:  git config core.hooksPath .githooks
+PY=""
+command -v python >/dev/null 2>&1 && PY=python
+[ -z "$PY" ] && command -v python3 >/dev/null 2>&1 && PY=python3
+if [ -z "$PY" ]; then
+  echo "check_private_data: python not found - hook skipped" >&2
+  exit 0
+fi
+exec "$PY" scripts/check_private_data.py --staged

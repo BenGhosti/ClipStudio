@@ -19,7 +19,7 @@ Audio (microphone, Discord, PC audio) and video can be enabled individually.
   - 1 monitor = 1 video track; 2 monitors = 2 video tracks etc., all sharing the same timeline/audio synchronization.
   - Each video track has its own resolution/FPS; codec/quality are global; the number of simultaneous tracks is
     benchmarked on the main PC (AMF limit); the UI warns when there are too many/too large monitors.
-- Detect/test hardware at runtime: **AMF** (AMD RDNA GPU: H.264/HEVC/AV1), NVENC, QSV, otherwise software.
+- Detect/test hardware at runtime: **AMF** (H.264/HEVC/AV1), NVENC, QSV, otherwise software.
   Selection **Auto / Hardware / Software** + codec.
 - Master MKV contains: n video tracks (monitor 1..n) + 4 audio tracks (Mix, Microphone, Discord, PC Audio).
 - **Auto title = only the source monitors:** main monitor first, then Monitor 2, 3, 4 … following Windows numbering
@@ -90,26 +90,26 @@ Audio (microphone, Discord, PC audio) and video can be enabled individually.
   6. Optionally offer Medal import (`Clips\` and/or `Edits\`)
   - Configuration is stored in the data folder, not in the installation folder.
 
-## 8. Medal import (main PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
+## 8. Medal import (example: large Medal library with `Clips` + `Edits`, 1080p 30/60 fps)
 
-**Detected structure (as of 2026-12-25):**
+**Typical structure of a Medal installation:**
 
-- Clip folder: `D:\Medal` (registry `HKCU\Software\Medal\ClipFolders\<id>`).
-  - `Clips\`: **about 2,000 MP4 / ~411 GB** (various games and screen recordings, …)
-  - `Top Clips` 13, `Imported` 12, `Edits` 142, `editor\` (drafts/render) 177, `.Thumbnails` (JPGs)
-- Metadata: `%APPDATA%\Medal\store\clips.json` (20.9 MB, object with ~2,010 UUID entries):
+- Clip folder: the Medal root (registry `HKCU\Software\Medal\ClipFolders\<id>`).
+  - `Clips\`: **thousands of MP4s / several hundred GB** (various games and screen recordings)
+  - `Top Clips` (copies), `Imported`, `Edits` (finished edited exports), `editor\` (drafts/render), `.Thumbnails` (JPGs)
+- Metadata: `%APPDATA%\Medal\store\clips.json` (object with ~2,000 UUID entries):
   `GameTitle`, `TimeCreated` (Unix), `duration`, `Size`, `clipType`, `FilePath`, `originalFilePath`,
   `clipID`/`Content.contentId`, `metadata.bitrate`, `Content.sourceWidth/Height`. SQLite DB as backup.
-- Videos: H.264, mostly 1920×1080 ~60 fps, **7–21 Mbit/s (median 16.3)**, 5-min clips 560–740 MB; some
-  1600×900/720p, VFR and long screen recordings (25 min / 5.3 GB). Remux to MKV possible, compression potential large.
-- Paths in `clips.json` are partly outdated (`C:\Medal\...`): matching first by file name in the current
+- Videos: mostly H.264 1080p ~60 fps with moderate bitrates; some lower resolutions, VFR and long screen recordings.
+  Remux to MKV possible, compression potential large.
+- Paths in `clips.json` are partly outdated (e.g. an older drive letter): matching first by file name in the current
   clip folder, then by metadata; files without a metadata entry are imported using file name/folder/timestamp.
 
 **Import (Clips + Edits, selectable separately):**
 
 - Import sources:
-  - `D:\Medal\Clips\` = raw clips (~2,000 files / ~411 GB)
-  - `D:\Medal\Edits\` = finished edited exports (~140 files / ~9 GB)
+  - `<Medal root>\Clips\` = raw clips
+  - `<Medal root>\Edits\` = finished edited exports
   - Both can be toggled individually in the import assistant (default: both on).
   - Not imported: `Top Clips` (copies), `editor\` (unfinished drafts/render), `Imported` (foreign clips).
 - Matching for `Edits`: first by metadata (`FilePath`/`clipID`), otherwise by file name/timestamp;

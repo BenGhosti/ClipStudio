@@ -187,11 +187,22 @@ internal sealed class ImportPage : Panel
 
     private async Task ChooseFolderAsync()
     {
+        // Startordner: bereits gewählter/detektierter Medal-Ordner, sonst "Videos" bzw. Benutzerprofil (kein fest verdrahteter Pfad).
+        string? initial = _medalRoot;
+        if (string.IsNullOrWhiteSpace(initial) || !Directory.Exists(initial))
+        {
+            string? last = _host.Settings.LastMedalFolder;
+            string? detected = MedalDetector.Detect().MedalRoot;
+            initial = !string.IsNullOrWhiteSpace(last) && Directory.Exists(last) ? last
+                    : !string.IsNullOrWhiteSpace(detected) && Directory.Exists(detected) ? detected
+                    : Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        }
+        if (string.IsNullOrWhiteSpace(initial) || !Directory.Exists(initial)) initial = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         using var dlg = new FolderBrowserDialog
         {
             Description = "Choose the Medal folder (contains Clips\\ and Edits\\)",
             UseDescriptionForTitle = true,
-            SelectedPath = _medalRoot ?? (Directory.Exists(@"D:\Medal") ? @"D:\Medal" : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
+            SelectedPath = initial
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _medalRoot = dlg.SelectedPath;

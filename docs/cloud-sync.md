@@ -403,12 +403,13 @@ The open questions above have been decided; the detailed implementation plan is 
 1. **Core model:** two-medium merged library (local + cloud), presence badges, per-device retention policies.
 2. **Local retention:** selectable per device, default "keep everything"; options keep-all / last N days / up to N GB
    LRU / cloud-only; pins protected.
-3. **External access:** existing reverse proxy on Unraid (NPM/SWAG) → container on `:8080` for `clips.example.org`;
-   no Caddy in the default stack. Domain/Branding only in deployment config — software stays generic.
+3. **External access:** existing reverse proxy on the Docker host (e.g. NPM/SWAG) → container on `:8080` for the
+   instance domain (placeholder `clips.example.org`); no Caddy in the default stack. Domain/branding only in
+   deployment config — software stays generic.
 4. **LAN URL:** preferred for API/streaming/upload with public-domain fallback.
 5. **Web login:** single admin account; friends/family only via share links.
 6. **Share links:** per-clip list with revoke (X), expiry, optional PIN, view-only (no download), screen-record
    deterrents (best effort + watermark; browsers cannot truly block OS capture).
-7. **Transcoding:** NVIDIA GPU in the Unraid → NVENC/NVDEC for browser proxies only; heavy lifting stays on
-   the clients. Appdata NVMe-only; clips on the HDD array.
+7. **Transcoding:** optional NVIDIA GPU on the Docker host → NVENC/NVDEC for browser proxies only (CPU fallback);
+   heavy lifting stays on the clients. Appdata on a fast SSD/NVMe share; clips on the HDD array.
 8. **Start:** write the detailed plan first (done: `cloud-plan.md`), then implement milestone by milestone.

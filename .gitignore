@@ -1,4 +1,4 @@
-# Build-Ausgaben (die fertige Single-File-EXE ist > 100 MB und überschreitet GitHubs Dateilimit)
+# Build output (the single-file EXE is > 100 MB, above GitHub's file size limit)
 bin/
 obj/
 dist/
@@ -6,3 +6,13 @@ dist/
 *.user
 *.suo
 *.log
+
+# Private/local notes and secrets - never commit (checked by scripts/check_private_data.py)
+docs/local/
+*.private.md
+*.private.*
+.env
+.env.*
+!.env.example
+deploy/.env
+scripts/private_terms.local.txt
