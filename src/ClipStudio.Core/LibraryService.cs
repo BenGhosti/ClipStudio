@@ -251,8 +251,11 @@ public sealed class LibraryService
             {
                 if (keep.Contains(row.FileName)) continue;
                 using var del = conn.CreateCommand();
-                del.CommandText = "DELETE FROM clips WHERE id=$id";
+                // Nur den alten Eintrag löschen: wurde die Datei umbenannt, hat Upsert die Zeile mit
+                // derselben ID bereits auf den neuen Dateinamen aktualisiert (file_name passt nicht mehr).
+                del.CommandText = "DELETE FROM clips WHERE id=$id AND file_name=$fn;";
                 del.Parameters.AddWithValue("$id", row.Id);
+                del.Parameters.AddWithValue("$fn", row.FileName);
                 removed += del.ExecuteNonQuery();
             }
         }
