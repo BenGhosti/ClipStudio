@@ -56,6 +56,8 @@ internal static class Program
             await RunTest("Library: rebuild from MKVs, moving, external MKV, renaming", TestLibraryRebuildAndRename);
             await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
             await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
+            await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
+            await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
             await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
         }
         catch (Exception ex)
@@ -695,6 +697,145 @@ internal static class Program
         var sync = await lib.SyncAsync();
         Equal(before + 1, lib.GetAll().Count, "continuous clip in the library");
         Check(sync.Probed >= 1, "new MKV is probed");
+    }
+
+    private static LibraryClip MakeClip(string id, string title, string monitors, string source, string mode, int videoTracks, int audioTracks,
+        DateTimeOffset recorded, long sizeBytes, double durationSeconds, int height = 1080)
+    {
+        return new LibraryClip
+        {
+            Id = id, FileName = id + ".mkv", FilePath = Path.Combine(_dataDir, "clips", id + ".mkv"), Title = title,
+            Monitors = monitors, Source = source, Mode = mode, VideoTracks = videoTracks, AudioTracks = audioTracks,
+            RecordedAtUtc = recorded.ToUniversalTime(), RecordedOffsetMinutes = (int)recorded.Offset.TotalMinutes,
+            SizeBytes = sizeBytes, DurationSeconds = durationSeconds, Height = height, Width = height > 0 ? height * 16 / 9 : 0, Fps = 60
+        };
+    }
+
+    private static Task TestTitlesAndQuery()
+    {
+        // Automatische Titel gelten als unbeschriftet ("Untitled")
+        Check(ClipTitles.IsUntitled("Main Monitor", "Main Monitor"), "auto title single monitor is untitled");
+        Check(ClipTitles.IsUntitled("Main Monitor + Monitor 2", "Main Monitor; Monitor 2"), "auto title two monitors is untitled");
+        Check(ClipTitles.IsUntitled("Audio", ""), "audio-only auto title is untitled");
+        Check(ClipTitles.IsUntitled("", null), "empty title is untitled");
+        Check(ClipTitles.IsUntitled("Untitled", "Main Monitor"), "literal Untitled is untitled");
+        Check(!ClipTitles.IsUntitled("Valorant ranked", "Main Monitor"), "real title is named");
+        Check(!ClipTitles.IsUntitled("Monitor 2 + Main Monitor", "Main Monitor; Monitor 2"), "non-canonical order is not the auto title");
+        Equal("Untitled", ClipTitles.DisplayTitle("Main Monitor", "Main Monitor"), "display title for auto title");
+        Equal("Valorant ranked", ClipTitles.DisplayTitle("Valorant ranked", "Main Monitor"), "display title for named clip");
+        var autoClip = new LibraryClip { Title = "Main Monitor", Monitors = "Main Monitor" };
+        Equal("Untitled", ClipTitles.DisplayTitle(autoClip), "DisplayTitle(clip) for auto title");
+        Equal("Main Monitor", ClipTitles.AutoTitle("Main Monitor"), "AutoTitle single");
+        Equal("Main Monitor + Monitor 2", ClipTitles.AutoTitle("Monitor 2; Main Monitor"), "AutoTitle sorted");
+        Equal("Audio", ClipTitles.AutoTitle(""), "AutoTitle without monitors");
+
+        var today = new DateTimeOffset(2026, 12, 25, 18, 0, 0, TimeSpan.FromHours(1));
+        var c1 = MakeClip("a1", "Main Monitor", "Main Monitor", "clipstudio", "replay", 1, 4, today, 200_000_000, 420, 1080);
+        var c2 = MakeClip("a2", "Valorant Ranked", "", "medal", "import", 1, 1, today.AddDays(-1), 50_000_000, 30, 720);
+        var c3 = MakeClip("a3", "Holiday trip", "Main Monitor; Monitor 2", "external", "external", 2, 1, today.AddDays(-2), 80_000_000, 600, 1080);
+        var c4 = MakeClip("a4", "Audio", "", "clipstudio", "continuous", 0, 4, today.AddHours(-1), 10_000_000, 3600, 0);
+        var all = new List<LibraryClip> { c1, c2, c3, c4 };
+
+        List<LibraryClip> Q(Action<LibraryQuery> cfg) { var q = new LibraryQuery(); cfg(q); return q.Apply(all); }
+
+        Equal("a1,a4,a2,a3", string.Join(",", Q(q => { }).Select(c => c.Id)), "newest first (default)");
+        Equal("a3,a2,a4,a1", string.Join(",", Q(q => q.Sort = "oldest").Select(c => c.Id)), "oldest first");
+        Equal("a1,a4", string.Join(",", Q(q => q.TitleKind = "untitled").Select(c => c.Id)), "untitled filter");
+        Equal("a2,a3", string.Join(",", Q(q => q.TitleKind = "named").Select(c => c.Id)), "named filter (sorted newest first)");
+        Equal("a2", string.Join(",", Q(q => q.Source = "medal").Select(c => c.Id)), "source filter medal");
+        Equal("a1,a4", string.Join(",", Q(q => q.Source = "clipstudio").Select(c => c.Id)), "source filter clipstudio");
+        Equal("a3", string.Join(",", Q(q => q.Source = "external").Select(c => c.Id)), "source filter external");
+        Equal("a1,a3", string.Join(",", Q(q => q.Monitor = "Main Monitor").Select(c => c.Id)), "monitor filter Main Monitor");
+        Equal("a3", string.Join(",", Q(q => q.Monitor = "Monitor 2").Select(c => c.Id)), "monitor filter Monitor 2");
+        Equal("a4", string.Join(",", Q(q => q.Monitor = "none").Select(c => c.Id)), "audio-only filter");
+        Equal("a1,a4", string.Join(",", Q(q => q.Text = "untitled").Select(c => c.Id)), "search 'untitled'");
+        Equal("a2", string.Join(",", Q(q => q.Text = "valorant").Select(c => c.Id)), "search title");
+        Equal("a3", string.Join(",", Q(q => q.Text = "holiday main").Select(c => c.Id)), "search multiple terms (AND)");
+        Equal("a2", string.Join(",", Q(q => q.Text = "medal").Select(c => c.Id)), "search source label");
+        Equal("a4", string.Join(",", Q(q => q.Text = "continuous").Select(c => c.Id)), "search mode label");
+        Equal("a2", string.Join(",", Q(q => q.Text = "1280").Select(c => c.Id)), "search resolution");
+        Equal("a1", string.Join(",", Q(q => { q.TitleKind = "untitled"; q.Monitor = "Main Monitor"; }).Select(c => c.Id)), "combined filters");
+        Equal("a1,a3,a2,a4", string.Join(",", Q(q => q.Sort = "largest").Select(c => c.Id)), "largest first");
+        Equal("a4,a3,a1,a2", string.Join(",", Q(q => q.Sort = "longest").Select(c => c.Id)), "longest first");
+        Equal("a3,a1,a4,a2", string.Join(",", Q(q => q.Sort = "title").Select(c => c.Id)), "title A-Z (Untitled sorted as U)");
+        Equal(0, Q(q => q.Text = "gibtesnicht").Count, "no matches");
+        return Task.CompletedTask;
+    }
+
+    private static async Task TestThumbnailsAndMediaCommands()
+    {
+        var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
+        var clips = lib.GetAll();
+        var videoClip = clips.FirstOrDefault(c => c.Id == _mainClipId) ?? throw new TestFailure("main clip missing");
+        var audioClip = clips.FirstOrDefault(c => c.Mode == "continuous") ?? throw new TestFailure("continuous clip missing");
+        Equal(0, audioClip.VideoTracks, "continuous clip has no video");
+
+        // Thumbnail aus der MKV
+        string? thumb = await ThumbnailService.EnsureAsync(videoClip, _dataDir, _ffmpeg);
+        Check(thumb != null && File.Exists(thumb), "thumbnail generated: " + thumb);
+        long len = new FileInfo(thumb!).Length;
+        Check(len > 1500, "thumbnail has plausible size: " + len);
+        var head = File.ReadAllBytes(thumb!).Take(2).ToArray();
+        Check(head[0] == 0xFF && head[1] == 0xD8, "thumbnail is a JPEG");
+        Check(thumb!.StartsWith(ThumbnailService.ThumbsDir(_dataDir), StringComparison.OrdinalIgnoreCase), "thumbnail lives in cache\\thumbs");
+        string? again = await ThumbnailService.EnsureAsync(videoClip, _dataDir, _ffmpeg);
+        Equal(thumb, again, "cached thumbnail is reused");
+        Check(await ThumbnailService.EnsureAsync(audioClip, _dataDir, _ffmpeg) == null, "audio-only clip has no thumbnail");
+        Console.WriteLine($"       thumbnail: {Path.GetFileName(thumb)} ({len} bytes)");
+
+        // MediaCommands: Vorschau-Video (rohe BGRA-Frames) – stumm, nur stdout lesen
+        int w = 320, h = 180;
+        var vArgs = MediaCommands.PreviewVideoArgs(videoClip.FilePath, 0, w, h, 0.0, 24);
+        var psi = new ProcessStartInfo(_ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in vArgs) psi.ArgumentList.Add(a);
+        using (var p = Process.Start(psi)!)
+        {
+            var buf = new byte[w * h * 4];
+            int got = 0;
+            var swRead = Stopwatch.StartNew();
+            while (got < buf.Length && swRead.ElapsedMilliseconds < 8000)
+            {
+                int n = await p.StandardOutput.BaseStream.ReadAsync(buf.AsMemory(got, buf.Length - got));
+                if (n <= 0) break;
+                got += n;
+            }
+            Check(got == buf.Length, $"preview video frame readable ({w}x{h} BGRA): {got}/{buf.Length} bytes");
+            int nonzero = buf.Count(b => b != 0);
+            Check(nonzero > buf.Length / 10, "preview frame contains image data: " + nonzero);
+            try { p.Kill(true); } catch { /* ignore */ }
+            Console.WriteLine($"       preview frame: {buf.Length} bytes, non-zero {nonzero}");
+        }
+
+        // MediaCommands: Audio-Mix (3 Stems) – nur stdout lesen, nichts wird abgespielt
+        var stems = new List<AudioMixStem> { new(1, 1.0, true), new(2, 0.8, true), new(3, 0.5, true) };
+        var aArgs = MediaCommands.AudioMixArgs(videoClip.FilePath, stems, 0.0);
+        string joined = string.Join(" ", aArgs);
+        Check(joined.Contains("amix=inputs=3:normalize=0") && joined.Contains("[0:a:1]volume=1") && joined.Contains("[0:a:2]volume=0.8") && joined.Contains("[0:a:3]volume=0.5"),
+            "audio mix filter graph: " + joined);
+        Check(joined.Contains("-f s16le") && joined.Contains("-ar 48000") && joined.Contains("-ac 2"), "PCM output format");
+        var one = MediaCommands.AudioMixArgs(videoClip.FilePath, [new AudioMixStem(0, 0.5, true), new AudioMixStem(1, 1.0, false)], 0.0);
+        Check(!string.Join(" ", one).Contains("amix") && string.Join(" ", one).Contains("[0:a:0]volume=0.5"), "single active stem has no amix");
+        bool threw = false;
+        try { MediaCommands.AudioMixArgs(videoClip.FilePath, [new AudioMixStem(0, 1.0, false)], 0.0); } catch (ArgumentException) { threw = true; }
+        Check(threw, "no active stem must throw");
+
+        var psi2 = new ProcessStartInfo(_ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in aArgs) psi2.ArgumentList.Add(a);
+        using (var p = Process.Start(psi2)!)
+        {
+            var buf = new byte[19200]; // 0,2 s
+            int got = 0;
+            var sw = Stopwatch.StartNew();
+            while (got < buf.Length && sw.ElapsedMilliseconds < 8000)
+            {
+                int n = await p.StandardOutput.BaseStream.ReadAsync(buf.AsMemory(got, buf.Length - got));
+                if (n <= 0) break;
+                got += n;
+            }
+            Check(got == buf.Length, $"mixed PCM readable ({got}/{buf.Length} bytes)");
+            try { p.Kill(true); } catch { /* ignore */ }
+            Console.WriteLine($"       audio mix PCM: {got} bytes (0.2 s s16le stereo) decoded");
+        }
     }
 
     private static async Task TestMedalImport()

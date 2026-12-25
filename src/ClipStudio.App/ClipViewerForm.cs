@@ -1,0 +1,674 @@
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using ClipStudio.App.Controls;
+using ClipStudio.Core;
+
+namespace ClipStudio.App;
+
+/// <summary>
+/// In-App-Viewer für einen Bibliotheks-Clip: Wiedergabe (Video + live gemischter Audio-Mix),
+/// Spur-Mixer (an/aus, 0–200 %), Export als MP4/MKV, Umbenennen und Ordner öffnen.
+/// </summary>
+internal sealed class ClipViewerForm : Form
+{
+    private sealed class DrawCard : RoundedPanel
+    {
+        public Action<Graphics, DrawCard>? Painter;
+        protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); Painter?.Invoke(e.Graphics, this); }
+    }
+
+    private sealed class MixRow : Control
+    {
+        private readonly ToggleSwitch _toggle;
+        private readonly GainSlider _slider;
+        public int StreamIndex { get; }
+        public string TrackTitle { get; }
+        public bool IsEnabled => _toggle.Checked;
+        public double Gain => _slider.Value / 100.0;
+        public event EventHandler? Changed;
+
+        public MixRow(int streamIndex, string title, int gainPercent = 100)
+        {
+            StreamIndex = streamIndex;
+            TrackTitle = title;
+            BackColor = Theme.Card;
+            _toggle = new ToggleSwitch { BackColor = Theme.Card, Checked = true };
+            _slider = new GainSlider { BackColor = Theme.Card, AccentColor = Theme.Blue, Minimum = 0, Maximum = 200 };
+            if (title.StartsWith("Discord", StringComparison.OrdinalIgnoreCase)) _slider.AccentColor = Theme.Purple;
+            else if (title.StartsWith("PC", StringComparison.OrdinalIgnoreCase)) _slider.AccentColor = Theme.Amber;
+            else _slider.AccentColor = Theme.Blue;
+            _slider.SetValueSilent(gainPercent);
+            _toggle.CheckedChanged += (_, _) => { _slider.Enabled = _toggle.Checked; Invalidate(); Changed?.Invoke(this, EventArgs.Empty); };
+            _slider.ValueChanged += (_, _) => { Invalidate(); Changed?.Invoke(this, EventArgs.Empty); };
+            Controls.Add(_toggle);
+            Controls.Add(_slider);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (_toggle is null || _slider is null) return;
+            _toggle.Bounds = new Rectangle(Theme.S(this, 6), (Height - _toggle.Height) / 2, _toggle.Width, _toggle.Height);
+            _slider.Bounds = new Rectangle(Theme.S(this, 124), (Height - Theme.S(this, 22)) / 2, Math.Max(40, Width - Theme.S(this, 124) - Theme.S(this, 46)), Theme.S(this, 22));
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            var col = _toggle.Checked ? Theme.Text : Theme.TextDim;
+            TextRenderer.DrawText(g, TrackTitle, Theme.FontLabel, new Rectangle(Theme.S(this, 44), 0, Theme.S(this, 78), Height), col, Theme.LeftCenter);
+            TextRenderer.DrawText(g, _slider.Value + "%", Theme.FontTiny, new Rectangle(Width - Theme.S(this, 42), 0, Theme.S(this, 40), Height), col, Theme.RightCenter);
+        }
+    }
+
+    private readonly MainForm _host;
+    private LibraryClip _clip;
+    private FfmpegMediaPlayer? _player;
+    private string _ffmpegPath;
+    private readonly string _ffprobePath;
+    private readonly bool _startPlaying;
+
+    private readonly Label _titleLabel, _metaLabel, _timeLabel, _volumePctLabel, _exportStatus;
+    private readonly FlatButton _playButton, _renameButton, _folderButton, _volumeMuteButton;
+    private readonly FlatButton _changeFolderButton, _exportButton, _openFolderButton, _doneButton;
+    private readonly VideoSurface _surface;
+    private readonly SeekBar _seekBar;
+    private readonly GainSlider _volumeSlider;
+    private readonly DrawCard _mixCard, _exportCard;
+    private readonly List<MixRow> _mixRows = [];
+    private readonly DropdownBox _formatBox, _videoBox;
+    private readonly ToggleSwitch _allVideoToggle;
+    private readonly TextBox _folderBox;
+    private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
+    private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
+
+    private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended;
+    private string? _lastExportPath;
+    private DateTime _lastUiUpdate = DateTime.MinValue;
+    private int _selectedVideoTrack;
+
+    private readonly bool _probeNoActivate, _probeMuteAudio;
+
+    protected override bool ShowWithoutActivation => _probeNoActivate;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            if (_probeNoActivate) cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE (nur Smoke-Test)
+            return cp;
+        }
+    }
+
+    public ClipViewerForm(MainForm host, LibraryClip clip, bool startPlaying = true, bool probeNoActivate = false, bool probeMuteAudio = false)
+    {
+        _host = host;
+        _clip = clip;
+        _probeNoActivate = probeNoActivate;
+        _probeMuteAudio = probeMuteAudio;
+        _ffmpegPath = host.FfmpegPath;
+        _ffprobePath = host.FfprobePath;
+        _startPlaying = startPlaying;
+
+        AutoScaleMode = AutoScaleMode.None;
+        Text = "ClipStudio – " + ClipTitles.DisplayTitle(clip);
+        BackColor = Theme.Bg;
+        ForeColor = Theme.Text;
+        Font = Theme.FontBase;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        StartPosition = FormStartPosition.CenterParent;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        ShowInTaskbar = false;
+        KeyPreview = true;
+        ClientSize = new Size(Theme.S(this, 1010), Theme.S(this, 648));
+        try { Icon = host.Icon; } catch { /* ignore */ }
+
+        _titleLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.Text, Font = new Font(Theme.FontFamilySemibold, 13.5f, FontStyle.Regular, GraphicsUnit.Point), AutoEllipsis = true, UseMnemonic = false };
+        _metaLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, UseMnemonic = false };
+        Controls.Add(_titleLabel);
+        Controls.Add(_metaLabel);
+
+        _renameButton = new FlatButton { Text = "Rename…", Icon = AppIcon.Note, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _renameButton.Click += (_, _) => _ = RenameAsync();
+        _folderButton = new FlatButton { Text = "Open folder", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _folderButton.Click += (_, _) => OpenInExplorer(_clip.FilePath);
+        Controls.AddRange([_renameButton, _folderButton]);
+
+        _surface = new VideoSurface { CornerRadius = 12, ShowPlayGlyph = true, BackColor = Theme.Bg, FillColor = Theme.WaveBg, Enabled = false };
+        Controls.Add(_surface);
+
+        _playButton = new FlatButton { Text = "Play", Icon = AppIcon.Play, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _playButton.Click += (_, _) => TogglePlay();
+        Controls.Add(_playButton);
+        _timeLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontLabel, TextAlign = ContentAlignment.MiddleCenter, Text = "0:00 / 0:00" };
+        Controls.Add(_timeLabel);
+        _seekBar = new SeekBar { BackColor = Theme.Bg };
+        _seekBar.SeekRequested += (_, seconds) => SeekTo(seconds);
+        Controls.Add(_seekBar);
+
+        _volumeMuteButton = new FlatButton { Text = "Volume", Icon = AppIcon.Speaker, IconSize = 13, Style = ButtonStyle.Ghost, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _volumeMuteButton.Click += (_, _) => { _volumeSlider.SetValueSilent(_volumeSlider.Value > 0 ? 0 : 100); ApplyVolume(); };
+        Controls.Add(_volumeMuteButton);
+        _volumeSlider = new GainSlider { BackColor = Theme.Bg, AccentColor = Theme.Accent, Minimum = 0, Maximum = 100 };
+        _volumeSlider.SetValueSilent(100);
+        _volumeSlider.ValueChanged += (_, _) => ApplyVolume();
+        Controls.Add(_volumeSlider);
+        _volumePctLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, TextAlign = ContentAlignment.MiddleLeft, Text = "100%" };
+        Controls.Add(_volumePctLabel);
+
+        _mixCard = MakeCard("AUDIO MIX");
+        Controls.Add(_mixCard);
+        _exportCard = MakeCard("EXPORT");
+        Controls.Add(_exportCard);
+
+        // Export-Karte
+        _formatBox = new DropdownBox { BackColor = Theme.Card };
+        _formatBox.SetItems(["MP4 (video copy + AAC)", "MKV (video copy + Opus)"], 0);
+        _formatBox.SelectedIndexChanged += (_, _) => UpdateExportControls();
+        _exportCard.Controls.Add(_formatBox);
+
+        _videoBox = new DropdownBox { BackColor = Theme.Card };
+        _videoBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (_suppressVideoChange) return;
+            _selectedVideoTrack = Math.Max(0, _videoBox.SelectedIndex);
+            RestartPlayerPreservingPosition();
+        };
+        _exportCard.Controls.Add(_videoBox);
+
+        _allVideoToggle = new ToggleSwitch { BackColor = Theme.Card };
+        _allVideoToggle.CheckedChanged += (_, _) => UpdateExportControls();
+        _exportCard.Controls.Add(_allVideoToggle);
+
+        _folderBox = new TextBox
+        {
+            BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontSmall,
+            Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+        };
+        _exportCard.Controls.Add(_folderBox);
+        _changeFolderButton = new FlatButton { Text = "…", Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _changeFolderButton.Click += (_, _) => ChooseFolder();
+        _exportCard.Controls.Add(_changeFolderButton);
+
+        _exportButton = new FlatButton { Text = "Export", Icon = AppIcon.Save, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 10, BackColor = Theme.Card, Font = Theme.FontButton };
+        _exportButton.Click += async (_, _) => await DoExportAsync();
+        _exportCard.Controls.Add(_exportButton);
+
+        _exportStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Video is copied without re-encoding; the mix below is used for the audio." };
+        _exportCard.Controls.Add(_exportStatus);
+
+        _openFolderButton = new FlatButton { Text = "Open folder", Icon = AppIcon.External, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
+        _openFolderButton.Click += (_, _) => OpenExportFolder();
+        _exportCard.Controls.Add(_openFolderButton);
+        _doneButton = new FlatButton { Text = "Done", Style = ButtonStyle.Ghost, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _doneButton.Click += (_, _) => Close();
+        _exportCard.Controls.Add(_doneButton);
+
+        _mixCard.Painter = PaintMixCard;
+        _exportCard.Painter = PaintExportCard;
+
+        _mixDebounce.Tick += (_, _) => { _mixDebounce.Stop(); ApplyMixToPlayer(); };
+        _timer.Tick += (_, _) => OnTick();
+
+        BuildMixerRows();
+        if (clip.VideoTracks > 0 && (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))) _ffmpegPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
+        {
+            _surface.PlaceholderTitle = "FFmpeg not found";
+            _surface.PlaceholderSub = "Playback and export require FFmpeg.";
+            _exportStatus.Text = "FFmpeg was not found – playback and export are unavailable.";
+            _exportStatus.ForeColor = Theme.Amber;
+        }
+        else
+        {
+            _surface.PlaceholderTitle = clip.VideoTracks > 0 ? "Loading preview …" : "Audio only";
+            _surface.PlaceholderSub = clip.VideoTracks > 0 ? clip.Monitors : "No video track – use the mixer and export on the right.";
+        }
+        UpdateHeader();
+        UpdateExportControls();
+    }
+
+    private static DrawCard MakeCard(string title) => new()
+    {
+        FillColor = Theme.Card, BorderColor = Theme.Border, Radius = 16, BackColor = Theme.Bg,
+        Painter = (g, c) => TextRenderer.DrawText(g, title, Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter)
+    };
+
+    private void UpdateHeader()
+    {
+        bool untitled = ClipTitles.IsUntitled(_clip);
+        _titleLabel.Text = ClipTitles.DisplayTitle(_clip);
+        string auto = untitled && ClipTitles.SplitMonitors(_clip.Monitors).Length > 0 ? "Auto title: " + ClipTitles.AutoTitle(_clip.Monitors) + "  ·  " : string.Empty;
+        _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip);
+        Text = "ClipStudio – " + ClipTitles.DisplayTitle(_clip);
+    }
+
+    private void BuildMixerRows()
+    {
+        foreach (var r in _mixRows) { _mixCard.Controls.Remove(r); r.Dispose(); }
+        _mixRows.Clear();
+        var titles = _clip.GetAudioTitleList();
+        bool hasStems = titles.Any(t => t.Equals("Microphone", StringComparison.OrdinalIgnoreCase) || t.Equals("Mikrofon", StringComparison.OrdinalIgnoreCase) ||
+                                        t.Equals("Discord", StringComparison.OrdinalIgnoreCase) || t.Equals("PC Audio", StringComparison.OrdinalIgnoreCase) || t.Equals("PC-Audio", StringComparison.OrdinalIgnoreCase));
+        _suppressMix = true;
+        for (int i = 0; i < titles.Length; i++)
+        {
+            if (hasStems && titles[i].Equals("Mix", StringComparison.OrdinalIgnoreCase)) continue;
+            var row = new MixRow(i, titles[i]);
+            row.Changed += (_, _) => { if (!_suppressMix) _mixDebounce.Stop(); _mixDebounce.Start(); };
+            _mixRows.Add(row);
+            _mixCard.Controls.Add(row);
+        }
+        if (_mixRows.Count == 0 && _clip.AudioTracks > 0) { var row = new MixRow(0, "Audio"); _mixRows.Add(row); _mixCard.Controls.Add(row); }
+        _suppressMix = false;
+    }
+
+    private List<AudioMixStem> CurrentStems() => _mixRows.Select(r => new AudioMixStem(r.StreamIndex, r.Gain, r.IsEnabled)).ToList();
+
+    private void OnMixChanged()
+    {
+        if (_suppressMix) return;
+        _mixDebounce.Stop();
+        _mixDebounce.Start();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (_built) return;
+        _built = true;
+        try { int dark = 1; _ = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); } catch { /* ignore */ }
+        // Video-Spuren in das Dropdown füllen
+        var vTitles = _clip.GetVideoTitleList();
+        _suppressVideoChange = true;
+        _videoBox.SetItems(vTitles.Length > 0 ? vTitles : ["No video"], 0);
+        _suppressVideoChange = false;
+        UpdateExportControls();
+        LayoutChildren();
+    }
+
+    private void LayoutChildren()
+    {
+        if (!_built) return;
+        int pad = Theme.S(this, 16);
+        int top = Theme.S(this, 10);
+        _titleLabel.Bounds = new Rectangle(pad, top, Theme.S(this, 680), Theme.S(this, 28));
+        _metaLabel.Bounds = new Rectangle(pad, top + Theme.S(this, 28), Theme.S(this, 680), Theme.S(this, 18));
+        _folderButton.Bounds = new Rectangle(ClientSize.Width - pad - Theme.S(this, 114), top, Theme.S(this, 114), Theme.S(this, 32));
+        _renameButton.Bounds = new Rectangle(_folderButton.Left - Theme.S(this, 8) - Theme.S(this, 100), top, Theme.S(this, 100), Theme.S(this, 32));
+
+        int bodyTop = top + Theme.S(this, 54);
+        int rightX = Theme.S(this, 694), rightW = ClientSize.Width - pad - rightX;
+        int leftW = rightX - Theme.S(this, 14) - pad;
+        int videoH = (int)Math.Round(leftW * 9.0 / 16.0);
+        _surface.Bounds = new Rectangle(pad, bodyTop, leftW, videoH);
+
+        int rowY = _surface.Bottom + Theme.S(this, 12);
+        _playButton.Bounds = new Rectangle(pad, rowY, Theme.S(this, 104), Theme.S(this, 38));
+        _timeLabel.Bounds = new Rectangle(pad + Theme.S(this, 112), rowY, Theme.S(this, 112), Theme.S(this, 38));
+        _seekBar.Bounds = new Rectangle(pad + Theme.S(this, 232), rowY, leftW - Theme.S(this, 232), Theme.S(this, 38));
+
+        int volY = rowY + Theme.S(this, 50);
+        _volumeMuteButton.Bounds = new Rectangle(pad, volY, Theme.S(this, 96), Theme.S(this, 30));
+        _volumeSlider.Bounds = new Rectangle(pad + Theme.S(this, 108), volY + Theme.S(this, 4), Theme.S(this, 240), Theme.S(this, 22));
+        _volumePctLabel.Bounds = new Rectangle(pad + Theme.S(this, 356), volY, Theme.S(this, 56), Theme.S(this, 30));
+
+        int mixH = Theme.S(this, 70) + Math.Max(1, _mixRows.Count) * Theme.S(this, 40) + Theme.S(this, 10);
+        _mixCard.Bounds = new Rectangle(rightX, bodyTop, rightW, mixH);
+        int innerW = rightW - Theme.S(this, 24);
+        for (int i = 0; i < _mixRows.Count; i++)
+            _mixRows[i].Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 34) + i * Theme.S(this, 40), innerW, Theme.S(this, 38));
+
+        int ey = _mixCard.Bottom + Theme.S(this, 10);
+        int eh = Math.Max(Theme.S(this, 250), ClientSize.Height - Theme.S(this, 14) - ey);
+        _exportCard.Bounds = new Rectangle(rightX, ey, rightW, eh);
+        int x0 = Theme.S(this, 12), w0 = innerW;
+        int y = Theme.S(this, 34);
+        _formatBox.Bounds = new Rectangle(Theme.S(this, 70), y, Theme.S(this, 206), Theme.S(this, 27));
+        y += Theme.S(this, 33);
+        _videoBox.Bounds = new Rectangle(Theme.S(this, 70), y, Theme.S(this, 206), Theme.S(this, 27));
+        y += Theme.S(this, 33);
+        _allVideoToggle.Bounds = new Rectangle(Theme.S(this, 70), y + Theme.S(this, 2), Theme.S(this, 36), Theme.S(this, 20));
+        y += Theme.S(this, 30);
+        int boxH = Theme.S(this, 27);
+        _folderBox.Bounds = new Rectangle(x0, y, w0 - Theme.S(this, 64), boxH);
+        _changeFolderButton.Bounds = new Rectangle(x0 + w0 - Theme.S(this, 58), y, Theme.S(this, 58), boxH);
+        y += Theme.S(this, 38);
+        _exportButton.Bounds = new Rectangle(x0, y, w0, Theme.S(this, 38));
+        y += Theme.S(this, 46);
+        _exportStatus.Bounds = new Rectangle(x0, y, w0, Theme.S(this, 32));
+        y += Theme.S(this, 38);
+        _openFolderButton.Bounds = new Rectangle(x0, y, Theme.S(this, 128), Theme.S(this, 30));
+        _doneButton.Bounds = new Rectangle(x0 + w0 - Theme.S(this, 100), y, Theme.S(this, 100), Theme.S(this, 30));
+    }
+
+    protected override void OnResize(EventArgs e) { base.OnResize(e); LayoutChildren(); }
+
+    // ---------------------------------------------------------------- Zeichnung der Karten-Labels
+
+    private void PaintMixCard(Graphics g, DrawCard c)
+    {
+        TextRenderer.DrawText(g, "AUDIO MIX", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
+        if (_mixRows.Count == 0)
+            TextRenderer.DrawText(g, _clip.AudioTracks == 0 ? "This clip has no audio tracks." : "–", Theme.FontSmall, new Rectangle(Theme.S(c, 12), Theme.S(c, 40), c.Width - Theme.S(c, 24), Theme.S(c, 24)), Theme.TextMuted, Theme.LeftCenter);
+        int hy = Theme.S(c, 34) + _mixRows.Count * Theme.S(c, 40) + Theme.S(c, 2);
+        if (hy + Theme.S(c, 18) <= c.Height + Theme.S(c, 12))
+            TextRenderer.DrawText(g, "Mix applies to playback and export.", Theme.FontTiny, new Rectangle(Theme.S(c, 12), hy, c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
+    }
+
+    private void PaintExportCard(Graphics g, DrawCard c)
+    {
+        TextRenderer.DrawText(g, "EXPORT", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
+        void L(string t, int x, int y, int w) => TextRenderer.DrawText(g, t, Theme.FontSmall, new Rectangle(Theme.S(c, x), Theme.S(c, y), Theme.S(c, w), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
+        L("Format", 12, 34, 56);
+        L("Video", 12, 67, 56);
+        TextRenderer.DrawText(g, "All video tracks (MKV only)", Theme.FontSmall, new Rectangle(Theme.S(c, 112), Theme.S(c, 98), c.Width - Theme.S(c, 124), Theme.S(c, 22)), Theme.Text, Theme.LeftCenter);
+        L("Folder", 12, 130, 56);
+    }
+
+    // ---------------------------------------------------------------- Wiedergabe
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        _timer.Start();
+        if (_startPlaying) StartPlayback(0);
+        else { UpdateTransport(); _surface.RefreshFrame(); }
+    }
+
+    private int VideoStreamIndex => _clip.VideoTracks > 0 && _clip.VideoTracks > _selectedVideoTrack ? _selectedVideoTrack : -1;
+
+    private FfmpegMediaPlayer CreatePlayer(double startPos, bool autoplay)
+    {
+        int vIdx = VideoStreamIndex;
+        int w = 960, h = 540;
+        var p = new FfmpegMediaPlayer(_ffmpegPath, _clip.FilePath, vIdx, w, h, 30, loop: false, audioEnabled: !_probeMuteAudio, _clip.DurationSeconds, CurrentStems());
+        _player?.Dispose();
+        _player = p;
+        _surface.Player = p;
+        ApplyVolumeTo(_player);
+        if (autoplay) _player.Play(startPos);
+        return p;
+    }
+
+    private void StartPlayback(double fromSeconds)
+    {
+        if (_startingPlayback) return;
+        _startingPlayback = true;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
+            {
+                _exportStatus.Text = "FFmpeg was not found – playback is unavailable.";
+                _exportStatus.ForeColor = Theme.Amber;
+                return;
+            }
+            _ended = false;
+            if (_player == null) CreatePlayer(fromSeconds, autoplay: true);
+            else _player.Play(fromSeconds);
+            _playButton.Text = "Pause";
+            _playButton.Icon = AppIcon.Stop;
+        }
+        finally { _startingPlayback = false; }
+    }
+
+    private void TogglePlay()
+    {
+        if (_player == null)
+        {
+            StartPlayback(0);
+            return;
+        }
+        if (_player.IsPlaying)
+        {
+            _player.Pause();
+            _ended = _player.Duration > 0.05 && _player.PositionSeconds >= _player.Duration - 0.08;
+        }
+        else
+        {
+            double pos = _player.PositionSeconds;
+            if (_ended || (_player.Duration > 0.05 && pos >= _player.Duration - 0.1)) pos = 0;
+            _ended = false;
+            _player.Play(pos);
+        }
+        UpdateTransport();
+    }
+
+    private void SeekTo(double seconds)
+    {
+        if (_player == null) { _seekBar.Position = seconds; return; }
+        _ended = false;
+        _player.Seek(seconds);
+        _seekBar.Position = seconds;
+        UpdateTimeLabel();
+        _surface.RefreshFrame();
+    }
+
+    private void RestartPlayerPreservingPosition()
+    {
+        bool wasPlaying = _player?.IsPlaying == true;
+        double pos = _player?.PositionSeconds ?? 0;
+        _player = null;
+        _surface.Player = null;
+        if (wasPlaying) StartPlayback(pos);
+        else { CreatePlayer(pos, autoplay: false); _surface.RefreshFrame(); }
+    }
+
+    private void ApplyVolume()
+    {
+        int v = _volumeSlider.Value;
+        _volumePctLabel.Text = v + "%";
+        if (_player != null) ApplyVolumeTo(_player);
+    }
+
+    private void ApplyVolumeTo(FfmpegMediaPlayer p) => p.VolumePercent = _volumeSlider.Value;
+
+    private void ApplyMixToPlayer()
+    {
+        var stems = CurrentStems();
+        _player?.SetStems(stems);
+    }
+
+    private void OnTick()
+    {
+        if (IsDisposed || _player == null) return;
+        if (_player.HasVideo) _surface.RefreshFrame();
+        var now = DateTime.UtcNow;
+        if ((now - _lastUiUpdate).TotalMilliseconds < 90) return;
+        _lastUiUpdate = now;
+        if (_player.IsPlaying)
+        {
+            double pos = _player.PositionSeconds;
+            _seekBar.Duration = _clip.DurationSeconds > 0.01 ? _clip.DurationSeconds : _player.Duration;
+            _seekBar.Position = pos;
+            if (!_player.HasVideo && _clip.DurationSeconds > 0.05 && pos >= _clip.DurationSeconds - 0.05)
+            {
+                _player.Pause();
+                _ended = true;
+                UpdateTransport();
+            }
+        }
+        else if (_playButton.Text != "Play")
+        {
+            _ended = true;
+            UpdateTransport();
+        }
+        UpdateTimeLabel();
+    }
+
+    private void UpdateTransport()
+    {
+        bool playing = _player?.IsPlaying == true;
+        _playButton.Text = playing ? "Pause" : "Play";
+        _playButton.Icon = playing ? AppIcon.Stop : AppIcon.Play;
+        _seekBar.Duration = _clip.DurationSeconds;
+        double pos = _player?.PositionSeconds ?? _seekBar.Position;
+        _seekBar.Position = pos;
+        UpdateTimeLabel();
+    }
+
+    private void UpdateTimeLabel()
+    {
+        double dur = _clip.DurationSeconds > 0.01 ? _clip.DurationSeconds : (_player?.Duration ?? 0);
+        double pos = _player?.PositionSeconds ?? 0;
+        _timeLabel.Text = $"{Fmt(pos)} / {Fmt(dur)}";
+    }
+
+    private static string Fmt(double seconds)
+    {
+        long t = Math.Max(0, (long)Math.Round(seconds));
+        return t >= 3600 ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
+    }
+
+    // ---------------------------------------------------------------- Export / Umbenennen
+
+    private void UpdateExportControls()
+    {
+        bool mkv = _formatBox.SelectedIndex == 1;
+        _allVideoToggle.Enabled = mkv && _clip.VideoTracks > 1;
+        if (!mkv) _allVideoToggle.Checked = false;
+        _videoBox.Enabled = _clip.VideoTracks > 1 && !_allVideoToggle.Checked;
+        _exportCard?.Invalidate();
+    }
+
+    private void ChooseFolder()
+    {
+        using var dlg = new FolderBrowserDialog
+        {
+            Description = "Choose destination folder for export", UseDescriptionForTitle = true,
+            SelectedPath = Directory.Exists(_folderBox.Text) ? _folderBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK) _folderBox.Text = dlg.SelectedPath;
+    }
+
+    private async Task DoExportAsync()
+    {
+        if (_exporting) return;
+        string folder = _folderBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            SetExportStatus("Please choose a destination folder.", Theme.Amber);
+            return;
+        }
+        var tracks = _mixRows.Select(r => new ExportAudioTrack { StreamIndex = r.StreamIndex, Title = r.TrackTitle, Gain = r.Gain, Enabled = r.IsEnabled }).ToList();
+        if (!tracks.Any(t => t.Enabled && t.Gain > 0.0001))
+        {
+            SetExportStatus("At least one audio track must be enabled.", Theme.Amber);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
+        {
+            SetExportStatus("FFmpeg was not found.", Theme.Red);
+            return;
+        }
+        _exporting = true;
+        _exportButton.Enabled = false;
+        SetExportStatus("Exporting … (video is copied, audio is mixed)", Theme.Amber);
+        try
+        {
+            var opts = new ExportOptions
+            {
+                OutputDirectory = folder,
+                Format = _formatBox.SelectedIndex == 1 ? ExportFormat.Mkv : ExportFormat.Mp4,
+                VideoTrackIndex = Math.Max(0, _videoBox.SelectedIndex),
+                AllVideoTracks = _allVideoToggle.Checked,
+                AudioTracks = tracks,
+                AudioBitrateKbps = 192
+            };
+            string path = await ExportService.ExportAsync(_ffmpegPath, _clip.FilePath, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts);
+            _lastExportPath = path;
+            _openFolderButton.Enabled = true;
+            SetExportStatus($"Done: {Path.GetFileName(path)} ({UiFormat.FileSize(new FileInfo(path).Length)}) → {Path.GetDirectoryName(path)}", Theme.Green);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Export failed", ex);
+            SetExportStatus("Export failed: " + ex.Message, Theme.Red);
+        }
+        finally
+        {
+            _exporting = false;
+            _exportButton.Enabled = true;
+        }
+    }
+
+    private void SetExportStatus(string text, Color color)
+    {
+        _exportStatus.Text = text;
+        _exportStatus.ForeColor = color;
+    }
+
+    private void OpenExportFolder()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(_lastExportPath) && File.Exists(_lastExportPath))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{_lastExportPath}\"") { UseShellExecute = true });
+            else if (Directory.Exists(_folderBox.Text))
+                Process.Start(new ProcessStartInfo { FileName = _folderBox.Text, UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Warn("Export folder could not be opened", ex); }
+    }
+
+    private void OpenInExplorer(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            else if (Directory.Exists(Path.GetDirectoryName(path))) Process.Start(new ProcessStartInfo { FileName = Path.GetDirectoryName(path)!, UseShellExecute = true });
+        }
+        catch (Exception ex) { Log.Warn("Explorer could not be opened", ex); }
+    }
+
+    private async Task RenameAsync()
+    {
+        using var dlg = new RenameDialog(ClipTitles.IsUntitled(_clip) ? string.Empty : _clip.Title);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        string newTitle = dlg.NewTitle;
+        if (string.IsNullOrWhiteSpace(newTitle) || newTitle == _clip.Title) return;
+        bool wasPlaying = _player?.IsPlaying == true;
+        double pos = _player?.PositionSeconds ?? 0;
+        StopAndDropPlayer();
+        try
+        {
+            var updated = await Task.Run(() => _host.Library.RetagAndRenameAsync(_clip, newTitle.Trim()));
+            _clip = updated;
+            _ffmpegPath = _host.FfmpegPath;
+            UpdateHeader();
+            CreatePlayer(pos, autoplay: wasPlaying);
+            UpdateTransport();
+            if (wasPlaying) _playButton.Text = "Pause";
+            _playButton.Icon = wasPlaying ? AppIcon.Stop : AppIcon.Play;
+            SetExportStatus("Title updated (MKV tag + file name).", Theme.Green);
+            _renameButton.Focus();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Renaming failed", ex);
+            SetExportStatus("Renaming failed: " + ex.Message, Theme.Red);
+            try { CreatePlayer(pos, autoplay: false); UpdateTransport(); } catch { /* ignore */ }
+        }
+    }
+
+    private void StopAndDropPlayer()
+    {
+        try { _player?.Stop(); } catch { /* ignore */ }
+        _player?.Dispose();
+        _player = null;
+        _surface.Player = null;
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        _timer.Stop();
+        _mixDebounce.Stop();
+        StopAndDropPlayer();
+        base.OnFormClosing(e);
+    }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}

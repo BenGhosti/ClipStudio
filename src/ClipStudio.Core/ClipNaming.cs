@@ -75,6 +75,9 @@ public static class ClipNaming
         return string.Join(" + ", list);
     }
 
+    /// <summary>Sortiert Monitor-Labels: "Main Monitor" zuerst, danach "Monitor 2", "Monitor 3", … numerisch.</summary>
+    public static int CompareMonitorLabels(string? a, string? b) => LabelSortKey(a ?? string.Empty).CompareTo(LabelSortKey(b ?? string.Empty));
+
     private static int LabelSortKey(string label)
     {
         if (label.StartsWith("Main Monitor", StringComparison.OrdinalIgnoreCase) || label.StartsWith("Hauptmonitor", StringComparison.OrdinalIgnoreCase)) return 1;

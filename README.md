@@ -12,8 +12,14 @@ ClipStudio is a lightweight Medal-style recorder for Windows: continuous capture
 - **Quality** – presets *Space-saving*, *Balanced* (default), *High quality*, *Custom* bitrate. A red/yellow/green traffic light rates the bitrate per pixel/frame and shows GB/min and the expected RAM buffer size.
 - **RAM buffer** – in Clip Buffer mode both audio and video stay in RAM (bounded by the clip length / RAM budget); nothing is written to the SSD until you press F9. Continuous Recording writes to the data folder while recording.
 - **Master MKV** – one `.mkv` per clip in the flat `clips\` folder: `YYYY-MM-DD_HH-MM-SS_Title_shortID.mkv` (auto title = source monitors, e.g. `Main Monitor + Monitor 2`). All metadata lives as Matroska tags (`CLIPSTUDIO_ID`, `RECORDED_AT`, `CLIPSTUDIO_MODE`, `CLIPSTUDIO_MONITORS`, `MEDAL_SOURCE_ID`, …). No JSON sidecars, no folder-per-clip. Files can be moved or renamed freely.
-- **Library** – `library.db` (SQLite) is only a cache rebuilt from the MKV tags. Search, rename (re-tags the MKV via remux and renames the file), open in Explorer, export.
-- **Export** – only from the library: remix audio tracks (enable/mute, 0–200 % gain) and export as **MP4** (video copy + AAC, one video track) or **MKV** (video copy + Opus, optionally all video tracks). The master stays untouched.
+- **Library** – `library.db` (SQLite) is only a cache rebuilt from the MKV tags. The Library page shows clips as cards in a responsive grid (thumbnail, duration, title, source, date, resolution, size):
+  - **Hover a card** to play a silent inline preview of the clip.
+  - **Click a card** to open the **in-app viewer**: playback with audio, seek bar and volume, plus an **audio mixer** (per-track on/off and 0–200 % gain, applied live to playback and to the export) and an **Export** panel. Rename and “Open folder” are also available there (and as small buttons on each card).
+  - **Search and filters**: full-text search (title, monitor, source, date, resolution, “untitled”, …) plus dropdown filters for source (ClipStudio / Medal Import / External), titles (**All / Untitled only / Named only**), monitor (incl. “Audio only”) and sorting (newest, oldest, title A–Z, largest, longest).
+  - **Untitled clips**: clips whose title is only the automatic placeholder (source monitors, e.g. `Main Monitor`, `Main Monitor + Monitor 2`, or `Audio` for audio-only clips) are shown as **“Untitled · Main Monitor”** and can be found with the “Untitled only” filter or by searching `untitled`. Giving a clip a real name (Rename) makes it a named clip.
+  - Renaming updates the MKV tag via remux and renames the file per the schema; `library.db` and thumbnails follow automatically.
+- **Export** – only from the library (viewer → Export): remix audio tracks (enable/mute, 0–200 % gain) and export as **MP4** (video copy + AAC, one video track) or **MKV** (video copy + Opus, optionally all video tracks) to Downloads or a chosen folder. The master stays untouched.
+- **Playback** – preview and viewer playback are powered by FFmpeg (raw video frames + PCM audio mixed from the individual tracks), so the app's own HEVC/AV1/Opus clips play without extra codecs. Hover previews are muted; only the viewer plays audio.
 - **Clip sound & overlay** – optional short confirmation sound on F9 (built-in pop or custom WAV/MP3/OGG/FLAC/M4A, volume adjustable; PC Audio capture is muted while the sound plays so it never ends up in the clip). Optional click-through “Clipped!” overlay (default off).
 - **Medal import** – scans `Clips\` (raw clips) and/or `Edits\` (edited exports), ignoring `Top Clips`, `editor\` and `Imported`. Choose **Remux** (keep original, MP4 → MKV stream copy) or **Compress** (presets/custom bitrate with traffic light, 1080p and 30/60 fps preserved, optional downscale). Stable `MEDAL_SOURCE_ID` prevents duplicates, originals are never deleted. An automatic **checkup** compares the Medal inventory with the library, lists missing clips and lets you re-import them.
 - **Separate folders** – the installer only installs the program. The **data folder** (clips, `library.db`, `cache\`, `logs\`, `config\`) is chosen in the first-run setup assistant and can be moved later. Uninstalling leaves the data folder untouched.
@@ -41,7 +47,7 @@ The hotkey works globally, even while ClipStudio is not in the foreground (e.g. 
   clips\        flat library of master MKVs (YYYY-MM-DD_HH-MM-SS_Title_shortID.mkv)
   library.db    SQLite cache, rebuilt from the MKV tags if deleted
   config\       settings.json, encoders.json
-  cache\        work files (removed after each session) and the built-in clip sound
+  cache\        work files (removed after each session), the built-in clip sound and generated thumbnails (thumbs\)
   logs\         log files
 ```
 
@@ -78,7 +84,7 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 ### Silent tests
 
-`src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, and Medal import/checkup using the local `C:\Medal` samples (skipped if not present). The tests never play audible tones (clip sound is disabled in tests).
+`src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection and library filter/sort logic, thumbnail generation, FFmpeg preview-video and audio-mix command checks (decode only, never played), and Medal import/checkup using the local `C:\Medal` samples (skipped if not present). The tests never play audible tones (clip sound is disabled in tests; preview audio is not started).
 
 ## Installer
 

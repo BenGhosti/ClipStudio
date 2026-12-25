@@ -69,8 +69,11 @@ internal sealed class MainForm : Form
 
     internal string HotkeyDisplay => HotkeyHelper.Format(Settings.HotkeyModifiers, Settings.HotkeyKey);
 
-    public MainForm(AppSettings settings)
+    private readonly bool _probeNoActivate;
+
+    public MainForm(AppSettings settings, bool probeNoActivate = false)
     {
+        _probeNoActivate = probeNoActivate;
         Settings = settings;
         AppPaths.EnsureDirectories();
         FfmpegPath = FfmpegLocator.Find() ?? string.Empty;
@@ -125,6 +128,22 @@ internal sealed class MainForm : Form
         _saveTimer.Tick += (_, _) => { _saveTimer.Stop(); Settings.Save(); };
         _uiTimer.Start();
         _monitorTimer.Start();
+    }
+
+    protected override bool ShowWithoutActivation => _probeNoActivate;
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            if (_probeNoActivate)
+            {
+                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE (nur für den Offscreen-/Probe-Smoke-Test)
+                cp.Style &= ~0x10000000;  // WS_VISIBLE nicht erzwingen
+            }
+            return cp;
+        }
     }
 
     private void BuildPages(int selectTab)

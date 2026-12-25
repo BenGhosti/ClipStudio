@@ -1,0 +1,85 @@
+using System.Globalization;
+
+namespace ClipStudio.Core;
+
+/// <summary>Filter- und Sortierkriterien der Bibliothek (Suche, Quelle, Titel-Art, Monitor, Reihenfolge).</summary>
+public sealed class LibraryQuery
+{
+    public string Text { get; set; } = string.Empty;
+    /// <summary>all | clipstudio | medal | external</summary>
+    public string Source { get; set; } = "all";
+    /// <summary>all | untitled | named</summary>
+    public string TitleKind { get; set; } = "all";
+    /// <summary>all | none (Audio only) | monitor label (e.g. "Main Monitor")</summary>
+    public string Monitor { get; set; } = "all";
+    /// <summary>newest | oldest | title | largest | longest</summary>
+    public string Sort { get; set; } = "newest";
+
+    public bool Matches(LibraryClip c)
+    {
+        if (Source != "all" && !string.Equals(c.Source, Source, StringComparison.OrdinalIgnoreCase)) return false;
+
+        bool untitled = ClipTitles.IsUntitled(c);
+        if (TitleKind == "untitled" && !untitled) return false;
+        if (TitleKind == "named" && untitled) return false;
+
+        if (Monitor == "none")
+        {
+            if (c.VideoTracks > 0) return false;
+        }
+        else if (Monitor != "all")
+        {
+            if (!ClipTitles.SplitMonitors(c.Monitors).Any(m => string.Equals(m, Monitor, StringComparison.OrdinalIgnoreCase))) return false;
+        }
+
+        string q = Text.Trim();
+        if (q.Length == 0) return true;
+        string hay = BuildHaystack(c);
+        foreach (var term in q.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            string t = term.ToLowerInvariant();
+            if (t == "untitled")
+            {
+                if (!untitled) return false;
+                continue;
+            }
+            if (t == "named")
+            {
+                if (untitled) return false;
+                continue;
+            }
+            if (!hay.Contains(t, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    private static string BuildHaystack(LibraryClip c)
+    {
+        var local = c.RecordedAtLocal;
+        var parts = new List<string>
+        {
+            c.Title, ClipTitles.DisplayTitle(c), c.Monitors, c.SourceLabel, c.ModeLabel,
+            c.OriginalFileName ?? string.Empty, c.FileName, c.ResolutionLabel, c.TracksLabel,
+            c.VideoCodec, c.AudioCodec,
+            local.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            local.ToString("HH:mm", CultureInfo.InvariantCulture),
+            ClipTitles.IsUntitled(c) ? "untitled" : "named"
+        };
+        return string.Join(" ", parts.Where(p => !string.IsNullOrEmpty(p))).ToLowerInvariant();
+    }
+
+    public List<LibraryClip> Apply(IEnumerable<LibraryClip> clips)
+    {
+        IEnumerable<LibraryClip> q = clips.Where(Matches);
+        q = Sort switch
+        {
+            "oldest" => q.OrderBy(c => c.RecordedAtUtc).ThenBy(c => c.Title, StringComparer.OrdinalIgnoreCase),
+            "title" => q.OrderBy(c => ClipTitles.DisplayTitle(c), StringComparer.OrdinalIgnoreCase).ThenByDescending(c => c.RecordedAtUtc),
+            "largest" => q.OrderByDescending(c => c.SizeBytes).ThenByDescending(c => c.RecordedAtUtc),
+            "longest" => q.OrderByDescending(c => c.DurationSeconds).ThenByDescending(c => c.RecordedAtUtc),
+            _ => q.OrderByDescending(c => c.RecordedAtUtc).ThenBy(c => c.Title, StringComparer.OrdinalIgnoreCase)
+        };
+        return q.ToList();
+    }
+}

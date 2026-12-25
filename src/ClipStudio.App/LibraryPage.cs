@@ -5,87 +5,236 @@ using ClipStudio.Core;
 
 namespace ClipStudio.App;
 
-/// <summary>Bibliothek: Liste der Master-MKVs (aus library.db / MKV-Tags), Suche, Export, Umbenennen.</summary>
+/// <summary>
+/// Bibliothek als Karten-Raster (wie Medal): Vorschaubilder, Hover-Vorschau (stumm), Klick öffnet den
+/// In-App-Viewer mit Mixer und Export. Suche + Filter (Quelle, Titel-Art inkl. „Untitled“, Monitor) + Sortierung.
+/// </summary>
 internal sealed class LibraryPage : Panel
 {
-    private const int MaxRows = 150;
+    private const int MaxCards = 240;
 
-    private sealed class LibraryRow : RoundedPanel
+    private sealed class ClipCard : Control
     {
-        private readonly FlatButton _exportButton;
         private readonly FlatButton _renameButton;
         private readonly FlatButton _folderButton;
-        public LibraryClip Clip { get; }
-        public event EventHandler? ExportRequested, RenameRequested, OpenFolderRequested;
+        private Image? _thumb;
+        private bool _hoverCard;
+        private bool _opening;
 
-        public LibraryRow(LibraryClip clip)
+        public LibraryClip Clip { get; }
+        public VideoSurface Surface { get; }
+        public bool IsHovered => _hoverCard || ClientRectangle.Contains(PointToClient(Cursor.Position));
+        public bool Previewing { get; set; }
+
+        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, HoverStart, HoverEnd;
+
+        public ClipCard(LibraryClip clip)
         {
             Clip = clip;
-            FillColor = Theme.Card;
-            BorderColor = Theme.BorderSoft;
-            Radius = 13;
-            Height = Theme.S(this, 62);
-            Margin = new Padding(0, 0, 0, Theme.S(this, 6));
             BackColor = Theme.Bg;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-            _exportButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Save, IconSize = 12, Text = "Export", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
-            _exportButton.Click += (_, _) => ExportRequested?.Invoke(this, EventArgs.Empty);
-            _renameButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Note, IconSize = 12, Text = "Rename", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+            Surface = new VideoSurface { CornerRadius = 10, Enabled = false, Visible = false, BackColor = Theme.Card, FillColor = Theme.WaveBg, PlaceholderTitle = "" };
+            Controls.Add(Surface);
+
+            _renameButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Note, IconSize = 14, Radius = 8, BackColor = Theme.Card, TabStop = false };
             _renameButton.Click += (_, _) => RenameRequested?.Invoke(this, EventArgs.Empty);
-            _folderButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Folder, IconSize = 15, Radius = 9, BackColor = Theme.Card };
-            _folderButton.Click += (_, _) => OpenFolderRequested?.Invoke(this, EventArgs.Empty);
-            Controls.AddRange([_exportButton, _renameButton, _folderButton]);
+            _folderButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Folder, IconSize = 15, Radius = 8, BackColor = Theme.Card, TabStop = false };
+            _folderButton.Click += (_, _) => FolderRequested?.Invoke(this, EventArgs.Empty);
+            Controls.Add(_renameButton);
+            Controls.Add(_folderButton);
 
             var tips = new ToolTip { AutoPopDelay = 10000, InitialDelay = 350, ShowAlways = true };
-            string tip = $"{clip.Title}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}";
+            string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}\nClick to open the viewer";
             if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
             tips.SetToolTip(this, tip);
-            tips.SetToolTip(_exportButton, "Mix tracks and export as MP4/MKV");
             tips.SetToolTip(_renameButton, "Rename clip (update MKV tag + file name)");
             tips.SetToolTip(_folderButton, "Show clip in Explorer");
         }
 
-        protected override void OnLayout(LayoutEventArgs levent)
+        public void SetThumbnail(string? path)
         {
-            base.OnLayout(levent);
-            if (_exportButton is null) return;
-            int pad = Theme.S(this, 12), h = Theme.S(this, 28), y = (Height - h) / 2;
-            int x = Width - pad;
-            _folderButton.Bounds = new Rectangle(x - Theme.S(this, 30), y, Theme.S(this, 30), h); x -= Theme.S(this, 36);
-            _renameButton.Bounds = new Rectangle(x - Theme.S(this, 112), y, Theme.S(this, 112), h); x -= Theme.S(this, 118);
-            _exportButton.Bounds = new Rectangle(x - Theme.S(this, 110), y, Theme.S(this, 110), h);
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) { Invalidate(); return; }
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var img = Image.FromStream(fs);
+                _thumb = new Bitmap(img);
+                Invalidate();
+            }
+            catch (Exception ex) { Log.Warn("Thumbnail could not be loaded: " + path, ex); }
+        }
+
+        private int Pad => Theme.S(this, 6);
+        private Rectangle ImageRect
+        {
+            get
+            {
+                int w = Math.Max(20, Width - Pad * 2);
+                int h = (int)Math.Round(w * 9.0 / 16.0);
+                return new Rectangle(Pad, Pad, w, h);
+            }
+        }
+
+        public int CardHeightForWidth(int width)
+        {
+            int imgW = Math.Max(20, width - Theme.S(this, 12));
+            int imgH = (int)Math.Round(imgW * 9.0 / 16.0);
+            return Theme.S(this, 6) + imgH + Theme.S(this, 8) + Theme.S(this, 22) + Theme.S(this, 2) + Theme.S(this, 17) + Theme.S(this, 17) + Theme.S(this, 8) + Theme.S(this, 28) + Theme.S(this, 8);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (Surface is null || _renameButton is null || _folderButton is null) return;
+            Surface.Bounds = ImageRect;
+            int b = Theme.S(this, 28), y = Height - Theme.S(this, 8) - b - Theme.S(this, 5);
+            _folderButton.Bounds = new Rectangle(Width - Pad - b, y, b, b);
+            _renameButton.Bounds = new Rectangle(Width - Pad - b * 2 - Theme.S(this, 4), y, b, b);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            base.OnMouseEnter(e);
+            _hoverCard = true;
+            Invalidate();
+            HoverStart?.Invoke(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            _hoverCard = false;
+            Invalidate();
+            HoverEnd?.Invoke(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left || _opening) return;
+            if (!ClientRectangle.Contains(e.Location)) return;
+            // Klicks auf die kleinen Buttons landen bei den Buttons selbst (eigene Fenster), nicht hier.
+            if (Surface.Visible) StopPreviewRequestedViaHover();
+            _opening = true;
+            try { OpenRequested?.Invoke(this, EventArgs.Empty); }
+            finally { _opening = false; }
+        }
+
+        private void StopPreviewRequestedViaHover()
+        {
+            // Beim Öffnen des Viewers beendet die Seite die Vorschau (HoverEnd kommt durch den Dialog ggf. zu spät).
+            HoverEnd?.Invoke(this, EventArgs.Empty);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            base.OnPaint(e);
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            int pad = Theme.S(this, 12);
-            Color accent = Clip.Source == "medal" ? Theme.Purple : Theme.Accent;
-            var badge = new RectangleF(pad, (Height - Theme.S(this, 30)) / 2f, Theme.S(this, 30), Theme.S(this, 30));
-            Theme.FillRound(g, Theme.Alpha(accent, 28), badge, Theme.S(this, 9));
-            Theme.DrawRound(g, Theme.Alpha(accent, 64), 1f, badge, Theme.S(this, 9));
-            Theme.DrawIcon(g, Clip.VideoTracks > 0 ? AppIcon.Waveform : AppIcon.Note, new RectangleF(badge.X + Theme.S(this, 8), badge.Y + Theme.S(this, 8), Theme.S(this, 14), Theme.S(this, 14)), accent);
+            g.Clear(BackColor);
+            var card = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            float radius = Theme.S(this, 14);
+            bool hot = _hoverCard || IsHovered;
+            using (var path = Theme.RoundRect(card, radius))
+            {
+                using var fill = new SolidBrush(Theme.Card);
+                g.FillPath(fill, path);
+                using var pen = new Pen(hot ? Theme.Alpha(Theme.Accent, 130) : Theme.Border, 1f);
+                g.DrawPath(pen, path);
+            }
 
-            int left = Theme.S(this, 52);
-            int right = _exportButton.Left - Theme.S(this, 10);
-            int w = Math.Max(20, right - left);
-            TextRenderer.DrawText(g, Clip.Title, Theme.FontButton, new Rectangle(left, Theme.S(this, 7), w, Theme.S(this, 20)), Theme.Text, Theme.LeftCenter);
-            TextRenderer.DrawText(g, UiFormat.ClipTitle(Clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(Clip), Theme.FontTiny, new Rectangle(left, Theme.S(this, 27), w, Theme.S(this, 20)), Theme.TextMuted, Theme.LeftCenter);
+            var img = ImageRect;
+            var imgF = new RectangleF(img.X, img.Y, img.Width, img.Height);
+            using (var clipPath = Theme.RoundRect(imgF, Theme.S(this, 10)))
+            {
+                var state = g.Save();
+                g.SetClip(clipPath, CombineMode.Intersect);
+                if (_thumb != null)
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(_thumb, imgF);
+                    using var veil = new LinearGradientBrush(new RectangleF(img.X, img.Bottom - img.Height * 0.28f, img.Width, img.Height * 0.28f), Color.Transparent, Color.FromArgb(110, 0, 0, 0), LinearGradientMode.Vertical);
+                    g.FillRectangle(veil, img.X, img.Bottom - img.Height * 0.28f, img.Width, img.Height * 0.28f);
+                }
+                else
+                {
+                    using var bg = new SolidBrush(Theme.WaveBg);
+                    g.FillRectangle(bg, imgF);
+                    if (!Surface.Visible)
+                    {
+                        float ic = Theme.F(this, 26f);
+                        Color icc = Clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, hot ? 200 : 120) : Theme.Alpha(Theme.TextMuted, 110);
+                        Theme.DrawIcon(g, Clip.VideoTracks > 0 ? AppIcon.Waveform : AppIcon.Note, new RectangleF(img.X + (img.Width - ic) / 2f, img.Y + (img.Height - ic) / 2f, ic, ic), icc);
+                    }
+                }
+                g.Restore(state);
+            }
+
+            // Dauer-Badge unten rechts im Bild
+            if (!Surface.Visible || !Previewing)
+            {
+                string dur = UiFormat.DurationShort(Clip.DurationSeconds);
+                var ts = TextRenderer.MeasureText(dur, Theme.FontTiny, new Size(400, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int bw = ts.Width + Theme.S(this, 14), bh = Theme.S(this, 19);
+                var badge = new RectangleF(img.Right - Theme.S(this, 8) - bw, img.Bottom - Theme.S(this, 8) - bh, bw, bh);
+                Theme.FillRound(g, Color.FromArgb(175, 5, 8, 12), badge, Theme.S(this, 6));
+                TextRenderer.DrawText(g, dur, Theme.FontTiny, Rectangle.Round(badge), Color.White, Theme.CenterCenter);
+            }
+
+            // Texte
+            int tx = Theme.S(this, 12), tw = Math.Max(20, Width - Theme.S(this, 24));
+            int y = img.Bottom + Theme.S(this, 8);
+            bool untitled = ClipTitles.IsUntitled(Clip);
+            string title = ClipTitles.DisplayTitle(Clip);
+            if (untitled && ClipTitles.SplitMonitors(Clip.Monitors).Length > 0) title += "  ·  " + ClipTitles.AutoTitle(Clip.Monitors);
+            TextRenderer.DrawText(g, title, Theme.FontButton, new Rectangle(tx, y, tw, Theme.S(this, 22)), untitled ? Theme.TextMuted : Theme.Text, Theme.LeftCenter);
+            y += Theme.S(this, 22) + Theme.S(this, 2);
+
+            Color src = Clip.Source switch { "medal" => Theme.Purple, "external" => Theme.Blue, _ => Theme.Accent };
+            float dot = Theme.F(this, 5f);
+            using (var db = new SolidBrush(src)) g.FillEllipse(db, tx, y + (Theme.S(this, 17) - dot) / 2f, dot, dot);
+            string meta1 = Clip.SourceLabel + "  ·  " + UiFormat.ClipTitle(Clip.RecordedAtLocal);
+            TextRenderer.DrawText(g, meta1, Theme.FontTiny, new Rectangle(tx + Theme.S(this, 11), y, tw - Theme.S(this, 11), Theme.S(this, 17)), Theme.TextMuted, Theme.LeftCenter);
+            y += Theme.S(this, 17);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(Clip.ResolutionLabel)) parts.Add(Clip.ResolutionLabel);
+            parts.Add(UiFormat.DurationShort(Clip.DurationSeconds));
+            parts.Add(UiFormat.FileSize(Clip.SizeBytes));
+            TextRenderer.DrawText(g, string.Join("  ·  ", parts), Theme.FontTiny, new Rectangle(tx, y, tw, Theme.S(this, 17)), Theme.TextDim, Theme.LeftCenter);
+
+            // Fußzeile
+            int fy = Height - Theme.S(this, 8) - Theme.S(this, 28);
+            TextRenderer.DrawText(g, "Click to open", Theme.FontTiny, new Rectangle(tx, fy, _renameButton.Left - tx - Theme.S(this, 6), Theme.S(this, 28)), hot ? Theme.Accent : Theme.TextDim, Theme.LeftCenter);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { _thumb?.Dispose(); _thumb = null; }
+            base.Dispose(disposing);
         }
     }
 
     private readonly MainForm _host;
     private readonly TextBox _searchBox;
+    private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _sortBox;
     private readonly FlatButton _refreshButton;
     private readonly FlatButton _rebuildButton;
-    private readonly FlowLayoutPanel _flow;
-    private readonly Label _emptyLabel;
     private readonly Label _countLabel;
+    private readonly FlowLayoutPanel _grid;
+    private readonly Label _emptyLabel;
+
     private List<LibraryClip> _allClips = [];
-    private bool _syncing;
-    private bool _busy;
+    private readonly List<string> _monitorValues = ["all"];
+    private bool _syncing, _busy, _loadingMonitorOptions;
+
+    // Hover-Vorschau
+    private readonly System.Windows.Forms.Timer _previewCue = new() { Interval = 380 };
+    private readonly System.Windows.Forms.Timer _previewTimer = new() { Interval = 33 };
+    private readonly SemaphoreSlim _thumbGate = new(3);
+    private FfmpegMediaPlayer? _previewPlayer;
+    private ClipCard? _previewCard, _cueCard;
 
     public LibraryPage(MainForm host)
     {
@@ -96,10 +245,20 @@ internal sealed class LibraryPage : Panel
         _searchBox = new TextBox
         {
             BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-            Font = Theme.FontBase, PlaceholderText = "Search: title, monitor, source, date …"
+            Font = Theme.FontBase, PlaceholderText = "Search: title, monitor, source, date, “untitled” …"
         };
         _searchBox.TextChanged += (_, _) => ApplyFilter();
         Controls.Add(_searchBox);
+
+        _sourceBox = MakeFilterBox(["All sources", "ClipStudio", "Medal Import", "External"]);
+        _sourceBox.SelectedIndexChanged += (_, _) => ApplyFilter();
+        _titleBox = MakeFilterBox(["All titles", "Untitled only", "Named only"]);
+        _titleBox.SelectedIndexChanged += (_, _) => ApplyFilter();
+        _monitorBox = MakeFilterBox(["All monitors", "Audio only"]);
+        _monitorBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
+        _sortBox = MakeFilterBox(["Newest first", "Oldest first", "Title A–Z", "Largest first", "Longest first"]);
+        _sortBox.SelectedIndexChanged += (_, _) => ApplyFilter();
+        Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _sortBox]);
 
         _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _refreshButton.Click += async (_, _) => await SyncAsync(true);
@@ -109,25 +268,35 @@ internal sealed class LibraryPage : Panel
         _rebuildButton.Click += async (_, _) => await RebuildIndexAsync();
         Controls.Add(_rebuildButton);
 
-        _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "" };
+        _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleRight };
         Controls.Add(_countLabel);
 
-        _flow = new FlowLayoutPanel
+        _grid = new FlowLayoutPanel
         {
-            FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true,
-            BackColor = Theme.Bg, Padding = new Padding(0, 0, Theme.S(this, 2), 0), TabStop = false
+            FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoScroll = true,
+            BackColor = Theme.Bg, Padding = new Padding(0), TabStop = false
         };
-        _flow.Resize += (_, _) => AdjustRowWidths();
-        Controls.Add(_flow);
+        _grid.Resize += (_, _) => LayoutCards();
+        _grid.MouseWheel += (_, _) => StopPreview();
+        Controls.Add(_grid);
 
         _emptyLabel = new Label
         {
-            BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontTitle, TextAlign = ContentAlignment.MiddleCenter,
-            Text = "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
+            BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontTitle, TextAlign = ContentAlignment.MiddleCenter, UseMnemonic = false,
+            Text = "No clips found.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
         };
         Controls.Add(_emptyLabel);
 
+        _previewCue.Tick += (_, _) => { _previewCue.Stop(); if (_cueCard != null && !_cueCard.IsDisposed && _cueCard.IsHovered) StartPreview(_cueCard); };
+        _previewTimer.Tick += (_, _) => { if (_previewCard != null && _previewPlayer != null) _previewCard.Surface.RefreshFrame(); };
         _ = SyncAsync(false);
+    }
+
+    private static DropdownBox MakeFilterBox(string[] items)
+    {
+        var b = new DropdownBox { BackColor = Theme.Card };
+        b.SetItems(items, 0);
+        return b;
     }
 
     public void OnActivated()
@@ -135,6 +304,14 @@ internal sealed class LibraryPage : Panel
         ReloadFromLibrary();
         _ = SyncAsync(false);
     }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (!Visible) StopPreview();
+    }
+
+    // ------------------------------------------------------------------ Daten
 
     private async Task SyncAsync(bool manual)
     {
@@ -170,6 +347,7 @@ internal sealed class LibraryPage : Panel
         _busy = true;
         _rebuildButton.Enabled = false;
         _refreshButton.Enabled = false;
+        StopPreview();
         try
         {
             var progress = new Progress<SyncProgress>(p => _countLabel.Text = $"Rebuilding index: {p.Done}/{p.Total} – {p.Current}");
@@ -193,81 +371,236 @@ internal sealed class LibraryPage : Panel
     public void ReloadFromLibrary()
     {
         if (IsDisposed) return;
+        StopPreview();
         try { _allClips = _host.Library.GetAll(); }
         catch (Exception ex) { Log.Warn("Library could not be read", ex); _allClips = []; }
+        UpdateMonitorOptions();
         ApplyFilter();
     }
 
+    private void UpdateMonitorOptions()
+    {
+        var labels = new List<string>();
+        foreach (var c in _allClips)
+            foreach (var m in ClipTitles.SplitMonitors(c.Monitors))
+                if (!labels.Contains(m, StringComparer.OrdinalIgnoreCase)) labels.Add(m);
+        labels = labels.OrderBy(l => l, Comparer<string>.Create(ClipNaming.CompareMonitorLabels)).ToList();
+        var values = new List<string> { "all", "none" };
+        values.AddRange(labels);
+        if (values.SequenceEqual(_monitorValues) && _monitorBox.Items.Count == values.Count) return;
+        string? current = _monitorBox.SelectedIndex >= 0 && _monitorBox.SelectedIndex < _monitorValues.Count ? _monitorValues[_monitorBox.SelectedIndex] : "all";
+        _loadingMonitorOptions = true;
+        _monitorValues.Clear();
+        _monitorValues.AddRange(values);
+        var items = new List<string> { "All monitors", "Audio only (no video)" };
+        items.AddRange(labels);
+        _monitorBox.SetItems(items, Math.Max(0, values.IndexOf(current)));
+        _loadingMonitorOptions = false;
+    }
+
+    private LibraryQuery BuildQuery() => new()
+    {
+        Text = _searchBox.Text,
+        Source = _sourceBox.SelectedIndex switch { 1 => "clipstudio", 2 => "medal", 3 => "external", _ => "all" },
+        TitleKind = _titleBox.SelectedIndex switch { 1 => "untitled", 2 => "named", _ => "all" },
+        Monitor = _monitorBox.SelectedIndex >= 0 && _monitorBox.SelectedIndex < _monitorValues.Count ? _monitorValues[_monitorBox.SelectedIndex] : "all",
+        Sort = _sortBox.SelectedIndex switch { 1 => "oldest", 2 => "title", 3 => "largest", 4 => "longest", _ => "newest" }
+    };
+
     private void ApplyFilter()
     {
-        if (IsDisposed) return;
-        string q = _searchBox.Text.Trim();
-        IEnumerable<LibraryClip> items = _allClips;
-        if (q.Length > 0)
-        {
-            string[] terms = q.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            items = items.Where(c =>
-            {
-                string hay = $"{c.Title} {c.Monitors} {c.SourceLabel} {c.ModeLabel} {c.OriginalFileName} {c.RecordedAtLocal:yyyy-MM-dd HH:mm} {UiFormat.ClipTitle(c.RecordedAtLocal)} {c.FileName} {c.ResolutionLabel}".ToLowerInvariant();
-                return terms.All(t => hay.Contains(t.ToLowerInvariant()));
-            });
-        }
-        var list = items.Take(MaxRows).ToList();
+        if (IsDisposed || _grid is null) return;
+        StopPreview();
+        var query = BuildQuery();
+        var filtered = query.Apply(_allClips);
+        var list = filtered.Take(MaxCards).ToList();
         int total = _allClips.Count;
-        int filtered = q.Length > 0 ? items.Count() : total;
-        _countLabel.Text = total == 0
-            ? "No clips in the library."
-            : (q.Length > 0 ? $"{filtered} matches (of {total})" : $"{total} clip(s)") + (filtered > MaxRows ? $" – showing the newest {MaxRows}, use search to narrow down" : $" · Folder: {_host.Library.ClipsDir}");
+        int untitledCount = _allClips.Count(c => ClipTitles.IsUntitled(c));
+        bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all";
+        if (total == 0) _countLabel.Text = "No clips in the library.";
+        else
+        {
+            string left = filteredActive ? $"{filtered.Count} of {total} clips ({untitledCount} untitled)" : $"{total} clips · {untitledCount} untitled";
+            if (filtered.Count > MaxCards) left += $" · showing the first {MaxCards} – use search/filters to narrow down";
+            _countLabel.Text = left;
+        }
 
-        _flow.SuspendLayout();
-        foreach (Control c in _flow.Controls.Cast<Control>().ToList()) c.Dispose();
-        _flow.Controls.Clear();
+        _grid.SuspendLayout();
+        foreach (Control c in _grid.Controls.Cast<Control>().ToList()) c.Dispose();
+        _grid.Controls.Clear();
         foreach (var clip in list)
         {
-            var row = new LibraryRow(clip);
+            var card = new ClipCard(clip);
             var captured = clip;
-            row.ExportRequested += (_, _) => ExportClip(captured);
-            row.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
-            row.OpenFolderRequested += (_, _) => OpenClipInExplorer(captured);
-            _flow.Controls.Add(row);
+            card.OpenRequested += (_, _) => OpenViewer(captured);
+            card.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
+            card.FolderRequested += (_, _) => OpenClipInExplorer(captured);
+            card.HoverStart += (_, _) => OnCardHoverStart(card);
+            card.HoverEnd += (_, _) => OnCardHoverEnd(card);
+            _grid.Controls.Add(card);
         }
-        _flow.Visible = list.Count > 0;
+        _grid.Visible = list.Count > 0;
         _emptyLabel.Visible = list.Count == 0;
-        _flow.ResumeLayout(true);
-        AdjustRowWidths();
-        _flow.AutoScrollPosition = Point.Empty;
+        if (list.Count == 0)
+            _emptyLabel.Text = total == 0 && !filteredActive
+                ? "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
+                : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
+        LayoutCards();
+        _grid.ResumeLayout(true);
+        _grid.AutoScrollPosition = Point.Empty;
+        foreach (var card in _grid.Controls.OfType<ClipCard>()) _ = LoadThumbAsync(card);
     }
 
-    private void AdjustRowWidths()
+    private void LayoutCards()
     {
-        int width = _flow.ClientSize.Width - Theme.S(this, 8);
-        if (width < Theme.S(this, 200)) return;
-        foreach (Control c in _flow.Controls) if (c.Width != width) c.Width = width;
+        if (_grid is null || _grid.Controls.Count == 0) return;
+        int gap = Theme.S(this, 12);
+        int avail = _grid.ClientSize.Width;
+        if (avail < Theme.S(this, 120)) return;
+        int minW = Theme.S(this, 236);
+        int cols = Math.Max(1, (avail + gap) / (minW + gap));
+        int cardW = Math.Max(Theme.S(this, 150), (avail - cols * gap) / cols);
+        _grid.SuspendLayout();
+        foreach (Control c in _grid.Controls)
+        {
+            if (c is not ClipCard card) continue;
+            int h = card.CardHeightForWidth(cardW);
+            if (card.Width != cardW || card.Height != h) card.Size = new Size(cardW, h);
+            var m = new Padding(0, 0, gap, gap);
+            if (card.Margin != m) card.Margin = m;
+        }
+        _grid.ResumeLayout(true);
     }
 
-    private void ExportClip(LibraryClip clip)
+    private async Task LoadThumbAsync(ClipCard card)
     {
+        if (card.Clip.VideoTracks <= 0) return;
+        string? path = ThumbnailService.PathFor(AppPaths.DataDir, card.Clip);
+        bool cached = false;
+        try { cached = File.Exists(path) && new FileInfo(path).Length > 500; } catch { /* ignore */ }
+        if (!cached)
+        {
+            try { await _thumbGate.WaitAsync(); } catch { return; }
+            try
+            {
+                if (card.IsDisposed) return;
+                path = await Task.Run(() => ThumbnailService.EnsureAsync(card.Clip, AppPaths.DataDir, _host.FfmpegPath));
+            }
+            catch { path = null; }
+            finally { _thumbGate.Release(); }
+        }
+        if (path == null) return;
+        ApplyThumb(card, path);
+    }
+
+    private void ApplyThumb(ClipCard card, string path)
+    {
+        if (IsDisposed || card.IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => ApplyThumb(card, path))); } catch { /* Fenster wird geschlossen */ }
+            return;
+        }
+        card.SetThumbnail(path);
+    }
+
+    // ------------------------------------------------------------------ Hover-Vorschau
+
+    private void OnCardHoverStart(ClipCard card)
+    {
+        if (card.Clip.VideoTracks <= 0) return;
+        _cueCard = card;
+        _previewCue.Stop();
+        _previewCue.Start();
+    }
+
+    private void OnCardHoverEnd(ClipCard card)
+    {
+        if (ReferenceEquals(_cueCard, card)) { _previewCue.Stop(); _cueCard = null; }
+        if (ReferenceEquals(_previewCard, card)) StopPreview();
+    }
+
+    private void StartPreview(ClipCard card)
+    {
+        if (card.IsDisposed || card.Clip.VideoTracks <= 0) return;
+        string ff = _host.FfmpegPath;
+        if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff) || !File.Exists(card.Clip.FilePath)) return;
+        StopPreview();
+        try
+        {
+            var p = new FfmpegMediaPlayer(ff, card.Clip.FilePath, 0, 384, 216, 24, loop: true, audioEnabled: false, card.Clip.DurationSeconds);
+            card.Surface.Player = p;
+            card.Surface.Visible = true;
+            card.Previewing = true;
+            _previewPlayer = p;
+            _previewCard = card;
+            p.Play(Math.Min(0.4, Math.Max(0, card.Clip.DurationSeconds * 0.1)));
+            _previewTimer.Start();
+            card.Invalidate();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Hover preview failed", ex);
+            StopPreview();
+        }
+    }
+
+    private void StopPreview()
+    {
+        _previewCue.Stop();
+        _cueCard = null;
+        _previewTimer.Stop();
+        var p = _previewPlayer;
+        _previewPlayer = null;
+        var card = _previewCard;
+        _previewCard = null;
+        if (p != null)
+        {
+            try { p.Dispose(); } catch { /* ignore */ }
+        }
+        if (card != null && !card.IsDisposed)
+        {
+            card.Previewing = false;
+            card.Surface.Visible = false;
+            card.Surface.Player = null;
+            card.Invalidate();
+        }
+    }
+
+    // ------------------------------------------------------------------ Aktionen
+
+    private void OpenViewer(LibraryClip clip)
+    {
+        StopPreview();
         if (!File.Exists(clip.FilePath))
         {
             _host.SetToast("Clip file not found – please refresh the library.", ToastKind.Warning, 4);
+            ReloadFromLibrary();
             return;
         }
-        using var dlg = new ExportDialog(_host, clip);
-        dlg.ShowDialog(this);
+        using (var viewer = new ClipViewerForm(_host, clip))
+        {
+            viewer.ShowDialog(this);
+        }
+        ReloadFromLibrary();
+        _ = SyncAsync(false);
+        _host.SettingsPageControl?.UpdateStorageInfo();
+        _host.UpdateFreeSpace();
     }
 
     private async Task RenameClipAsync(LibraryClip clip)
     {
-        using var dlg = new RenameDialog(clip.Title);
+        using var dlg = new RenameDialog(ClipTitles.IsUntitled(clip) ? string.Empty : clip.Title);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         string newTitle = dlg.NewTitle;
-        if (string.IsNullOrWhiteSpace(newTitle) || newTitle.Trim() == clip.Title) return;
+        if (string.IsNullOrWhiteSpace(newTitle)) return;
+        StopPreview();
         _host.SetToast("Updating title (MKV tag + file name) …", ToastKind.Info, 4);
         try
         {
             var updated = await Task.Run(() => _host.Library.RetagAndRenameAsync(clip, newTitle.Trim()));
             ReloadFromLibrary();
-            _host.SetToast($"Title changed: {updated.Title}", ToastKind.Info, 4);
+            _host.SetToast($"Title changed: {ClipTitles.DisplayTitle(updated)}", ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
@@ -292,20 +625,54 @@ internal sealed class LibraryPage : Panel
         }
     }
 
+    // ------------------------------------------------------------------ Layout / Zeichnung
+
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _countLabel is null || _flow is null || _emptyLabel is null) return;
+        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
+            _sourceBox is null || _titleBox is null || _monitorBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
         int h = Theme.S(this, 28);
-        _searchBox.Bounds = new Rectangle(pad, top + 1, Theme.S(this, 310), h);
+        _searchBox.Bounds = new Rectangle(pad, top + 1, Theme.S(this, 320), h);
         int rx = Width - pad;
-        _rebuildButton.Bounds = new Rectangle(rx - Theme.S(this, 208), top, Theme.S(this, 208), h); rx -= Theme.S(this, 214);
-        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 122), top, Theme.S(this, 122), h);
-        _countLabel.Bounds = new Rectangle(pad, top + Theme.S(this, 34), Width - pad * 2, Theme.S(this, 18));
-        int listTop = top + Theme.S(this, 58);
-        _flow.Bounds = new Rectangle(pad, listTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - listTop - Theme.S(this, 10)));
-        _emptyLabel.Bounds = _flow.Bounds;
+        _rebuildButton.Bounds = new Rectangle(rx - Theme.S(this, 196), top, Theme.S(this, 196), h); rx -= Theme.S(this, 202);
+        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 108), top, Theme.S(this, 108), h);
+
+        int fy = top + h + Theme.S(this, 6);
+        int fh = Theme.S(this, 27);
+        _sourceBox.Bounds = new Rectangle(pad + Theme.S(this, 48), fy, Theme.S(this, 142), fh);
+        _titleBox.Bounds = new Rectangle(pad + Theme.S(this, 246), fy, Theme.S(this, 128), fh);
+        _monitorBox.Bounds = new Rectangle(pad + Theme.S(this, 432), fy, Theme.S(this, 186), fh);
+        _sortBox.Bounds = new Rectangle(pad + Theme.S(this, 668), fy, Theme.S(this, 150), fh);
+        _countLabel.Bounds = new Rectangle(pad + Theme.S(this, 828), fy, Math.Max(Theme.S(this, 60), Width - pad - (pad + Theme.S(this, 828))), fh);
+
+        int gridTop = fy + fh + Theme.S(this, 8);
+        _grid.Bounds = new Rectangle(pad, gridTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - gridTop - Theme.S(this, 8)));
+        _emptyLabel.Bounds = _grid.Bounds;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        if (_sourceBox is null) return;
+        void L(string t, int x) => TextRenderer.DrawText(e.Graphics, t, Theme.FontSmall, new Rectangle(x, _sourceBox.Top, Theme.S(this, 46), _sourceBox.Height), Theme.TextMuted, Theme.LeftCenter);
+        L("Source", _sourceBox.Left - Theme.S(this, 46));
+        L("Titles", _titleBox.Left - Theme.S(this, 44));
+        L("Monitor", _monitorBox.Left - Theme.S(this, 52));
+        L("Sort", _sortBox.Left - Theme.S(this, 32));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            StopPreview();
+            _previewCue.Dispose();
+            _previewTimer.Dispose();
+            _thumbGate.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }
