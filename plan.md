@@ -63,11 +63,20 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
   - **MKV**: gewünschte Video-/Audiospuren, Video kopiert, nur Audio neu gemuxt.
 - Master-MKV bleibt unverändert.
 
-## 7. Verzeichnisse
+## 7. Installation, Verzeichnisse, Setup-Assistent
 
-- **Installation:** nur Programm, frei wählbar.
-- **Daten:** frei wählbarer Bibliotheksordner (`clips\`, `library.db`, `cache\`, `logs\`, `config\`), komplett
-  verschiebbar; Deinstallation löscht keine Daten.
+- **Installer (Inno Setup, per-user ohne Admin):** installiert nur das Programm in den gewählten
+  Installationsordner, Startmenü-/Desktop-Verknüpfung, Deinstaller; rührt den Datenordner nicht an.
+- **Datenordner:** frei wählbar (`clips\`, `library.db`, `cache\`, `logs\`, `config\`), komplett verschiebbar;
+  Deinstallation löscht keine Daten.
+- **Setup-Assistent beim ersten Start** (später über Einstellungen erneut aufrufbar):
+  1. Datenordner wählen (mit Speicherplatzanzeige; vorhandene Bibliothek einlesen oder neu anlegen)
+  2. Quellen: Mikrofon (mit Pegeltest), Discord, PC-Audio, Monitore (einzeln/mehrere als Videospuren)
+  3. Encoder-Test: Hardware (AMF/NVENC/QSV) vs. Software, Codec + Preset (Standard: Ausgewogen) mit Ampel
+  4. Pufferlänge X Min Y Sek + RAM-Bedarf; Standardmodus bleibt „Aus“
+  5. Hotkey (F9), Autostart optional, Tray-Verhalten
+  6. Optional Medal-Import anbieten (nur `D:\Medal\Clips\`)
+  - Konfiguration wird im Datenordner gespeichert, nicht im Installationsordner.
 
 ## 8. Medal-Import (Haupt-PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
 
@@ -84,12 +93,14 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 - Pfade in `clips.json` sind teils veraltet (`C:\Medal\...`): Zuordnung zuerst über Dateiname im aktuellen
   Clip-Ordner, dann über Metadaten; Dateien ohne Metadateneintrag werden aus Dateiname/Ordner/Timestamp importiert.
 
-**Import:**
+**Import (nur `Clips\`):**
 
-- Standard: echte Roh-Clips aus `Clips\`; `Top Clips`/`Imported` optional; `Edits`/`editor` standardmäßig aus
-  (bearbeitete Exporte/Entwürfe, Duplikate).
-- Optionen: **Remux** (Original behalten) oder **komprimieren** (Presets + Custom/Ampel, 1080p, 30/60 fps,
-  optional Downscale). Batch-Queue, Pause/Fortsetzen, Duplikaterkennung, Größenprognose.
+- Es werden **ausschließlich die Roh-Clips aus `D:\Medal\Clips\`** importiert (1.978 Dateien / 410,8 GB).
+  - `Top Clips` = Kopien bereits vorhandener Clips → nicht importieren.
+  - `Edits` = fertige bearbeitete Exporte, `editor\` = unfertige Drafts/Render → nicht importieren.
+  - `Imported` = von Medal importierte Fremdclips → nicht Teil des Clips-Bestands.
+- Optionen pro Import: **Remux** (Original behalten) oder **komprimieren** (Presets + Custom/Ampel, 1080p,
+  30/60 fps, optional Downscale). Batch-Queue, Pause/Fortsetzen, Duplikaterkennung, Größenprognose.
 - Pro importierter MKV Tags: `MEDAL_SOURCE_ID` (= Medal-UUID, sonst Pfad+Größe-Hash), Originaldateiname,
   Originaltitel (`GameTitle`), `TimeCreated` (UTC + lokal), Dauer, Spiel/Kategorie, Quellpfad, Quell-Bitrate.
   Neue Datei im eigenen Schema (`Zeit_Titel_kurzID.mkv`).
@@ -97,9 +108,10 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 
 **Automatischer Abschluss-Checkup:**
 
-- Inventar (`clips.json` + Dateisystem) gegen Bibliothek abgleichen: jeder erwartete Clip muss als gültige MKV mit
-  `MEDAL_SOURCE_ID`, passender Dauer und Video-Stream vorliegen.
-- Bericht: „X von Y übernommen“ + Liste fehlend/fehlerhaft/verwaist, Buttons „Fehlende nachimportieren“ und
+- Erwartete Menge = alle Clips aus `Clips\` (mit `clips.json`-Metadaten abgeglichen; Clips ohne Metadateneintrag
+  über Dateinamen/Timestamp). Jeder erwartete Clip muss als gültige MKV mit `MEDAL_SOURCE_ID`, passender Dauer
+  und Video-Stream in der Bibliothek vorliegen.
+- Bericht: „X von Y übernommen“ + Liste fehlend/fehlerhaft, Buttons „Fehlende nachimportieren“ und
   „Erneut prüfen“. Erneutes Scannen findet neue Medal-Clips, ohne Duplikate anzulegen.
 
 ## 9. Reihenfolge
@@ -109,16 +121,15 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 3. Video-RAM-Ring + F9-Speichern (Stream-Copy, Mehrfach-Videospuren).
 4. Daueraufnahme (eine MKV pro Session).
 5. Bibliothek mit Mischer/Export.
-6. Medal-Import mit Presets/Custom/Ampel + Abschluss-Checkup.
-7. Langzeit-/Crash-Tests, Packaging.
+6. Medal-Import (nur `Clips\`) mit Presets/Custom/Ampel + Abschluss-Checkup.
+7. Installer + Setup-Assistent.
+8. Langzeit-/Crash-Tests, Packaging.
 
 ## 10. Noch zu klären
 
-- Medal-Sonderordner: Vorschlag = nur `Clips\` (1.978 Dateien / 410,8 GB) standardmäßig importieren;
-  `Top Clips`/`Imported` optional, `Edits`/`editor` weglassen. Bitte bestätigen.
-- Bibliotheksordner auf dem Haupt-PC: Vorschlag `P:\ClipStudio` (9,9 TB frei; C: nur 77 GB, G: 275 GB frei).
 - Benchmark auf dem Haupt-PC (AMF, mehrere Monitore, AV1) später – legt Ampel-Schwellen und maximale
   Anzahl Videospuren fest; bis dahin Auto-Erkennung mit Software-Fallback.
+- Alles andere (Import nur `Clips\`, Speicherort frei wählbar, Installer + Setup-Assistent, Git) ist geklärt.
 
 ## Git
 
