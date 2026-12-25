@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using ClipStudio.App.Controls;
 using ClipStudio.Core;
 
@@ -70,7 +71,8 @@ internal sealed class ClipViewerForm : Form
     private readonly bool _startPlaying;
 
     private readonly Label _titleLabel, _metaLabel, _timeLabel, _volumePctLabel, _exportStatus;
-    private readonly FlatButton _playButton, _renameButton, _folderButton, _volumeMuteButton;
+    private readonly FlatButton _playButton, _nameButton, _folderButton, _volumeMuteButton;
+    private readonly ToolTip _tips = new() { AutoPopDelay = 8000, InitialDelay = 350, ShowAlways = true };
     private readonly FlatButton _changeFolderButton, _exportButton, _openFolderButton, _doneButton;
     private readonly VideoSurface _surface;
     private readonly SeekBar _seekBar;
@@ -79,7 +81,7 @@ internal sealed class ClipViewerForm : Form
     private readonly List<MixRow> _mixRows = [];
     private readonly DropdownBox _formatBox, _videoBox;
     private readonly ToggleSwitch _allVideoToggle;
-    private readonly TextBox _folderBox;
+    private readonly TextBox _folderBox, _rangeFromBox, _rangeToBox;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
     private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
 
@@ -131,11 +133,15 @@ internal sealed class ClipViewerForm : Form
         Controls.Add(_titleLabel);
         Controls.Add(_metaLabel);
 
-        _renameButton = new FlatButton { Text = "Rename…", Icon = AppIcon.Note, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _renameButton.Click += (_, _) => _ = RenameAsync();
+        // Stift direkt neben dem Clip-Titel = Umbenennen (wie in der Bibliothek)
+        _nameButton = new FlatButton { Icon = AppIcon.Pencil, IconSize = 14, Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _nameButton.Click += (_, _) => _ = RenameAsync();
+        _tips.SetToolTip(_nameButton, "Rename clip (update MKV tag + file name)");
         _folderButton = new FlatButton { Text = "Open folder", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _folderButton.Click += (_, _) => OpenInExplorer(_clip.FilePath);
-        Controls.AddRange([_renameButton, _folderButton]);
+        _tips.SetToolTip(_folderButton, "Show clip in Explorer");
+        Controls.AddRange([_nameButton, _folderButton]);
+        _nameButton.BringToFront();
 
         _surface = new VideoSurface { CornerRadius = 12, ShowPlayGlyph = true, BackColor = Theme.Bg, FillColor = Theme.WaveBg, Enabled = false };
         Controls.Add(_surface);
@@ -166,9 +172,22 @@ internal sealed class ClipViewerForm : Form
 
         // Export-Karte
         _formatBox = new DropdownBox { BackColor = Theme.Card };
-        _formatBox.SetItems(["MP4 (video copy + AAC)", "MKV (video copy + Opus)"], 0);
+        _formatBox.SetItems(["MP4 · video + AAC", "MKV · video + Opus", "WAV · audio only", "MP3 · audio only", "OGG · audio only", "FLAC · audio only", "M4A · audio only"], 0);
         _formatBox.SelectedIndexChanged += (_, _) => UpdateExportControls();
         _exportCard.Controls.Add(_formatBox);
+
+        // Zeitbereich für Audio-Only-Export (Soundboard): Start/Ende in Sekunden oder m:ss
+        TextBox MakeRangeBox() => new()
+        {
+            BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontSmall,
+            TextAlign = HorizontalAlignment.Center, MaxLength = 10, Visible = false
+        };
+        _rangeFromBox = MakeRangeBox();
+        _rangeToBox = MakeRangeBox();
+        _rangeFromBox.Text = "0:00";
+        _rangeToBox.Text = FormatTime(clip.DurationSeconds);
+        _exportCard.Controls.Add(_rangeFromBox);
+        _exportCard.Controls.Add(_rangeToBox);
 
         _videoBox = new DropdownBox { BackColor = Theme.Card };
         _videoBox.SelectedIndexChanged += (_, _) =>
@@ -214,6 +233,10 @@ internal sealed class ClipViewerForm : Form
         _timer.Tick += (_, _) => OnTick();
 
         BuildMixerRows();
+        // Mehr als 3 Spuren (z. B. Medal-Multi-Track mit Game/Mikrofon/Discord/…): Fenster wird entsprechend höher,
+        // damit die Export-Karte nicht abgeschnitten wird.
+        int needH = Math.Max(648, 474 + _mixRows.Count * 40);
+        ClientSize = new Size(Theme.S(this, 1010), Theme.S(this, needH));
         if (clip.VideoTracks > 0 && (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))) _ffmpegPath = string.Empty;
         if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
         {
@@ -244,6 +267,7 @@ internal sealed class ClipViewerForm : Form
         string auto = untitled && ClipTitles.SplitMonitors(_clip.Monitors).Length > 0 ? "Auto title: " + ClipTitles.AutoTitle(_clip.Monitors) + "  ·  " : string.Empty;
         _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip);
         Text = "ClipStudio – " + ClipTitles.DisplayTitle(_clip);
+        if (_built) LayoutChildren();
     }
 
     private void BuildMixerRows()
@@ -298,7 +322,10 @@ internal sealed class ClipViewerForm : Form
         _titleLabel.Bounds = new Rectangle(pad, top, Theme.S(this, 680), Theme.S(this, 28));
         _metaLabel.Bounds = new Rectangle(pad, top + Theme.S(this, 28), Theme.S(this, 680), Theme.S(this, 18));
         _folderButton.Bounds = new Rectangle(ClientSize.Width - pad - Theme.S(this, 114), top, Theme.S(this, 114), Theme.S(this, 32));
-        _renameButton.Bounds = new Rectangle(_folderButton.Left - Theme.S(this, 8) - Theme.S(this, 100), top, Theme.S(this, 100), Theme.S(this, 32));
+        int titleW = Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width);
+        // +14 logisch: Label-Innenabstand, damit der Titel nicht abgeschnitten wird ("Untit...")
+        _titleLabel.Bounds = new Rectangle(pad, top, Math.Max(Theme.S(this, 60), titleW + Theme.S(this, 16)), Theme.S(this, 28));
+        _nameButton.Bounds = new Rectangle(_titleLabel.Right + Theme.S(this, 6), top + Theme.S(this, 2), Theme.S(this, 30), Theme.S(this, 26));
 
         int bodyTop = top + Theme.S(this, 54);
         int rightX = Theme.S(this, 694), rightW = ClientSize.Width - pad - rightX;
@@ -326,12 +353,16 @@ internal sealed class ClipViewerForm : Form
         int eh = Math.Max(Theme.S(this, 250), ClientSize.Height - Theme.S(this, 14) - ey);
         _exportCard.Bounds = new Rectangle(rightX, ey, rightW, eh);
         int x0 = Theme.S(this, 12), w0 = innerW;
+        int fieldX = Theme.S(this, 70), fieldW = Math.Max(Theme.S(this, 120), w0 - Theme.S(this, 58));
         int y = Theme.S(this, 34);
-        _formatBox.Bounds = new Rectangle(Theme.S(this, 70), y, Theme.S(this, 206), Theme.S(this, 27));
+        _formatBox.Bounds = new Rectangle(fieldX, y, fieldW, Theme.S(this, 27));
         y += Theme.S(this, 33);
-        _videoBox.Bounds = new Rectangle(Theme.S(this, 70), y, Theme.S(this, 206), Theme.S(this, 27));
+        _videoBox.Bounds = new Rectangle(fieldX, y, fieldW, Theme.S(this, 27));
+        int rangeW = Math.Max(Theme.S(this, 50), (fieldW - Theme.S(this, 24)) / 2);
+        _rangeFromBox.Bounds = new Rectangle(fieldX, y, rangeW, Theme.S(this, 27));
+        _rangeToBox.Bounds = new Rectangle(fieldX + rangeW + Theme.S(this, 24), y, rangeW, Theme.S(this, 27));
         y += Theme.S(this, 33);
-        _allVideoToggle.Bounds = new Rectangle(Theme.S(this, 70), y + Theme.S(this, 2), Theme.S(this, 36), Theme.S(this, 20));
+        _allVideoToggle.Bounds = new Rectangle(fieldX, y + Theme.S(this, 2), Theme.S(this, 36), Theme.S(this, 20));
         y += Theme.S(this, 30);
         int boxH = Theme.S(this, 27);
         _folderBox.Bounds = new Rectangle(x0, y, w0 - Theme.S(this, 64), boxH);
@@ -364,8 +395,20 @@ internal sealed class ClipViewerForm : Form
         TextRenderer.DrawText(g, "EXPORT", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
         void L(string t, int x, int y, int w) => TextRenderer.DrawText(g, t, Theme.FontSmall, new Rectangle(Theme.S(c, x), Theme.S(c, y), Theme.S(c, w), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
         L("Format", 12, 34, 56);
-        L("Video", 12, 67, 56);
-        TextRenderer.DrawText(g, "All video tracks (MKV only)", Theme.FontSmall, new Rectangle(Theme.S(c, 112), Theme.S(c, 98), c.Width - Theme.S(c, 124), Theme.S(c, 22)), Theme.Text, Theme.LeftCenter);
+        if (IsAudioOnly)
+        {
+            L("Range", 12, 67, 56);
+            int innerW = c.Width - Theme.S(c, 24);
+            int fieldW = Math.Max(Theme.S(c, 120), innerW - Theme.S(c, 58));
+            int rangeW = Math.Max(Theme.S(c, 50), (fieldW - Theme.S(c, 24)) / 2);
+            TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 70) + rangeW + Theme.S(c, 2), Theme.S(c, 67), Theme.S(c, 20), Theme.S(c, 27)), Theme.TextMuted, Theme.CenterCenter);
+            TextRenderer.DrawText(g, $"Seconds or m:ss · max {FormatTime(_clip.DurationSeconds)}", Theme.FontTiny, new Rectangle(Theme.S(c, 70), Theme.S(c, 98), innerW - Theme.S(c, 58), Theme.S(c, 22)), Theme.TextDim, Theme.LeftCenter);
+        }
+        else
+        {
+            L("Video", 12, 67, 56);
+            TextRenderer.DrawText(g, "All video tracks (MKV only)", Theme.FontSmall, new Rectangle(Theme.S(c, 112), Theme.S(c, 98), c.Width - Theme.S(c, 124), Theme.S(c, 22)), Theme.Text, Theme.LeftCenter);
+        }
         L("Folder", 12, 130, 56);
     }
 
@@ -525,14 +568,31 @@ internal sealed class ClipViewerForm : Form
 
     // ---------------------------------------------------------------- Export / Umbenennen
 
+    private bool IsAudioOnly => _formatBox.SelectedIndex >= 2;
+
     private void UpdateExportControls()
     {
+        bool audioOnly = IsAudioOnly;
         bool mkv = _formatBox.SelectedIndex == 1;
+        _videoBox.Visible = !audioOnly;
+        _allVideoToggle.Visible = !audioOnly;
+        _rangeFromBox.Visible = audioOnly;
+        _rangeToBox.Visible = audioOnly;
         _allVideoToggle.Enabled = mkv && _clip.VideoTracks > 1;
         if (!mkv) _allVideoToggle.Checked = false;
         _videoBox.Enabled = _clip.VideoTracks > 1 && !_allVideoToggle.Checked;
+        if (!_exporting && !string.IsNullOrWhiteSpace(_ffmpegPath) && File.Exists(_ffmpegPath))
+            SetExportStatus(audioOnly
+                ? "Audio only (soundboard): the selected range is cut and the enabled tracks below are mixed."
+                : "Video is copied without re-encoding; the mix below is used for the audio.", Theme.TextMuted);
         _exportCard?.Invalidate();
     }
+
+    /// <summary>Parst "12", "12.5", "0:12", "0:12.5", "1:02:03.5" → Sekunden.</summary>
+    internal static bool TryParseTime(string? text, out double seconds) => TimeText.TryParse(text, out seconds);
+
+    /// <summary>Formatiert Sekunden als m:ss bzw. m:ss.f (nur wenn nötig mit Zehntel).</summary>
+    internal static string FormatTime(double seconds) => TimeText.Format(seconds);
 
     private void ChooseFolder()
     {
@@ -564,21 +624,67 @@ internal sealed class ClipViewerForm : Form
             SetExportStatus("FFmpeg was not found.", Theme.Red);
             return;
         }
+        // Audio-Only (Soundboard): Zeitbereich prüfen, bevor der Export startet
+        bool audioOnly = IsAudioOnly;
+        double rangeStart = 0, rangeEnd = _clip.DurationSeconds;
+        if (audioOnly)
+        {
+            if (!TryParseTime(_rangeFromBox.Text, out rangeStart))
+            {
+                SetExportStatus("Invalid start time – use seconds or m:ss (e.g. 0:05 or 12.5).", Theme.Amber);
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(_rangeToBox.Text) && !TryParseTime(_rangeToBox.Text, out rangeEnd))
+            {
+                SetExportStatus("Invalid end time – use seconds or m:ss (e.g. 0:07.5).", Theme.Amber);
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(_rangeToBox.Text)) rangeEnd = _clip.DurationSeconds;
+            double dur = _clip.DurationSeconds;
+            if (rangeEnd <= rangeStart + 0.04)
+            {
+                SetExportStatus("End must be after start.", Theme.Amber);
+                return;
+            }
+            if (dur > 0.05 && rangeEnd > dur + 0.08)
+            {
+                SetExportStatus($"End exceeds clip length ({FormatTime(dur)}).", Theme.Amber);
+                return;
+            }
+            if (dur > 0.05) rangeEnd = Math.Min(rangeEnd, dur);
+        }
         _exporting = true;
         _exportButton.Enabled = false;
-        SetExportStatus("Exporting … (video is copied, audio is mixed)", Theme.Amber);
+        SetExportStatus(audioOnly ? "Exporting audio … (range is cut and mixed)" : "Exporting … (video is copied, audio is mixed)", Theme.Amber);
         try
         {
-            var opts = new ExportOptions
+            string path;
+            if (audioOnly)
             {
-                OutputDirectory = folder,
-                Format = _formatBox.SelectedIndex == 1 ? ExportFormat.Mkv : ExportFormat.Mp4,
-                VideoTrackIndex = Math.Max(0, _videoBox.SelectedIndex),
-                AllVideoTracks = _allVideoToggle.Checked,
-                AudioTracks = tracks,
-                AudioBitrateKbps = 192
-            };
-            string path = await ExportService.ExportAsync(_ffmpegPath, _clip.FilePath, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts);
+                var aopts = new AudioExportOptions
+                {
+                    OutputDirectory = folder,
+                    Format = (AudioExportFormat)Math.Clamp(_formatBox.SelectedIndex - 2, 0, 4),
+                    AudioTracks = tracks,
+                    StartSeconds = rangeStart,
+                    EndSeconds = rangeEnd,
+                    BitrateKbps = 192
+                };
+                path = await ExportService.ExportAudioOnlyAsync(_ffmpegPath, _clip.FilePath, ClipTitles.DisplayTitle(_clip), _clip.Id, aopts);
+            }
+            else
+            {
+                var opts = new ExportOptions
+                {
+                    OutputDirectory = folder,
+                    Format = _formatBox.SelectedIndex == 1 ? ExportFormat.Mkv : ExportFormat.Mp4,
+                    VideoTrackIndex = Math.Max(0, _videoBox.SelectedIndex),
+                    AllVideoTracks = _allVideoToggle.Checked,
+                    AudioTracks = tracks,
+                    AudioBitrateKbps = 192
+                };
+                path = await ExportService.ExportAsync(_ffmpegPath, _clip.FilePath, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts);
+            }
             _lastExportPath = path;
             _openFolderButton.Enabled = true;
             SetExportStatus($"Done: {Path.GetFileName(path)} ({UiFormat.FileSize(new FileInfo(path).Length)}) → {Path.GetDirectoryName(path)}", Theme.Green);
@@ -643,7 +749,7 @@ internal sealed class ClipViewerForm : Form
             if (wasPlaying) _playButton.Text = "Pause";
             _playButton.Icon = wasPlaying ? AppIcon.Stop : AppIcon.Play;
             SetExportStatus("Title updated (MKV tag + file name).", Theme.Green);
-            _renameButton.Focus();
+            _nameButton.Focus();
         }
         catch (Exception ex)
         {
@@ -667,6 +773,7 @@ internal sealed class ClipViewerForm : Form
         _mixDebounce.Stop();
         StopAndDropPlayer();
         base.OnFormClosing(e);
+        if (!e.Cancel) _tips.Dispose();
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]

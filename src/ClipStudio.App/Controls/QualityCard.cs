@@ -174,33 +174,66 @@ internal sealed class QualityCard : RoundedPanel
         Invalidate();
     }
 
+    /// <summary>
+    /// Berechnet Spaltenpositionen für Reihe 1 (Codec, Encoder, Quality, Custom-Bitrate) und Reihe 2
+    /// (Clip-Länge, FPS, Audio-Codec, Audio-Bitrate, Skalierung). Ab einer Breite unter 720 logisch wird die
+    /// kompakte Variante verwendet, damit bei 125/150 % Skalierung oder schmalem Fenster nichts überlappt.
+    /// </summary>
+    private void ComputeLayout(out Rectangle[] boxes, out Rectangle[] labels)
+    {
+        bool compact = Width < S(720);
+        int pad = S(14), y1 = S(34), y2 = S(68), h = S(27);
+        Rectangle R(int x, int y, int w) => new(S(x), S(y), S(w), h);
+        Rectangle Fit(Rectangle r) { r.X = Math.Min(r.X, Width - pad - r.Width); return r; }
+        boxes = new Rectangle[9];
+        labels = new Rectangle[7];
+        if (!compact)
+        {
+            // Reihe 1: Codec(52) Encoder(222) Quality(376) Custom(518)
+            labels[0] = R(14, 34, 38); boxes[0] = R(52, 34, 112);
+            labels[1] = R(170, 34, 52); boxes[1] = R(222, 34, 100);
+            labels[2] = R(328, 34, 48); boxes[2] = R(376, 34, 136);
+            boxes[3] = Fit(R(518, 34, 112));
+            // Reihe 2: Clip(110) FPS(242) Audio(354) Bitrate(456) Scale(582)
+            labels[3] = R(14, 68, 94); boxes[4] = R(110, 68, 100);
+            labels[4] = R(216, 68, 26); boxes[5] = R(242, 68, 70);
+            labels[5] = R(318, 68, 36); boxes[6] = R(354, 68, 96);
+            boxes[7] = R(456, 68, 84);
+            labels[6] = R(546, 68, 36); boxes[8] = Fit(R(582, 68, 76));
+        }
+        else
+        {
+            // Kompakt (< 720 logisch)
+            labels[0] = R(14, 34, 34); boxes[0] = R(48, 34, 104);
+            labels[1] = R(158, 34, 48); boxes[1] = R(206, 34, 92);
+            labels[2] = R(304, 34, 42); boxes[2] = R(346, 34, 122);
+            boxes[3] = Fit(R(474, 34, 104));
+            labels[3] = R(14, 68, 62); boxes[4] = R(76, 68, 98);
+            labels[4] = R(180, 68, 24); boxes[5] = R(204, 68, 64);
+            labels[5] = R(274, 68, 32); boxes[6] = R(306, 68, 92);
+            boxes[7] = R(402, 68, 80);
+            labels[6] = R(488, 68, 32); boxes[8] = Fit(R(520, 68, 70));
+        }
+    }
+
+    private int S(float px) => Theme.S(this, px);
+
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
-        if (_codecBox is null || _customBitrate is null) return;
-        int pad = Theme.S(this, 14);
-        int y1 = Theme.S(this, 34), y2 = Theme.S(this, 68), h = Theme.S(this, 27);
-        // Reihe 1: Codec, Encoder, Qualität, Custom-Bitrate
-        int x = pad;
-        x += Theme.S(this, 42);
-        _codecBox.Bounds = new Rectangle(x, y1, Theme.S(this, 118), h); x += Theme.S(this, 118) + Theme.S(this, 8);
-        x += Theme.S(this, 58);
-        _encoderBox.Bounds = new Rectangle(x, y1, Theme.S(this, 106), h); x += Theme.S(this, 106) + Theme.S(this, 8);
-        x += Theme.S(this, 54);
-        _presetBox.Bounds = new Rectangle(x, y1, Theme.S(this, 144), h); x += Theme.S(this, 144) + Theme.S(this, 8);
-        _customBitrate.Bounds = new Rectangle(Math.Min(x, Width - pad - Theme.S(this, 124)), y1, Theme.S(this, 124), h);
-
-        // Reihe 2: Clip-Länge, FPS, Audio-Codec, Audio-Bitrate, Skalierung
-        x = pad;
-        x += Theme.S(this, 90);
-        _clipBox.Bounds = new Rectangle(x, y2, Theme.S(this, 106), h); x += Theme.S(this, 106) + Theme.S(this, 10);
-        x += Theme.S(this, 28);
-        _fpsBox.Bounds = new Rectangle(x, y2, Theme.S(this, 78), h); x += Theme.S(this, 78) + Theme.S(this, 8);
-        x += Theme.S(this, 40);
-        _audioCodecBox.Bounds = new Rectangle(x, y2, Theme.S(this, 106), h); x += Theme.S(this, 106) + Theme.S(this, 6);
-        _audioBitrateBox.Bounds = new Rectangle(x, y2, Theme.S(this, 92), h); x += Theme.S(this, 92) + Theme.S(this, 10);
-        x += Theme.S(this, 62);
-        _scaleBox.Bounds = new Rectangle(Math.Min(x, Width - pad - Theme.S(this, 92)), y2, Theme.S(this, 92), h);
+        if (_codecBox is null || _customBitrate is null || _encoderBox is null || _presetBox is null || _clipBox is null || _fpsBox is null ||
+            _audioCodecBox is null || _audioBitrateBox is null || _scaleBox is null) return;
+        ComputeLayout(out var boxes, out _);
+        _codecBox.Bounds = boxes[0];
+        _encoderBox.Bounds = boxes[1];
+        _presetBox.Bounds = boxes[2];
+        _customBitrate.Bounds = boxes[3];
+        _clipBox.Bounds = boxes[4];
+        _fpsBox.Bounds = boxes[5];
+        _audioCodecBox.Bounds = boxes[6];
+        _audioBitrateBox.Bounds = boxes[7];
+        _scaleBox.Bounds = boxes[8];
+        Invalidate();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -213,28 +246,26 @@ internal sealed class QualityCard : RoundedPanel
         var encRect = new Rectangle(Width / 2 - Theme.S(this, 40), Theme.S(this, 10), Width / 2 - pad + Theme.S(this, 40), Theme.S(this, 16));
         TextRenderer.DrawText(g, _encoderInfo, Theme.FontTiny, encRect, _encoderWarn ? Theme.Amber : Theme.TextMuted, Theme.RightCenter);
 
-        int y1 = Theme.S(this, 34), y2 = Theme.S(this, 68), h = Theme.S(this, 27);
-        int x = pad;
-        DrawLabel(g, "Codec", x, y1, Theme.S(this, 42), h);
-        x += Theme.S(this, 42) + Theme.S(this, 118) + Theme.S(this, 8);
-        DrawLabel(g, "Encoder", x, y1, Theme.S(this, 58), h);
-        x += Theme.S(this, 58) + Theme.S(this, 106) + Theme.S(this, 8);
-        DrawLabel(g, "Quality", x, y1, Theme.S(this, 54), h);
-        // "Mbit/s" nach Custom-Stepper
-        if (_presetBox.SelectedIndex == 3)
+        if (_codecBox is not null && _customBitrate is not null && _clipBox is not null)
         {
-            var cr = _customBitrate.Bounds;
-            DrawLabel(g, "Mbit/s", cr.Right + Theme.S(this, 4), y1, Theme.S(this, 44), h);
+            ComputeLayout(out var boxes, out var labels);
+            bool compact = Width < S(720);
+            DrawLabel(g, "Codec", labels[0].X, labels[0].Y, labels[0].Width, labels[0].Height);
+            DrawLabel(g, "Encoder", labels[1].X, labels[1].Y, labels[1].Width, labels[1].Height);
+            DrawLabel(g, "Quality", labels[2].X, labels[2].Y, labels[2].Width, labels[2].Height);
+            // "Mbit/s" nach Custom-Stepper, falls Platz ist
+            if (_presetBox.SelectedIndex == 3)
+            {
+                var cr = _customBitrate.Bounds;
+                int mw = Theme.S(this, 40);
+                if (cr.Right + Theme.S(this, 4) + mw <= Width - Theme.S(this, 6))
+                    DrawLabel(g, "Mbit/s", cr.Right + Theme.S(this, 4), cr.Y, mw, cr.Height);
+            }
+            DrawLabel(g, compact ? "Clip" : "Clip length (F9)", labels[3].X, labels[3].Y, labels[3].Width, labels[3].Height);
+            DrawLabel(g, "FPS", labels[4].X, labels[4].Y, labels[4].Width, labels[4].Height);
+            DrawLabel(g, "Audio", labels[5].X, labels[5].Y, labels[5].Width, labels[5].Height);
+            DrawLabel(g, "Scale", labels[6].X, labels[6].Y, labels[6].Width, labels[6].Height);
         }
-
-        x = pad;
-        DrawLabel(g, "Clip length (F9)", x, y2, Theme.S(this, 112), h);
-        x += Theme.S(this, 90) + Theme.S(this, 106) + Theme.S(this, 10);
-        DrawLabel(g, "FPS", x, y2, Theme.S(this, 28), h);
-        x += Theme.S(this, 28) + Theme.S(this, 78) + Theme.S(this, 8);
-        DrawLabel(g, "Audio", x, y2, Theme.S(this, 40), h);
-        x += Theme.S(this, 40) + Theme.S(this, 106) + Theme.S(this, 6) + Theme.S(this, 92) + Theme.S(this, 10);
-        DrawLabel(g, "Scale", x, y2, Theme.S(this, 62), h);
 
         // Ampel
         int ty = Theme.S(this, 106);

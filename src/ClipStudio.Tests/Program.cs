@@ -58,7 +58,11 @@ internal static class Program
             await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
             await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
             await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
+            await RunTest("Time text parsing (seconds / m:ss)", TestTimeText);
+            await RunTest("Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range", TestAudioOnlyExport);
+            await RunTest("Storage: usage stats, clear cache, move data folder + rebuild index", TestStorageManagement);
             await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
+            await RunTest("Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed", TestMedalMultiTrackImport);
         }
         catch (Exception ex)
         {
@@ -838,6 +842,197 @@ internal static class Program
         }
     }
 
+    private static Task TestTimeText()
+    {
+        void Ok(string text, double expected)
+        {
+            Check(TimeText.TryParse(text, out double v), $"parse '{text}'");
+            Check(Math.Abs(v - expected) < 0.001, $"parse '{text}': expected {expected}, got {v}");
+        }
+        Ok("12", 12); Ok("12.5", 12.5); Ok("0,5", 0.5); Ok("0:05", 5); Ok("0:12.5", 12.5); Ok("1:02", 62); Ok("01:02:03.5", 3723.5); Ok(" 0:07 ", 7);
+        foreach (var bad in new[] { "", "  ", "abc", "-3", "1:2:3:4", ":", "1:", ":05", "1:2.5:3", "12s" })
+            Check(!TimeText.TryParse(bad, out _), $"'{bad}' must be rejected");
+        Equal("0:00", TimeText.Format(0), "format 0");
+        Equal("0:07", TimeText.Format(7.0), "format 7");
+        Equal("0:07.5", TimeText.Format(7.48), "format 7.48");
+        Equal("1:02", TimeText.Format(62.0), "format 62");
+        Equal("62:03", TimeText.Format(3723), "format 3723");
+        return Task.CompletedTask;
+    }
+
+    private static async Task<(string Codec, double Duration, long Size)> ProbeAudioAsync(string path)
+    {
+        var psi = new ProcessStartInfo(_ffprobe) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in new[] { "-v", "error", "-show_entries", "format=duration:stream=codec_name,codec_type", "-of", "json", path }) psi.ArgumentList.Add(a);
+        using var p = Process.Start(psi) ?? throw new TestFailure("ffprobe could not be started.");
+        string json = await p.StandardOutput.ReadToEndAsync();
+        _ = await p.StandardError.ReadToEndAsync();
+        await p.WaitForExitAsync();
+        if (p.ExitCode != 0) throw new TestFailure("ffprobe error for " + path);
+        using var doc = JsonDocument.Parse(json);
+        string codec = "";
+        if (doc.RootElement.TryGetProperty("streams", out var streams))
+            foreach (var s in streams.EnumerateArray())
+                if (s.TryGetProperty("codec_type", out var ct) && ct.GetString() == "audio" && s.TryGetProperty("codec_name", out var cn)) { codec = cn.GetString() ?? ""; break; }
+        double dur = 0;
+        if (doc.RootElement.TryGetProperty("format", out var fmt) && fmt.TryGetProperty("duration", out var d))
+            double.TryParse(d.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out dur);
+        return (codec, dur, new FileInfo(path).Length);
+    }
+
+    private static async Task TestAudioOnlyExport()
+    {
+        var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
+        var clip = lib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing");
+        clip.FilePath = Path.Combine(lib.ClipsDir, clip.FileName);
+        string hash = Sha256(clip.FilePath);
+        string outDir = Path.Combine(_testRoot, "audio-export");
+        Directory.CreateDirectory(outDir);
+        var tracks = new List<ExportAudioTrack>
+        {
+            new() { StreamIndex = 1, Title = "Microphone", Enabled = false, Gain = 0 },
+            new() { StreamIndex = 2, Title = "Discord", Enabled = true, Gain = 1.0 },
+            new() { StreamIndex = 3, Title = "PC Audio", Enabled = true, Gain = 0.8 }
+        };
+
+        // Alle Formate (ganzer Clip)
+        (AudioExportFormat Format, string Ext, string Codec)[] formats =
+        [
+            (AudioExportFormat.Wav, ".wav", "pcm_s16le"), (AudioExportFormat.Mp3, ".mp3", "mp3"), (AudioExportFormat.Ogg, ".ogg", "opus"),
+            (AudioExportFormat.Flac, ".flac", "flac"), (AudioExportFormat.M4a, ".m4a", "aac")
+        ];
+        foreach (var f in formats)
+        {
+            string path = await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "My new title", clip.Id, new AudioExportOptions { OutputDirectory = outDir, Format = f.Format, AudioTracks = tracks, BitrateKbps = 192 });
+            Check(File.Exists(path), $"audio export {f.Format} exists");
+            Equal(f.Ext, Path.GetExtension(path), $"{f.Format} extension");
+            string fn = Path.GetFileName(path);
+            Check(fn.StartsWith("My_new_title_") && fn.Contains(ClipNaming.ShortId(clip.Id)), $"soundboard file name: {fn}");
+            var probe = await ProbeAudioAsync(path);
+            Equal(f.Codec, probe.Codec, $"{f.Format} codec");
+            Check(Math.Abs(probe.Duration - clip.DurationSeconds) < 0.45, $"{f.Format} full duration {probe.Duration:0.00}s vs clip {clip.DurationSeconds:0.00}s");
+            Check(probe.Size > 3000, $"{f.Format} size {probe.Size}");
+            Console.WriteLine($"       {f.Format,-4} {probe.Size,8} bytes, {probe.Codec}, {probe.Duration:0.00}s → {fn}");
+        }
+
+        // Zeitbereich: 1.0 s – 2.5 s (WAV + M4A)
+        string wavCut = await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "My new title", clip.Id, new AudioExportOptions { OutputDirectory = outDir, Format = AudioExportFormat.Wav, AudioTracks = tracks, StartSeconds = 1.0, EndSeconds = 2.5 });
+        var cutProbe = await ProbeAudioAsync(wavCut);
+        Check(Math.Abs(cutProbe.Duration - 1.5) < 0.12, $"trimmed WAV duration ≈ 1.5s (actual {cutProbe.Duration:0.00}s)");
+        string m4aCut = await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "My new title", clip.Id, new AudioExportOptions { OutputDirectory = outDir, Format = AudioExportFormat.M4a, AudioTracks = tracks, StartSeconds = 1.0, EndSeconds = 2.5 });
+        var m4aProbe = await ProbeAudioAsync(m4aCut);
+        Check(Math.Abs(m4aProbe.Duration - 1.5) < 0.25, $"trimmed M4A duration ≈ 1.5s (actual {m4aProbe.Duration:0.00}s)");
+        // Start bis Ende (ohne EndSeconds) → 1 s
+        double start = Math.Max(0, clip.DurationSeconds - 1.0);
+        string tail = await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "My new title", clip.Id, new AudioExportOptions { OutputDirectory = outDir, Format = AudioExportFormat.Wav, AudioTracks = tracks, StartSeconds = start });
+        var tailProbe = await ProbeAudioAsync(tail);
+        // Der Audiostrom der Master-MKV kann minimal kürzer sein als die Container-Dauer (Video-Tail) → Bereich prüfen.
+        Check(tailProbe.Duration > 0.5 && tailProbe.Duration <= 1.15, $"tail WAV duration up to ~1.0s (actual {tailProbe.Duration:0.00}s)");
+        Console.WriteLine($"       cut 1.0–2.5 s: WAV {cutProbe.Duration:0.00}s, M4A {m4aProbe.Duration:0.00}s; tail from {start:0.00}s: {tailProbe.Duration:0.00}s");
+
+        // Fehlerfälle
+        bool threw = false;
+        try { await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "x", clip.Id, new AudioExportOptions { OutputDirectory = outDir, AudioTracks = tracks, StartSeconds = 1.5, EndSeconds = 1.0 }); }
+        catch (ArgumentException) { threw = true; }
+        Check(threw, "empty range must throw ArgumentException");
+        threw = false;
+        try { await ExportService.ExportAudioOnlyAsync(_ffmpeg, clip.FilePath, "x", clip.Id, new AudioExportOptions { OutputDirectory = outDir, AudioTracks = [new ExportAudioTrack { StreamIndex = 1, Enabled = true, Gain = 0 }] }); }
+        catch (InvalidOperationException) { threw = true; }
+        Check(threw, "no active stem must throw InvalidOperationException");
+        Equal(hash, Sha256(clip.FilePath), "master unchanged after audio exports");
+    }
+
+    private static async Task TestStorageManagement()
+    {
+        string src = Path.Combine(_testRoot, "storage-src");
+        string dst = Path.Combine(_testRoot, "storage-dst");
+        string clipsDir = Path.Combine(src, "clips");
+        Directory.CreateDirectory(clipsDir);
+        Directory.CreateDirectory(Path.Combine(src, "config"));
+        Directory.CreateDirectory(Path.Combine(src, "logs"));
+        Directory.CreateDirectory(Path.Combine(src, "cache", "thumbs"));
+        Directory.CreateDirectory(Path.Combine(src, "cache", "work"));
+
+        var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
+        var mainClip = lib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing");
+        string clipName = "clip_für_storage.mkv"; // absichtlich mit Umlaut
+        string clipPath = Path.Combine(clipsDir, clipName);
+        File.Copy(Path.Combine(lib.ClipsDir, mainClip.FileName), clipPath);
+        File.WriteAllText(Path.Combine(src, "config", "settings.json"), "{\"marker\":\"source\"}");
+        File.WriteAllText(Path.Combine(src, "logs", "clipstudio-test.log"), "log line");
+        File.WriteAllBytes(Path.Combine(src, "cache", "thumbs", "thumb.jpg"), new byte[4321]);
+        File.WriteAllBytes(Path.Combine(src, "cache", "work", "junk.tmp"), new byte[2048]);
+        var miniLib = new LibraryService(src, _ffmpeg, _ffprobe);
+        var upsert = await miniLib.ProbeFileAsync(clipPath); // schreibt library.db (+ WAL)
+        Check(upsert != null, "mini library probed the clip");
+
+        // 1) Statistik
+        var st = StorageService.GetStats(src);
+        Equal(1, st.ClipCount, "stats clip count");
+        Equal(new FileInfo(clipPath).Length, st.ClipsBytes, "stats clips bytes");
+        Equal(4321L, st.ThumbsBytes, "stats thumbs bytes");
+        Check(st.CacheBytes >= 4321 + 2048, "stats cache bytes");
+        Check(st.LogsBytes >= 8, "stats logs bytes");
+        Check(st.DbBytes > 0, "stats db bytes");
+        Equal(src, st.DataDir, "stats data dir");
+        Check(st.DriveReady && st.FreeBytes > 0 && st.DriveTotalBytes > 0, "stats drive info");
+        Check(st.TotalBytes == st.ClipsBytes + st.CacheBytes + st.LogsBytes + st.DbBytes, "stats total");
+
+        // 2) Cache leeren
+        long freed = StorageService.ClearCache(src);
+        Check(freed >= 4321 + 2048, $"cache clear freed {freed}");
+        Check(!File.Exists(Path.Combine(src, "cache", "thumbs", "thumb.jpg")), "thumb removed by cache clear");
+        Check(!File.Exists(Path.Combine(src, "cache", "work", "junk.tmp")), "work file removed by cache clear");
+        Check(File.Exists(clipPath), "clip survives cache clear");
+        File.WriteAllBytes(Path.Combine(src, "cache", "thumbs", "thumb.jpg"), new byte[4321]);
+        File.WriteAllBytes(Path.Combine(src, "cache", "work", "junk.tmp"), new byte[2048]);
+
+        // 3) Fehlerfälle
+        Check(!(await StorageService.MoveDataFolderAsync(src, Path.Combine(src, "sub"))).Success, "target inside source must fail");
+        Check(!(await StorageService.MoveDataFolderAsync(src, src)).Success, "same folder must fail");
+        Check(!(await StorageService.MoveDataFolderAsync(Path.Combine(_testRoot, "does-not-exist"), dst)).Success, "missing source must fail");
+
+        // 4) Verschieben
+        var res = await StorageService.MoveDataFolderAsync(src, dst);
+        Check(res.Success, "move succeeded: " + res.Error + " " + string.Join(" | ", res.Errors));
+        Check(res.FilesMoved >= 5, "files moved: " + res.FilesMoved);
+        Check(res.MovedBytes >= new FileInfo(Path.Combine(dst, "clips", clipName)).Length, "moved bytes");
+        Check(!Directory.Exists(src), "source folder removed after move");
+        Check(File.Exists(Path.Combine(dst, "clips", clipName)), "clip moved");
+        Check(File.Exists(Path.Combine(dst, "config", "settings.json")), "config moved");
+        Check(File.Exists(Path.Combine(dst, "logs", "clipstudio-test.log")), "logs moved");
+        Check(File.Exists(Path.Combine(dst, "cache", "thumbs", "thumb.jpg")), "cache\\thumbs moved");
+        Check(!File.Exists(Path.Combine(dst, "cache", "work", "junk.tmp")), "cache\\work must not be moved");
+        Check(File.Exists(Path.Combine(dst, "library.db")), "library.db moved");
+        var dstLib = new LibraryService(dst, _ffmpeg, _ffprobe);
+        var rebuilt = await dstLib.RebuildAsync();
+        Equal(1, rebuilt.TotalFiles, "index rebuilt after move");
+        Equal(0, rebuilt.Errors, "rebuild errors after move");
+        var movedClip = dstLib.GetAll().Single();
+        Equal(mainClip.Id, movedClip.Id, "clip ID after move (from MKV tags)");
+        Equal(clipName, movedClip.FileName, "clip file name with umlaut after move");
+        Console.WriteLine($"       moved {res.FilesMoved} files ({res.MovedBytes / 1048576.0:0.0} MB); index rebuilt: {rebuilt.TotalFiles} clip(s), id={movedClip.Id}");
+
+        // 5) Ziel enthält bereits Dateien: Konflikte werden zusammengeführt
+        string src2 = Path.Combine(_testRoot, "storage-src2"), dst2 = Path.Combine(_testRoot, "storage-dst2");
+        Directory.CreateDirectory(Path.Combine(src2, "clips")); Directory.CreateDirectory(Path.Combine(src2, "config"));
+        Directory.CreateDirectory(Path.Combine(dst2, "clips")); Directory.CreateDirectory(Path.Combine(dst2, "config"));
+        File.WriteAllText(Path.Combine(src2, "clips", "same.mkv"), "SOURCE-CLIP");
+        File.WriteAllText(Path.Combine(src2, "clips", "dup.mkv"), "IDENTICAL");
+        File.WriteAllText(Path.Combine(src2, "config", "settings.json"), "{\"from\":\"source\"}");
+        File.WriteAllText(Path.Combine(dst2, "clips", "same.mkv"), "EXISTING");
+        File.WriteAllText(Path.Combine(dst2, "clips", "dup.mkv"), "IDENTICAL");
+        File.WriteAllText(Path.Combine(dst2, "config", "settings.json"), "{\"from\":\"old-target\"}");
+        var res2 = await StorageService.MoveDataFolderAsync(src2, dst2);
+        Check(res2.Success, "merge move succeeded: " + res2.Error);
+        string mergedClip = Path.Combine(dst2, "clips", "same_2.mkv");
+        Check(File.Exists(mergedClip) && File.ReadAllText(mergedClip) == "SOURCE-CLIP", "conflicting clip moved with unique name");
+        Check(File.ReadAllText(Path.Combine(dst2, "clips", "same.mkv")) == "EXISTING", "existing clip untouched");
+        Check(!File.Exists(Path.Combine(dst2, "clips", "dup_2.mkv")) && File.ReadAllText(Path.Combine(dst2, "clips", "dup.mkv")) == "IDENTICAL", "identical duplicate not duplicated");
+        Equal("{\"from\":\"source\"}", File.ReadAllText(Path.Combine(dst2, "config", "settings.json")), "config overwritten from source");
+        Check(!Directory.Exists(src2), "second source folder removed");
+    }
+
     private static async Task TestMedalImport()
     {
         string medalRoot = @"C:\Medal";
@@ -921,6 +1116,106 @@ internal static class Program
         Equal(2, rep3.Found, "checkup after re-import");
         Equal(1, lib.GetAll().Count(c => c.MedalSourceId == e0.SourceId), "no duplicate after re-import either");
         Equal(2, Directory.GetFiles(lib.ClipsDir, "*.mkv").Length, "exactly two MKVs in the import folder");
+    }
+
+    private static readonly string[] MultiTrackNames = ["Game", "Microphone", "Discord"];
+
+    /// <summary>Erzeugt eine Medal-artige MP4 mit Video + mehreren AAC-Audiospuren (optional mit Titeln).</summary>
+    private static async Task MakeMultiTrackMp4Async(string path, bool withTitles, int audioTracks = 3)
+    {
+        double[] freqs = [440, 660, 880];
+        var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3" };
+        for (int i = 0; i < audioTracks; i++) args.AddRange(["-f", "lavfi", "-i", $"sine=frequency={freqs[i]}:sample_rate=48000:duration=3"]);
+        args.AddRange(["-map", "0:v:0"]);
+        for (int i = 0; i < audioTracks; i++) args.AddRange(["-map", $"{i + 1}:a:0"]);
+        args.AddRange(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k"]);
+        if (withTitles)
+            for (int i = 0; i < audioTracks; i++) args.AddRange([$"-metadata:s:a:{i}", $"title={MultiTrackNames[i]}"]);
+        args.AddRange(["-shortest", "-f", "mp4", path]);
+        await RunFfmpegAsync(args.ToArray(), "Multi-track test MP4");
+    }
+
+    private static async Task TestMedalMultiTrackImport()
+    {
+        string dir = Path.Combine(_testRoot, "multitrack");
+        Directory.CreateDirectory(dir);
+        string libDir = Path.Combine(_testRoot, "multitrack-lib");
+        var lib = new LibraryService(libDir, _ffmpeg, _ffprobe);
+
+        // 1) Medal-Multi-Track mit Titeln (Game / Microphone / Discord) → Remux (Original behalten)
+        string src = Path.Combine(dir, "MedalTVMultiTrack20261225120000123.mp4");
+        await MakeMultiTrackMp4Async(src, withTitles: true);
+        var entry = new MedalClipEntry
+        {
+            SourceId = "test-multitrack-1", SourceKind = "clips", FilePath = src, FileName = Path.GetFileName(src),
+            RelativePath = @"Clips\MultiTrack\" + Path.GetFileName(src), SizeBytes = new FileInfo(src).Length,
+            Title = "Multi Track Test", RecordedAtUtc = DateTime.UtcNow, RecordedOffsetMinutes = 60
+        };
+        var r1 = await MedalImportService.ImportOneAsync(entry, new MedalImportOptions { Compress = false }, lib, _ffmpeg, _ffprobe);
+        Equal(MedalImportStatus.Imported, r1.Status, "multi-track remux: " + r1.Message);
+        var c1 = r1.Clip!;
+        Equal(3, c1.AudioTracks, "all 3 audio tracks kept (remux)");
+        Equal("Game,Microphone,Discord", string.Join(",", c1.GetAudioTitleList()), "audio track names preserved (remux)");
+        Equal("aac", c1.AudioCodec, "audio codec kept (copy)");
+        Equal(1, c1.VideoTracks, "video tracks (remux)");
+        var probed = await MkvProbe.ProbeAsync(_ffprobe, c1.FilePath);
+        Equal(3, probed!.AudioTracks, "MKV contains 3 audio streams");
+        Equal("Game,Microphone,Discord", string.Join(",", probed.GetAudioTitleList()), "MKV audio stream titles");
+        var tags1 = JsonDocument.Parse(probed.ExtraJson).RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "", StringComparer.OrdinalIgnoreCase);
+        Check(tags1.TryGetValue("CLIPSTUDIO_AUDIO_TRACKS", out var atag) && atag == "3", "CLIPSTUDIO_AUDIO_TRACKS tag = 3 (actual: " + (atag ?? "missing") + ")");
+        var stems = MediaCommands.BuildPreviewStems(c1, 0.8);
+        Equal("0,1,2", string.Join(",", stems.Select(s => s.StreamIndex)), "preview mixes all tracks when there is no Mix track");
+        // Der Mix über alle 3 Spuren (wie im Viewer) muss dekodierbar sein
+        var mixArgs = MediaCommands.AudioMixArgs(c1.FilePath, stems, 0.0);
+        var psi = new ProcessStartInfo(_ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var a in mixArgs) psi.ArgumentList.Add(a);
+        using (var p = Process.Start(psi)!)
+        {
+            var buf = new byte[19200];
+            int got = 0; var sw = Stopwatch.StartNew();
+            while (got < buf.Length && sw.ElapsedMilliseconds < 8000)
+            {
+                int n = await p.StandardOutput.BaseStream.ReadAsync(buf.AsMemory(got, buf.Length - got));
+                if (n <= 0) break;
+                got += n;
+            }
+            Check(got == buf.Length, $"3-track mix decodable as PCM ({got}/{buf.Length})");
+            try { p.Kill(true); } catch { /* ignore */ }
+        }
+        Console.WriteLine($"       remux: {c1.AudioTracks} audio tracks [{string.Join(", ", c1.GetAudioTitleList())}], {new FileInfo(c1.FilePath).Length / 1024} KB");
+
+        // 2) Multi-Track ohne Titel → Fallback-Namen "Audio 1"…, Komprimieren (Software, Platzsparend = veryfast)
+        string src2 = Path.Combine(dir, "MedalTVMultiTrack2.mp4");
+        await MakeMultiTrackMp4Async(src2, withTitles: false, audioTracks: 2);
+        var entry2 = new MedalClipEntry
+        {
+            SourceId = "test-multitrack-2", SourceKind = "clips", FilePath = src2, FileName = Path.GetFileName(src2),
+            RelativePath = @"Clips\MultiTrack\" + Path.GetFileName(src2), SizeBytes = new FileInfo(src2).Length,
+            Title = "Untitled Tracks Test", RecordedAtUtc = DateTime.UtcNow, RecordedOffsetMinutes = 60
+        };
+        var sw2 = Stopwatch.StartNew();
+        var r2 = await MedalImportService.ImportOneAsync(entry2, new MedalImportOptions
+        {
+            Compress = true, Codec = VideoCodecKind.H264, EncoderMode = EncoderMode.Software, Preset = QualityPreset.SpaceSaving, AudioBitrateKbps = 128
+        }, lib, _ffmpeg, _ffprobe);
+        Equal(MedalImportStatus.Imported, r2.Status, "multi-track compress: " + r2.Message);
+        var c2 = r2.Clip!;
+        Equal(2, c2.AudioTracks, "both audio tracks kept (compress)");
+        Equal("Audio 1,Audio 2", string.Join(",", c2.GetAudioTitleList()), "fallback names for untitled tracks");
+        Equal("aac", c2.AudioCodec, "audio re-encoded to AAC");
+        Equal("libx264", c2.Encoder, "software encoder used");
+        Check(c2.SizeBytes > 20_000, $"compressed output plausible ({c2.SizeBytes} bytes)"); // Größenvergleich mit echten Medal-Clips läuft in TestMedalImport
+        Console.WriteLine($"       compress (2 tracks, {sw2.ElapsedMilliseconds} ms): {new FileInfo(src2).Length / 1024} KB → {c2.SizeBytes / 1024} KB, titles [{string.Join(", ", c2.GetAudioTitleList())}]");
+
+        // 3) Duplikat wird übersprungen
+        var r3 = await MedalImportService.ImportOneAsync(entry, new MedalImportOptions { Compress = false }, lib, _ffmpeg, _ffprobe);
+        Equal(MedalImportStatus.Skipped, r3.Status, "multi-track duplicate skipped");
+
+        // 4) Eigene ClipStudio-Master (Mix + Stems): Vorschau nutzt nur die Mix-Spur
+        var mainLib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
+        var own = mainLib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing");
+        Equal(4, own.AudioTracks, "master clip has 4 audio tracks");
+        Equal("0", string.Join(",", MediaCommands.BuildPreviewStems(own).Select(s => s.StreamIndex)), "master clip preview uses the mix track only");
     }
 
     // ------------------------------------------------------------------ ffmpeg-Helfer

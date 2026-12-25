@@ -197,8 +197,12 @@ public sealed class LibraryService
             throw new InvalidOperationException("ffprobe was not found – the library cannot be read.");
         Directory.CreateDirectory(_clipsDir);
         EnsureSchema();
+        CleanupOrphanedTempFiles();
 
-        var files = Directory.GetFiles(_clipsDir, "*.mkv", SearchOption.TopDirectoryOnly);
+        // Temp-/Arbeitsdateien (beginnen mit "." oder enden auf .tmp.mkv) sind keine Bibliotheks-Clips.
+        var files = Directory.GetFiles(_clipsDir, "*.mkv", SearchOption.TopDirectoryOnly)
+            .Where(f => !Path.GetFileName(f).StartsWith('.') && !f.EndsWith(".tmp.mkv", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
         var existing = GetAll().ToDictionary(c => c.FileName, StringComparer.OrdinalIgnoreCase);
         var fileNames = new HashSet<string>(files.Select(Path.GetFileName)!, StringComparer.OrdinalIgnoreCase);
 
@@ -261,6 +265,34 @@ public sealed class LibraryService
         }
 
         return new SyncResult { TotalFiles = files.Length, Probed = probed.Count, Unchanged = unchanged, Removed = removed, Errors = failedNames.Count };
+    }
+
+    /// <summary>
+    /// Entfernt liegengebliebene Temp-Dateien (z. B. von einem abgebrochenen Import/Retag) aus dem clips-Ordner.
+    /// Aktuell laufende Importe sind jünger als 10 Minuten und werden nicht angefasst.
+    /// </summary>
+    private void CleanupOrphanedTempFiles()
+    {
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddMinutes(-10);
+            foreach (var f in Directory.EnumerateFiles(_clipsDir))
+            {
+                string name = Path.GetFileName(f);
+                bool temp = name.StartsWith('.') || name.EndsWith(".tmp.mkv", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase);
+                if (!temp) continue;
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(f) < cutoff)
+                    {
+                        File.Delete(f);
+                        Log.Info("Removed stale temp file: " + name);
+                    }
+                }
+                catch { /* noch in Benutzung */ }
+            }
+        }
+        catch { /* ignore */ }
     }
 
     /// <summary>Vollständiger Neuaufbau der DB ausschließlich aus den MKV-Dateien.</summary>

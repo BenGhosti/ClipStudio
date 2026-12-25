@@ -54,6 +54,9 @@ internal class FlatButton : Control
 
     public int IconSize { get; set; } = 16;
 
+    /// <summary>Optionale Farbe für Icon/Text (z. B. aktives Musiknoten-Icon = Akzentfarbe).</summary>
+    public Color? ForegroundOverride { get; set; }
+
     public FlatButton()
     {
         // Kein StandardClick: WinForms würde sonst zusätzlich zu unserem OnMouseUp-OnClick ein zweites Click-Event feuern
@@ -195,6 +198,7 @@ internal class FlatButton : Control
         {
             fill = hover;
         }
+        if (Enabled && ForegroundOverride.HasValue) foreground = ForegroundOverride.Value;
 
         float inset = 1f;
         var rect = new RectangleF(inset, inset, Width - 2f, Height - 2f);

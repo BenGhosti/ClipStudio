@@ -6,8 +6,8 @@ using ClipStudio.Core;
 namespace ClipStudio.App;
 
 /// <summary>
-/// Bibliothek als Karten-Raster (wie Medal): Vorschaubilder, Hover-Vorschau (stumm), Klick öffnet den
-/// In-App-Viewer mit Mixer und Export. Suche + Filter (Quelle, Titel-Art inkl. „Untitled“, Monitor) + Sortierung.
+/// Bibliothek als Karten-Raster (wie Medal): Vorschaubilder, Hover-Vorschau (stumm, per Musiknote umschaltbar),
+/// Klick öffnet den In-App-Viewer. Stift-Icon = direkt umbenennen. Suche + Filter + Sortierung.
 /// </summary>
 internal sealed class LibraryPage : Panel
 {
@@ -15,6 +15,7 @@ internal sealed class LibraryPage : Panel
 
     private sealed class ClipCard : Control
     {
+        private readonly FlatButton _noteButton;
         private readonly FlatButton _renameButton;
         private readonly FlatButton _folderButton;
         private Image? _thumb;
@@ -23,12 +24,13 @@ internal sealed class LibraryPage : Panel
 
         public LibraryClip Clip { get; }
         public VideoSurface Surface { get; }
+        public bool HasThumbRequest { get; set; }
         public bool IsHovered => _hoverCard || ClientRectangle.Contains(PointToClient(Cursor.Position));
         public bool Previewing { get; set; }
 
-        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, HoverStart, HoverEnd;
+        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, HoverStart, HoverEnd, PreviewSoundToggleRequested;
 
-        public ClipCard(LibraryClip clip)
+        public ClipCard(LibraryClip clip, ToolTip? tips)
         {
             Clip = clip;
             BackColor = Theme.Bg;
@@ -38,19 +40,38 @@ internal sealed class LibraryPage : Panel
             Surface = new VideoSurface { CornerRadius = 10, Enabled = false, Visible = false, BackColor = Theme.Card, FillColor = Theme.WaveBg, PlaceholderTitle = "" };
             Controls.Add(Surface);
 
-            _renameButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Note, IconSize = 14, Radius = 8, BackColor = Theme.Card, TabStop = false };
+            // Fußzeile: Musiknote = Vorschau-Ton an/aus, Stift = Umbenennen, Ordner = im Explorer zeigen
+            _noteButton = MakeIconButton(AppIcon.MusicNote);
+            _noteButton.Click += (_, _) => PreviewSoundToggleRequested?.Invoke(this, EventArgs.Empty);
+            _renameButton = MakeIconButton(AppIcon.Pencil);
             _renameButton.Click += (_, _) => RenameRequested?.Invoke(this, EventArgs.Empty);
-            _folderButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Folder, IconSize = 15, Radius = 8, BackColor = Theme.Card, TabStop = false };
+            _folderButton = MakeIconButton(AppIcon.Folder);
             _folderButton.Click += (_, _) => FolderRequested?.Invoke(this, EventArgs.Empty);
+            Controls.Add(_noteButton);
             Controls.Add(_renameButton);
             Controls.Add(_folderButton);
 
-            var tips = new ToolTip { AutoPopDelay = 10000, InitialDelay = 350, ShowAlways = true };
-            string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}\nClick to open the viewer";
-            if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
-            tips.SetToolTip(this, tip);
-            tips.SetToolTip(_renameButton, "Rename clip (update MKV tag + file name)");
-            tips.SetToolTip(_folderButton, "Show clip in Explorer");
+            if (tips != null)
+            {
+                string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}\nClick to open the viewer";
+                if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
+                tips.SetToolTip(this, tip);
+                tips.SetToolTip(_noteButton, "Preview sound on/off (hover previews play audio when on)");
+                tips.SetToolTip(_renameButton, "Rename clip (MKV tag + file name)");
+                tips.SetToolTip(_folderButton, "Show clip in Explorer");
+            }
+        }
+
+        private static FlatButton MakeIconButton(AppIcon icon) => new()
+        {
+            Style = ButtonStyle.Ghost, Icon = icon, IconSize = 14, Radius = 8, BackColor = Theme.Card, TabStop = false
+        };
+
+        public void SetPreviewSoundState(bool on)
+        {
+            if (_noteButton.IsDisposed) return;
+            _noteButton.ForegroundOverride = on ? Theme.Accent : Theme.TextDim;
+            _noteButton.Invalidate();
         }
 
         public void SetThumbnail(string? path)
@@ -87,11 +108,14 @@ internal sealed class LibraryPage : Panel
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            if (Surface is null || _renameButton is null || _folderButton is null) return;
+            if (Surface is null || _renameButton is null || _folderButton is null || _noteButton is null) return;
             Surface.Bounds = ImageRect;
-            int b = Theme.S(this, 28), y = Height - Theme.S(this, 8) - b - Theme.S(this, 5);
-            _folderButton.Bounds = new Rectangle(Width - Pad - b, y, b, b);
-            _renameButton.Bounds = new Rectangle(Width - Pad - b * 2 - Theme.S(this, 4), y, b, b);
+            int b = Theme.S(this, 28), gap = Theme.S(this, 2);
+            int y = Height - Theme.S(this, 8) - b - Theme.S(this, 5);
+            int x = Width - Pad - b;
+            _folderButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
+            _renameButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
+            _noteButton.Bounds = new Rectangle(x, y, b, b);
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -115,17 +139,10 @@ internal sealed class LibraryPage : Panel
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left || _opening) return;
             if (!ClientRectangle.Contains(e.Location)) return;
-            // Klicks auf die kleinen Buttons landen bei den Buttons selbst (eigene Fenster), nicht hier.
-            if (Surface.Visible) StopPreviewRequestedViaHover();
+            if (Surface.Visible) HoverEnd?.Invoke(this, EventArgs.Empty);
             _opening = true;
             try { OpenRequested?.Invoke(this, EventArgs.Empty); }
             finally { _opening = false; }
-        }
-
-        private void StopPreviewRequestedViaHover()
-        {
-            // Beim Öffnen des Viewers beendet die Seite die Vorschau (HoverEnd kommt durch den Dialog ggf. zu spät).
-            HoverEnd?.Invoke(this, EventArgs.Empty);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -166,7 +183,7 @@ internal sealed class LibraryPage : Panel
                     {
                         float ic = Theme.F(this, 26f);
                         Color icc = Clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, hot ? 200 : 120) : Theme.Alpha(Theme.TextMuted, 110);
-                        Theme.DrawIcon(g, Clip.VideoTracks > 0 ? AppIcon.Waveform : AppIcon.Note, new RectangleF(img.X + (img.Width - ic) / 2f, img.Y + (img.Height - ic) / 2f, ic, ic), icc);
+                        Theme.DrawIcon(g, Clip.VideoTracks > 0 ? AppIcon.Waveform : AppIcon.MusicNote, new RectangleF(img.X + (img.Width - ic) / 2f, img.Y + (img.Height - ic) / 2f, ic, ic), icc);
                     }
                 }
                 g.Restore(state);
@@ -175,7 +192,7 @@ internal sealed class LibraryPage : Panel
             // Dauer-Badge unten rechts im Bild
             if (!Surface.Visible || !Previewing)
             {
-                string dur = UiFormat.DurationShort(Clip.DurationSeconds);
+                string dur = CompactDuration(Clip.DurationSeconds);
                 var ts = TextRenderer.MeasureText(dur, Theme.FontTiny, new Size(400, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
                 int bw = ts.Width + Theme.S(this, 14), bh = Theme.S(this, 19);
                 var badge = new RectangleF(img.Right - Theme.S(this, 8) - bw, img.Bottom - Theme.S(this, 8) - bh, bw, bh);
@@ -206,7 +223,13 @@ internal sealed class LibraryPage : Panel
 
             // Fußzeile
             int fy = Height - Theme.S(this, 8) - Theme.S(this, 28);
-            TextRenderer.DrawText(g, "Click to open", Theme.FontTiny, new Rectangle(tx, fy, _renameButton.Left - tx - Theme.S(this, 6), Theme.S(this, 28)), hot ? Theme.Accent : Theme.TextDim, Theme.LeftCenter);
+            TextRenderer.DrawText(g, hot ? "Click to open" : "", Theme.FontTiny, new Rectangle(tx, fy, _noteButton.Left - tx - Theme.S(this, 6), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
+        }
+
+        private static string CompactDuration(double seconds)
+        {
+            long t = Math.Max(0, (long)Math.Round(seconds));
+            return t >= 3600 ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
         }
 
         protected override void Dispose(bool disposing)
@@ -224,6 +247,7 @@ internal sealed class LibraryPage : Panel
     private readonly Label _countLabel;
     private readonly FlowLayoutPanel _grid;
     private readonly Label _emptyLabel;
+    private readonly ToolTip _tips;
 
     private List<LibraryClip> _allClips = [];
     private readonly List<string> _monitorValues = ["all"];
@@ -241,6 +265,7 @@ internal sealed class LibraryPage : Panel
         _host = host;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
+        _tips = new ToolTip { AutoPopDelay = 10000, InitialDelay = 350, ShowAlways = true };
 
         _searchBox = new TextBox
         {
@@ -276,8 +301,13 @@ internal sealed class LibraryPage : Panel
             FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoScroll = true,
             BackColor = Theme.Bg, Padding = new Padding(0), TabStop = false
         };
-        _grid.Resize += (_, _) => LayoutCards();
-        _grid.MouseWheel += (_, _) => StopPreview();
+        _grid.Resize += (_, _) => { LayoutCards(); LoadVisibleThumbs(); };
+        _grid.Scroll += (_, _) => { StopPreview(); LoadVisibleThumbs(); };
+        _grid.MouseWheel += (_, _) =>
+        {
+            StopPreview();
+            try { BeginInvoke(new Action(LoadVisibleThumbs)); } catch { /* ignore */ }
+        };
         Controls.Add(_grid);
 
         _emptyLabel = new Label
@@ -304,6 +334,9 @@ internal sealed class LibraryPage : Panel
         ReloadFromLibrary();
         _ = SyncAsync(false);
     }
+
+    /// <summary>Startet einen Bibliotheks-Sync im Hintergrund (z. B. nach Datenordner-Wechsel).</summary>
+    internal void TriggerSync() => _ = SyncAsync(false);
 
     protected override void OnVisibleChanged(EventArgs e)
     {
@@ -425,16 +458,19 @@ internal sealed class LibraryPage : Panel
             _countLabel.Text = left;
         }
 
+        bool soundOn = _host.Settings.PreviewSoundEnabled;
         _grid.SuspendLayout();
         foreach (Control c in _grid.Controls.Cast<Control>().ToList()) c.Dispose();
         _grid.Controls.Clear();
         foreach (var clip in list)
         {
-            var card = new ClipCard(clip);
+            var card = new ClipCard(clip, _tips);
+            card.SetPreviewSoundState(soundOn);
             var captured = clip;
             card.OpenRequested += (_, _) => OpenViewer(captured);
             card.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
             card.FolderRequested += (_, _) => OpenClipInExplorer(captured);
+            card.PreviewSoundToggleRequested += (_, _) => TogglePreviewSound();
             card.HoverStart += (_, _) => OnCardHoverStart(card);
             card.HoverEnd += (_, _) => OnCardHoverEnd(card);
             _grid.Controls.Add(card);
@@ -448,7 +484,7 @@ internal sealed class LibraryPage : Panel
         LayoutCards();
         _grid.ResumeLayout(true);
         _grid.AutoScrollPosition = Point.Empty;
-        foreach (var card in _grid.Controls.OfType<ClipCard>()) _ = LoadThumbAsync(card);
+        LoadVisibleThumbs();
     }
 
     private void LayoutCards()
@@ -472,9 +508,24 @@ internal sealed class LibraryPage : Panel
         _grid.ResumeLayout(true);
     }
 
+    /// <summary>Lädt Vorschaubilder nur für sichtbare Karten (plus etwas Vorlauf) – wichtig bei großen Bibliotheken.</summary>
+    private void LoadVisibleThumbs()
+    {
+        if (_grid is null || !_grid.Visible) return;
+        var view = _grid.ClientRectangle;
+        view.Inflate(Theme.S(this, 12), Theme.S(this, 220));
+        foreach (Control c in _grid.Controls)
+        {
+            if (c is not ClipCard card || card.HasThumbRequest || card.IsDisposed) continue;
+            if (card.Clip.VideoTracks <= 0) continue;
+            if (!card.Bounds.IntersectsWith(view)) continue;
+            card.HasThumbRequest = true;
+            _ = LoadThumbAsync(card);
+        }
+    }
+
     private async Task LoadThumbAsync(ClipCard card)
     {
-        if (card.Clip.VideoTracks <= 0) return;
         string? path = ThumbnailService.PathFor(AppPaths.DataDir, card.Clip);
         bool cached = false;
         try { cached = File.Exists(path) && new FileInfo(path).Length > 500; } catch { /* ignore */ }
@@ -528,7 +579,10 @@ internal sealed class LibraryPage : Panel
         StopPreview();
         try
         {
-            var p = new FfmpegMediaPlayer(ff, card.Clip.FilePath, 0, 384, 216, 24, loop: true, audioEnabled: false, card.Clip.DurationSeconds);
+            bool sound = _host.Settings.PreviewSoundEnabled;
+            // Mit Ton: ClipStudio-Master spielen ihren Mix (Spur 0), Medal-Multi-Track-Clips werden komplett gemischt.
+            List<AudioMixStem>? stems = sound ? MediaCommands.BuildPreviewStems(card.Clip, 0.8) : null;
+            var p = new FfmpegMediaPlayer(ff, card.Clip.FilePath, 0, 384, 216, 24, loop: true, audioEnabled: sound && stems is { Count: > 0 }, card.Clip.DurationSeconds, stems);
             card.Surface.Player = p;
             card.Surface.Visible = true;
             card.Previewing = true;
@@ -567,6 +621,21 @@ internal sealed class LibraryPage : Panel
         }
     }
 
+    private void TogglePreviewSound()
+    {
+        _host.Settings.PreviewSoundEnabled = !_host.Settings.PreviewSoundEnabled;
+        _host.MarkSettingsDirty();
+        bool on = _host.Settings.PreviewSoundEnabled;
+        foreach (Control c in _grid.Controls) if (c is ClipCard card) card.SetPreviewSoundState(on);
+        _host.SetToast(on ? "Preview sound on – hover previews play audio." : "Preview sound off – hover previews are muted.", ToastKind.Info, 2.5);
+        if (_previewCard != null && _previewPlayer != null)
+        {
+            var card = _previewCard;
+            StopPreview();
+            StartPreview(card);
+        }
+    }
+
     // ------------------------------------------------------------------ Aktionen
 
     private void OpenViewer(LibraryClip clip)
@@ -590,11 +659,11 @@ internal sealed class LibraryPage : Panel
 
     private async Task RenameClipAsync(LibraryClip clip)
     {
+        StopPreview();
         using var dlg = new RenameDialog(ClipTitles.IsUntitled(clip) ? string.Empty : clip.Title);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         string newTitle = dlg.NewTitle;
         if (string.IsNullOrWhiteSpace(newTitle)) return;
-        StopPreview();
         _host.SetToast("Updating title (MKV tag + file name) …", ToastKind.Info, 4);
         try
         {
@@ -672,6 +741,7 @@ internal sealed class LibraryPage : Panel
             _previewCue.Dispose();
             _previewTimer.Dispose();
             _thumbGate.Dispose();
+            _tips.Dispose();
         }
         base.Dispose(disposing);
     }

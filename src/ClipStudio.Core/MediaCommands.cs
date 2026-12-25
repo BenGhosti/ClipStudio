@@ -45,6 +45,21 @@ public static class MediaCommands
         ];
     }
 
+    /// <summary>
+    /// Spuren für die stumme/tonhaltige Hover-Vorschau: ClipStudio-Master haben auf Spur 0 den fertigen Mix
+    /// (dann nur diese), Medal-Multi-Track-Clips (Game/Mikrofon/Discord …) werden komplett gemischt.
+    /// </summary>
+    public static List<AudioMixStem> BuildPreviewStems(LibraryClip clip, double gain = 0.8)
+    {
+        var stems = new List<AudioMixStem>();
+        if (clip.AudioTracks <= 0) return stems;
+        var titles = clip.GetAudioTitleList();
+        bool firstIsMix = titles.Length > 0 && titles[0].Equals("Mix", StringComparison.OrdinalIgnoreCase);
+        if (firstIsMix) { stems.Add(new AudioMixStem(0, gain, true)); return stems; }
+        for (int i = 0; i < clip.AudioTracks; i++) stems.Add(new AudioMixStem(i, gain, true));
+        return stems;
+    }
+
     /// <summary>Gemischtes Audio (alle aktiven Spuren mit Gain) als 48-kHz-Stereo-s16le auf stdout.</summary>
     public static List<string> AudioMixArgs(string input, IReadOnlyList<AudioMixStem> stems, double startSeconds)
     {

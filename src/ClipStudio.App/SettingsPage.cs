@@ -5,16 +5,13 @@ using ClipStudio.Core;
 
 namespace ClipStudio.App;
 
+/// <summary>Einstellungen: Speicher, Hotkey, Clip-Sound, Overlay, Allgemein/Encoder, Einrichtung – responsiv layoutet.</summary>
 internal sealed class SettingsPage : Panel
 {
     private sealed class DrawCard : RoundedPanel
     {
         public Action<Graphics, DrawCard>? Painter;
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            Painter?.Invoke(e.Graphics, this);
-        }
+        protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); Painter?.Invoke(e.Graphics, this); }
     }
 
     private readonly MainForm _host;
@@ -22,7 +19,7 @@ internal sealed class SettingsPage : Panel
 
     private readonly DropdownBox _hotkeyKeyBox;
     private readonly ToggleSwitch _modCtrl, _modAlt, _modShift, _soundToggle, _overlayToggle, _autostartToggle;
-    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _encoderTest, _rebuildIndex, _setupButton;
+    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _storageManager, _encoderTest, _rebuildIndex, _setupButton;
     private readonly GainSlider _soundVolume;
     private readonly TextBox _overlayTextBox;
 
@@ -45,141 +42,178 @@ internal sealed class SettingsPage : Panel
         _setupCard = MakeCard("SETUP");
         Controls.AddRange([_storageCard, _hotkeyCard, _soundCard, _overlayCard, _generalCard, _setupCard]);
 
-        // Speicherorte
-        _storageSetup = new FlatButton { Text = "Change data folder / Setup…", Icon = AppIcon.Folder, IconSize = 14, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        // Storage
+        _storageSetup = new FlatButton { Text = "Change data folder / Setup…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _storageSetup.Click += (_, _) => _host.OpenSetupAssistant(0);
-        Place(_storageCard, _storageSetup, 14, 98, 248, 34);
-        _storageOpen = new FlatButton { Text = "Open folder", Icon = AppIcon.External, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _storageCard.Controls.Add(_storageSetup);
+        _storageOpen = new FlatButton { Text = "Open folder", Icon = AppIcon.External, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _storageOpen.Click += (_, _) => OpenDataFolder();
-        Place(_storageCard, _storageOpen, 270, 98, 140, 34);
+        _storageCard.Controls.Add(_storageOpen);
+        _storageManager = new FlatButton { Text = "Storage manager…", Icon = AppIcon.Save, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _storageManager.Click += (_, _) => _host.OpenStorageManager();
+        _storageCard.Controls.Add(_storageManager);
         _storageCard.Painter = PaintStorageCard;
 
         // Hotkey
-        _hotkeyKeyBox = new DropdownBox();
+        _hotkeyKeyBox = new DropdownBox { BackColor = Theme.Card };
         _hotkeyKeyBox.SetItems(HotkeyHelper.Keys.Select(k => k.Label));
-        Place(_hotkeyCard, _hotkeyKeyBox, 14, 64, 126, 27);
-        _modCtrl = new ToggleSwitch();
-        _modAlt = new ToggleSwitch();
-        _modShift = new ToggleSwitch();
-        Place(_hotkeyCard, _modCtrl, 160, 68, 36, 20);
-        Place(_hotkeyCard, _modAlt, 270, 68, 36, 20);
-        Place(_hotkeyCard, _modShift, 364, 68, 36, 20);
-        _hotkeyApply = new FlatButton { Text = "Apply", Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, Font = Theme.FontButtonSmall };
+        _hotkeyCard.Controls.Add(_hotkeyKeyBox);
+        _modCtrl = new ToggleSwitch { BackColor = Theme.Card };
+        _modAlt = new ToggleSwitch { BackColor = Theme.Card };
+        _modShift = new ToggleSwitch { BackColor = Theme.Card };
+        _hotkeyCard.Controls.AddRange([_modCtrl, _modAlt, _modShift]);
+        _hotkeyApply = new FlatButton { Text = "Apply", Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _hotkeyApply.Click += (_, _) => ApplyHotkey();
-        Place(_hotkeyCard, _hotkeyApply, 508, 62, 124, 32);
+        _hotkeyCard.Controls.Add(_hotkeyApply);
         _hotkeyCard.Painter = PaintHotkeyCard;
 
-        // Clip-Sound
-        _soundToggle = new ToggleSwitch();
+        // Clip sound
+        _soundToggle = new ToggleSwitch { BackColor = Theme.Card };
         _soundToggle.CheckedChanged += (_, _) => { if (_loading) return; _host.Settings.ClipSoundEnabled = _soundToggle.Checked; _host.MarkSettingsDirty(); _soundCard.Invalidate(); };
-        Place(_soundCard, _soundToggle, 14, 38, 36, 20);
-        _soundVolume = new GainSlider { AccentColor = Theme.Accent, Minimum = 0, Maximum = 100 };
+        _soundCard.Controls.Add(_soundToggle);
+        _soundVolume = new GainSlider { BackColor = Theme.Card, AccentColor = Theme.Accent, Minimum = 0, Maximum = 100 };
         _soundVolume.ValueChanged += (_, _) => { if (_loading) return; _host.Settings.ClipSoundVolume = _soundVolume.Value; _host.MarkSettingsDirty(); _soundCard.Invalidate(); };
-        Place(_soundCard, _soundVolume, 14, 88, 280, 22);
-        _soundPreview = new FlatButton { Text = "Play", Icon = AppIcon.Play, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _soundCard.Controls.Add(_soundVolume);
+        _soundPreview = new FlatButton { Text = "Play", Icon = AppIcon.Play, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _soundPreview.Click += (_, _) => PreviewSound();
-        Place(_soundCard, _soundPreview, 14, 116, 104, 32);
-        _soundChoose = new FlatButton { Text = "Choose file…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _soundChoose = new FlatButton { Text = "Choose file…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _soundChoose.Click += (_, _) => ChooseSoundFile();
-        Place(_soundCard, _soundChoose, 126, 116, 138, 32);
-        _soundDefault = new FlatButton { Text = "Default", Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _soundDefault = new FlatButton { Text = "Default", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _soundDefault.Click += (_, _) => { _host.Settings.ClipSoundPath = string.Empty; _host.MarkSettingsDirty(); _soundCard.Invalidate(); };
-        Place(_soundCard, _soundDefault, 272, 116, 90, 32);
+        _soundCard.Controls.AddRange([_soundPreview, _soundChoose, _soundDefault]);
         _soundCard.Painter = PaintSoundCard;
 
         // Overlay
-        _overlayToggle = new ToggleSwitch();
+        _overlayToggle = new ToggleSwitch { BackColor = Theme.Card };
         _overlayToggle.CheckedChanged += (_, _) => { if (_loading) return; _host.Settings.OverlayEnabled = _overlayToggle.Checked; _host.MarkSettingsDirty(); _overlayCard.Invalidate(); };
-        Place(_overlayCard, _overlayToggle, 14, 38, 36, 20);
+        _overlayCard.Controls.Add(_overlayToggle);
         _overlayTextBox = new TextBox { BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontBase, MaxLength = 40 };
         _overlayTextBox.TextChanged += (_, _) => { if (_loading) return; _host.Settings.OverlayText = string.IsNullOrWhiteSpace(_overlayTextBox.Text) ? "Clipped!" : _overlayTextBox.Text.Trim(); _host.MarkSettingsDirty(); };
-        Place(_overlayCard, _overlayTextBox, 14, 68, 230, 27);
-        _overlayPreview = new FlatButton { Text = "Preview", Icon = AppIcon.Play, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _overlayCard.Controls.Add(_overlayTextBox);
+        _overlayPreview = new FlatButton { Text = "Preview", Icon = AppIcon.Play, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _overlayPreview.Click += (_, _) => { _host.Settings.OverlayText = string.IsNullOrWhiteSpace(_overlayTextBox.Text) ? "Clipped!" : _overlayTextBox.Text.Trim(); _host.ShowOverlay(); };
-        Place(_overlayCard, _overlayPreview, 512, 64, 120, 32);
+        _overlayCard.Controls.Add(_overlayPreview);
         _overlayCard.Painter = PaintOverlayCard;
 
-        // Allgemein
-        _autostartToggle = new ToggleSwitch();
+        // General
+        _autostartToggle = new ToggleSwitch { BackColor = Theme.Card };
         _autostartToggle.CheckedChanged += (_, _) => { if (_loading) return; _host.Settings.AutostartWithWindows = _autostartToggle.Checked; MainForm.ApplyAutostart(_autostartToggle.Checked); _host.MarkSettingsDirty(); _generalCard.Invalidate(); };
-        Place(_generalCard, _autostartToggle, 14, 38, 36, 20);
-        _encoderTest = new FlatButton { Text = "Test encoders again", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _generalCard.Controls.Add(_autostartToggle);
+        _encoderTest = new FlatButton { Text = "Test encoders again", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _encoderTest.Click += async (_, _) => await TestEncodersAsync();
-        Place(_generalCard, _encoderTest, 14, 98, 184, 34);
-        _rebuildIndex = new FlatButton { Text = "Rebuild index from MKVs", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, Font = Theme.FontButtonSmall };
+        _rebuildIndex = new FlatButton { Text = "Rebuild index from MKVs", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _rebuildIndex.Click += async (_, _) => await RebuildIndexAsync();
-        Place(_generalCard, _rebuildIndex, 206, 98, 184, 34);
+        _generalCard.Controls.AddRange([_encoderTest, _rebuildIndex]);
         _generalCard.Painter = PaintGeneralCard;
 
         // Setup
-        _setupButton = new FlatButton { Text = "Reopen setup assistant", Icon = AppIcon.Refresh, IconSize = 14, Style = ButtonStyle.Dark, Radius = 10, Font = Theme.FontButtonSmall };
+        _setupButton = new FlatButton { Text = "Reopen setup assistant", Icon = AppIcon.Refresh, IconSize = 14, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _setupButton.Click += (_, _) => _host.OpenSetupAssistant(0);
-        Place(_setupCard, _setupButton, 14, 70, 260, 36);
+        _setupCard.Controls.Add(_setupButton);
         _setupCard.Painter = PaintSetupCard;
 
         RefreshFromSettings();
     }
 
-    private static DrawCard MakeCard(string title)
+    private static DrawCard MakeCard(string title) => new()
     {
-        return new DrawCard
-        {
-            FillColor = Theme.Card,
-            BorderColor = Theme.Border,
-            Radius = 15,
-            Painter = (g, c) => TextRenderer.DrawText(g, title, Theme.FontSection, new Rectangle(Theme.S(c, 14), Theme.S(c, 10), c.Width - Theme.S(c, 28), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter)
-        };
-    }
+        FillColor = Theme.Card, BorderColor = Theme.Border, Radius = 15, BackColor = Theme.Bg,
+        Painter = (g, c) => TextRenderer.DrawText(g, title, Theme.FontSection, new Rectangle(Theme.S(c, 14), Theme.S(c, 10), c.Width - Theme.S(c, 28), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter)
+    };
 
-    private static void Place(DrawCard card, Control child, int x, int y, int w, int h)
-    {
-        child.BackColor = Theme.Card;
-        card.Controls.Add(child);
-        void Apply()
-        {
-            if (child.IsDisposed) return;
-            child.Bounds = new Rectangle(Theme.S(card, x), Theme.S(card, y), Theme.S(card, w), Theme.S(card, h));
-        }
-        card.Layout += (_, _) => Apply();
-        card.HandleCreated += (_, _) => card.BeginInvoke(new Action(Apply));
-    }
+    // ---------- Responsives Layout ----------
 
-    // ---------- Karten-Layout ----------
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
         if (_storageCard is null || _hotkeyCard is null || _soundCard is null || _overlayCard is null || _generalCard is null || _setupCard is null) return;
-        int pad = Theme.S(this, 16), top = Theme.S(this, 8), gap = Theme.S(this, 8), colGap = Theme.S(this, 14);
-        int colW = (Width - pad * 2 - colGap) / 2;
+        int pad = Theme.S(this, 16), top = Theme.S(this, 8), gap = Theme.S(this, 10), colGap = Theme.S(this, 14);
+        int colW = Math.Max(Theme.S(this, 380), (Width - pad * 2 - colGap) / 2);
         int lx = pad, rx = pad + colW + colGap;
         int y = top;
-        _storageCard.Bounds = new Rectangle(lx, y, colW, Theme.S(this, 144)); y += _storageCard.Height + gap;
+        _storageCard.Bounds = new Rectangle(lx, y, colW, Theme.S(this, 146)); y += _storageCard.Height + gap;
         _hotkeyCard.Bounds = new Rectangle(lx, y, colW, Theme.S(this, 132)); y += _hotkeyCard.Height + gap;
         _soundCard.Bounds = new Rectangle(lx, y, colW, Theme.S(this, 160));
         y = top;
         _overlayCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 132)); y += _overlayCard.Height + gap;
         _generalCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 148)); y += _generalCard.Height + gap;
-        _setupCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 120));
+        _setupCard.Bounds = new Rectangle(rx, y, colW, Theme.S(this, 112));
+        LayoutCardContents();
     }
 
+    private void LayoutCardContents()
+    {
+        // Während des Konstruktors löst Controls.Add bereits OnLayout aus, bevor alle Controls existieren.
+        if (_storageSetup is null || _storageOpen is null || _storageManager is null || _hotkeyKeyBox is null || _modCtrl is null || _modAlt is null || _modShift is null ||
+            _hotkeyApply is null || _soundToggle is null || _soundVolume is null || _soundPreview is null || _soundChoose is null || _soundDefault is null ||
+            _overlayToggle is null || _overlayTextBox is null || _overlayPreview is null || _autostartToggle is null || _encoderTest is null || _rebuildIndex is null || _setupButton is null)
+            return;
+        // Storage
+        int cw = _storageCard.Width;
+        int bh = Theme.S(this, 34), by = _storageCard.Height - Theme.S(this, 12) - bh;
+        int w1 = Theme.S(this, 200), w2 = Theme.S(this, 118), w3 = Theme.S(this, 150);
+        int avail = cw - Theme.S(this, 28);
+        if (w1 + w2 + w3 + Theme.S(this, 16) > avail) { w2 = Theme.S(this, 104); w3 = Math.Max(Theme.S(this, 118), avail - w1 - w2 - Theme.S(this, 16)); }
+        _storageSetup.Bounds = new Rectangle(Theme.S(this, 14), by, w1, bh);
+        _storageOpen.Bounds = new Rectangle(Theme.S(this, 14) + w1 + Theme.S(this, 8), by, w2, bh);
+        _storageManager.Bounds = new Rectangle(Theme.S(this, 14) + w1 + w2 + Theme.S(this, 16), by, w3, bh);
+
+        // Hotkey
+        cw = _hotkeyCard.Width;
+        _hotkeyKeyBox.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 60), Theme.S(this, 92), Theme.S(this, 27));
+        _modCtrl.Bounds = new Rectangle(Theme.S(this, 118), Theme.S(this, 64), Theme.S(this, 36), Theme.S(this, 20));
+        _modAlt.Bounds = new Rectangle(Theme.S(this, 214), Theme.S(this, 64), Theme.S(this, 36), Theme.S(this, 20));
+        _modShift.Bounds = new Rectangle(Theme.S(this, 296), Theme.S(this, 64), Theme.S(this, 36), Theme.S(this, 20));
+        _hotkeyApply.Bounds = new Rectangle(cw - Theme.S(this, 14) - Theme.S(this, 100), Theme.S(this, 57), Theme.S(this, 100), Theme.S(this, 32));
+
+        // Sound
+        cw = _soundCard.Width;
+        _soundToggle.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 38), Theme.S(this, 36), Theme.S(this, 20));
+        int volLabel = Theme.S(this, 58), pctW = Theme.S(this, 54);
+        _soundVolume.Bounds = new Rectangle(Theme.S(this, 14) + volLabel + Theme.S(this, 4), Theme.S(this, 88), Math.Max(Theme.S(this, 80), cw - Theme.S(this, 14) - (Theme.S(this, 14) + volLabel + 4) - Theme.S(this, 14) - pctW - Theme.S(this, 4)), Theme.S(this, 22));
+        int sby = Theme.S(this, 116), sbh = Theme.S(this, 32);
+        _soundPreview.Bounds = new Rectangle(Theme.S(this, 14), sby, Theme.S(this, 86), sbh);
+        _soundChoose.Bounds = new Rectangle(Theme.S(this, 106), sby, Theme.S(this, 122), sbh);
+        _soundDefault.Bounds = new Rectangle(Theme.S(this, 234), sby, Theme.S(this, 80), sbh);
+        HoverHint = 326;
+
+        // Overlay
+        cw = _overlayCard.Width;
+        _overlayToggle.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 38), Theme.S(this, 36), Theme.S(this, 20));
+        _overlayPreview.Bounds = new Rectangle(cw - Theme.S(this, 14) - Theme.S(this, 96), Theme.S(this, 65), Theme.S(this, 96), Theme.S(this, 32));
+        _overlayTextBox.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 68), Math.Max(Theme.S(this, 100), _overlayPreview.Left - Theme.S(this, 22) - Theme.S(this, 8)), Theme.S(this, 27));
+
+        // General
+        cw = _generalCard.Width;
+        _autostartToggle.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 38), Theme.S(this, 36), Theme.S(this, 20));
+        int gbW = (cw - Theme.S(this, 28) - Theme.S(this, 8)) / 2;
+        _encoderTest.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 104), gbW, Theme.S(this, 34));
+        _rebuildIndex.Bounds = new Rectangle(Theme.S(this, 14) + gbW + Theme.S(this, 8), Theme.S(this, 104), gbW, Theme.S(this, 34));
+
+        // Setup
+        _setupButton.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 58), Theme.S(this, 226), Theme.S(this, 36));
+    }
+
+    private int HoverHint { get; set; } = 326;
+
     // ---------- Karten-Zeichnung ----------
+
     private void PaintStorageCard(Graphics g, DrawCard c)
     {
-        int pad = Theme.S(c, 14);
-        TextRenderer.DrawText(g, "Data folder:  " + AppPaths.DataDir, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 32), c.Width - pad * 2, Theme.S(c, 18)), Theme.Text, Theme.LeftCenter);
-        TextRenderer.DrawText(g, _statsText, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 52), c.Width - pad * 2, Theme.S(c, 18)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Installation and data are separate; library = flat clips\\ folder with MKVs (+ library.db as cache).", Theme.FontTiny, new Rectangle(pad, Theme.S(c, 74), c.Width - pad * 2, Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
+        int pad = Theme.S(c, 14), w = c.Width - pad * 2;
+        TextRenderer.DrawText(g, "Data folder:  " + AppPaths.DataDir, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 32), w, Theme.S(c, 18)), Theme.Text, Theme.LeftCenter);
+        TextRenderer.DrawText(g, _statsText, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 52), w, Theme.S(c, 18)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Installation and data are separate; library = flat clips\\ folder with MKVs (+ library.db as cache).", Theme.FontTiny, new Rectangle(pad, Theme.S(c, 74), w, Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
     }
 
     private void PaintHotkeyCard(Graphics g, DrawCard c)
     {
         int pad = Theme.S(c, 14);
-        string current = "Current: " + _host.HotkeyDisplay;
-        TextRenderer.DrawText(g, current, Theme.FontLabel, new Rectangle(pad, Theme.S(c, 32), c.Width - pad * 2, Theme.S(c, 20)), Theme.Accent, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Ctrl", Theme.FontSmall, new Rectangle(Theme.S(c, 198), Theme.S(c, 64), Theme.S(c, 50), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Alt", Theme.FontSmall, new Rectangle(Theme.S(c, 308), Theme.S(c, 64), Theme.S(c, 40), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Shift", Theme.FontSmall, new Rectangle(Theme.S(c, 402), Theme.S(c, 64), Theme.S(c, 70), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Works globally – even when ClipStudio is not in the foreground. F9 is the default.", Theme.FontTiny, new Rectangle(pad, Theme.S(c, 104), c.Width - pad * 2, Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Current: " + _host.HotkeyDisplay, Theme.FontLabel, new Rectangle(pad, Theme.S(c, 30), c.Width - pad * 2, Theme.S(c, 20)), Theme.Accent, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Ctrl", Theme.FontSmall, new Rectangle(Theme.S(c, 157), Theme.S(c, 60), Theme.S(c, 28), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Alt", Theme.FontSmall, new Rectangle(Theme.S(c, 253), Theme.S(c, 60), Theme.S(c, 28), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Shift", Theme.FontSmall, new Rectangle(Theme.S(c, 335), Theme.S(c, 60), Theme.S(c, 40), Theme.S(c, 27)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Works globally – even when ClipStudio is not in the foreground. F9 is the default.", Theme.FontTiny, new Rectangle(pad, Theme.S(c, 100), c.Width - pad * 2, Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
     }
 
     private void PaintSoundCard(Graphics g, DrawCard c)
@@ -188,42 +222,49 @@ internal sealed class SettingsPage : Panel
         var s = _host.Settings;
         TextRenderer.DrawText(g, "Play when clipping (F9)", Theme.FontSmall, new Rectangle(Theme.S(c, 56), Theme.S(c, 34), Theme.S(c, 300), Theme.S(c, 26)), Theme.Text, Theme.LeftCenter);
         string file = string.IsNullOrWhiteSpace(s.ClipSoundPath) ? "Built-in sound: soft pop" : "Custom file: " + Path.GetFileName(s.ClipSoundPath);
-        Color fc = !string.IsNullOrWhiteSpace(s.ClipSoundPath) && !File.Exists(s.ClipSoundPath) ? Theme.Amber : Theme.TextMuted;
-        if (!string.IsNullOrWhiteSpace(s.ClipSoundPath) && !File.Exists(s.ClipSoundPath)) file = "Custom file missing – using the built-in sound: " + Path.GetFileName(s.ClipSoundPath);
+        Color fc = Theme.TextMuted;
+        if (!string.IsNullOrWhiteSpace(s.ClipSoundPath) && !File.Exists(s.ClipSoundPath))
+        {
+            file = "Custom file missing – using the built-in sound: " + Path.GetFileName(s.ClipSoundPath);
+            fc = Theme.Amber;
+        }
         TextRenderer.DrawText(g, file, Theme.FontSmall, new Rectangle(pad, Theme.S(c, 62), c.Width - pad * 2, Theme.S(c, 18)), fc, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Volume", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 88), Theme.S(c, 80), Theme.S(c, 22)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, s.ClipSoundVolume + " %", Theme.FontLabel, new Rectangle(Theme.S(c, 302), Theme.S(c, 88), Theme.S(c, 54), Theme.S(c, 22)), s.ClipSoundEnabled ? Theme.Text : Theme.TextDim, Theme.RightCenter);
-        TextRenderer.DrawText(g, "WAV/MP3/OGG; PC Audio is muted while the sound plays.", Theme.FontTiny, new Rectangle(Theme.S(c, 374), Theme.S(c, 118), c.Width - Theme.S(c, 374) - pad, Theme.S(c, 30)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "Volume", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 88), Theme.S(c, 56), Theme.S(c, 22)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, s.ClipSoundVolume + "%", Theme.FontLabel, new Rectangle(c.Width - pad - Theme.S(c, 54), Theme.S(c, 88), Theme.S(c, 54), Theme.S(c, 22)), s.ClipSoundEnabled ? Theme.Text : Theme.TextDim, Theme.RightCenter);
+        int hx = Theme.S(c, HoverHint);
+        TextRenderer.DrawText(g, "WAV/MP3/OGG; PC Audio is muted while the sound plays.", Theme.FontTiny, new Rectangle(hx, Theme.S(c, 112), c.Width - hx - pad, Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 
     private void PaintOverlayCard(Graphics g, DrawCard c)
     {
         int pad = Theme.S(c, 14);
         TextRenderer.DrawText(g, "Short “Clipped!” overlay after F9 (default: off)", Theme.FontSmall, new Rectangle(Theme.S(c, 56), Theme.S(c, 34), c.Width - Theme.S(c, 56) - pad, Theme.S(c, 26)), Theme.Text, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Text:", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 66), Theme.S(c, 30), Theme.S(c, 30)), Theme.TextMuted, Theme.LeftCenter);
         TextRenderer.DrawText(g, "Click-through, TopMost, no game hook – just a small visual feedback.", Theme.FontTiny, new Rectangle(pad, Theme.S(c, 102), c.Width - pad * 2, Theme.S(c, 18)), Theme.TextDim, Theme.LeftCenter);
     }
 
     private void PaintGeneralCard(Graphics g, DrawCard c)
     {
-        int pad = Theme.S(c, 14);
-        TextRenderer.DrawText(g, "Start with Windows (autostart)", Theme.FontSmall, new Rectangle(Theme.S(c, 56), Theme.S(c, 34), Theme.S(c, 300), Theme.S(c, 26)), Theme.Text, Theme.LeftCenter);
+        int pad = Theme.S(c, 14), w = c.Width - pad * 2;
+        TextRenderer.DrawText(g, "Start with Windows (autostart)", Theme.FontSmall, new Rectangle(Theme.S(c, 56), Theme.S(c, 34), Theme.S(c, 320), Theme.S(c, 26)), Theme.Text, Theme.LeftCenter);
         bool ff = !string.IsNullOrEmpty(_host.FfmpegPath) && File.Exists(_host.FfmpegPath);
         string ffText = ff ? "FFmpeg: " + _host.FfmpegPath : "FFmpeg missing – video/export unavailable (please install FFmpeg).";
-        TextRenderer.DrawText(g, ffText, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 64), c.Width - pad * 2, Theme.S(c, 18)), ff ? Theme.TextMuted : Theme.Amber, Theme.LeftCenter);
-        TextRenderer.DrawText(g, _generalStatus, Theme.FontTiny, new Rectangle(Theme.S(c, 398), Theme.S(c, 56), c.Width - Theme.S(c, 398) - pad, Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-        if (!string.IsNullOrEmpty(_rebuildStatus))
-            TextRenderer.DrawText(g, _rebuildStatus, Theme.FontTiny, new Rectangle(Theme.S(c, 398), Theme.S(c, 100), c.Width - Theme.S(c, 398) - pad, Theme.S(c, 34)), Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, ffText, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 62), w, Theme.S(c, 18)), ff ? Theme.TextMuted : Theme.Amber, Theme.LeftCenter);
+        string status = _generalStatus;
+        Color sc = Theme.TextDim;
+        if (status.StartsWith("Encoder test failed") || status.StartsWith("Encoder test failed")) sc = Theme.Amber;
+        TextRenderer.DrawText(g, status, Theme.FontTiny, new Rectangle(pad, Theme.S(c, 80), w, Theme.S(c, 20)), sc, Theme.LeftCenter);
     }
 
     private void PaintSetupCard(Graphics g, DrawCard c)
     {
-        int pad = Theme.S(c, 14);
-        TextRenderer.DrawText(g, "Review data folder, sources, quality, hotkey, sound & overlay once more.", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 32), c.Width - pad * 2, Theme.S(c, 18)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "ClipStudio 2.0 · schema 1 · library is built only from MKV tags.", Theme.FontTiny, new Rectangle(Theme.S(c, 286), Theme.S(c, 70), c.Width - Theme.S(c, 286) - pad, Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        int pad = Theme.S(c, 14), w = c.Width - pad * 2;
+        TextRenderer.DrawText(g, "Review data folder, sources, quality, hotkey, sound & overlay once more.", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 30), w, Theme.S(c, 20)), Theme.TextMuted, Theme.LeftCenter);
+        int nx = Theme.S(c, 254);
+        TextRenderer.DrawText(g, "ClipStudio 2.0 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 
     // ---------- Daten / Aktionen ----------
+
     public void RefreshFromSettings()
     {
         _loading = true;
@@ -248,11 +289,11 @@ internal sealed class SettingsPage : Panel
     {
         try
         {
-            var clips = _host.Library.GetAll();
-            long bytes = clips.Sum(c => c.SizeBytes);
-            _statsText = $"{clips.Count} clip(s) · {UiFormat.FileSize(bytes)} · {_host.Library.ClipsDir}";
+            var st = StorageService.GetStats(AppPaths.DataDir);
+            string free = st.DriveReady ? " · " + UiFormat.FileSize(st.FreeBytes) + " free" : "";
+            _statsText = $"{st.ClipCount} clip(s) · {UiFormat.FileSize(st.TotalBytes)} used (clips {UiFormat.FileSize(st.ClipsBytes)}, cache {UiFormat.FileSize(st.CacheBytes)}, logs {UiFormat.FileSize(st.LogsBytes)}, index {UiFormat.FileSize(st.DbBytes)}){free}";
         }
-        catch { _statsText = "Library: " + _host.Library.ClipsDir; }
+        catch { _statsText = "Library: " + AppPaths.ClipsDir; }
         _storageCard?.Invalidate();
     }
 
@@ -264,11 +305,8 @@ internal sealed class SettingsPage : Panel
         if (_modCtrl.Checked) mods |= HotkeyHelper.ModControl;
         if (_modAlt.Checked) mods |= HotkeyHelper.ModAlt;
         if (_modShift.Checked) mods |= HotkeyHelper.ModShift;
-        if (_host.TryUpdateHotkey(mods, key))
-        {
-            RefreshFromSettings();
-            _host.SetToast("Hotkey set: " + _host.HotkeyDisplay, ToastKind.Info, 3);
-        }
+        _host.TryUpdateHotkey(mods, key);
+        RefreshFromSettings();
     }
 
     private void PreviewSound()
@@ -346,22 +384,22 @@ internal sealed class SettingsPage : Panel
             _host.SetToast("Please do not rebuild the index while recording.", ToastKind.Warning, 4);
             return;
         }
-        var r = MessageBox.Show(this, "Rebuild the library index completely from the MKV files?", "Rebuild index", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        var r = MessageBox.Show(this, "Rebuild the library index completely from the MKV files?\nThe MKVs themselves remain unchanged.", "Rebuild index", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (r != DialogResult.Yes) return;
         _rebuildIndex.Enabled = false;
-        _rebuildStatus = "Rebuilding index …";
+        _generalStatus = "Rebuilding index …";
         _generalCard.Invalidate();
         try
         {
             var res = await Task.Run(() => _host.Library.RebuildAsync());
-            _rebuildStatus = $"Done: {res.TotalFiles} MKVs read, {res.Errors} errors.";
+            _generalStatus = $"Index rebuilt: {res.TotalFiles} MKV file(s) read, {res.Errors} error(s).";
             _host.LibraryPageControl?.ReloadFromLibrary();
             UpdateStorageInfo();
             _host.SetToast("Library index rebuilt.", ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
-            _rebuildStatus = "Error: " + ex.Message;
+            _generalStatus = "Rebuild failed: " + ex.Message;
         }
         finally
         {

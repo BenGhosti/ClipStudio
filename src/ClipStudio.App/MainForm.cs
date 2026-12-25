@@ -604,6 +604,43 @@ internal sealed class MainForm : Form
         }
     }
 
+    internal void OpenStorageManager()
+    {
+        if (CapturePageControl != null && (CapturePageControl.IsCapturing || CapturePageControl.IsBusy))
+        {
+            SetToast("Please stop the recording before changing the storage.", ToastKind.Warning, 4);
+            return;
+        }
+        if (ImportPageControl != null && ImportPageControl.IsImporting)
+        {
+            SetToast("Please stop the import before changing the storage.", ToastKind.Warning, 4);
+            return;
+        }
+        using var dlg = new StorageManagerDialog(this);
+        if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.ResultDataDir))
+            ApplyDataDirChange(dlg.ResultDataDir!);
+    }
+
+    /// <summary>Übernimmt einen neuen Datenordner (nach Move/Wechsel im Storage-Manager): Zeiger, Library, Seiten.</summary>
+    internal void ApplyDataDirChange(string newDir)
+    {
+        try
+        {
+            AppPaths.SetDataDir(newDir);
+            Library = new LibraryService(AppPaths.DataDir, FfmpegPath, FfprobePath);
+            LibraryPageControl?.ReloadFromLibrary();
+            LibraryPageControl?.TriggerSync();
+            SettingsPageControl?.RefreshFromSettings();
+            _lastFreeSpaceCheckUtc = DateTime.MinValue;
+            UpdateFreeSpace();
+            SetToast("Data folder: " + AppPaths.DataDir, ToastKind.Info, 4);
+        }
+        catch (Exception ex)
+        {
+            ShowStartError("Data folder could not be changed", ex);
+        }
+    }
+
     internal static void ApplyAutostart(bool enable)
     {
         try
@@ -731,6 +768,11 @@ internal sealed class MainForm : Form
                 _ = CloseAfterStopAsync();
             }
             return;
+        }
+        if (!e.Cancel)
+        {
+            // Laufende Importe sauber abbrechen (FFmpeg beenden, Temp-Datei aufräumen), bevor die App schließt.
+            ImportPageControl?.CancelForClose();
         }
         base.OnFormClosing(e);
         if (!e.Cancel) CleanupOnClose();

@@ -234,6 +234,61 @@ public static class MkvProbe
         }
     }
 
+    /// <summary>
+    /// Liest die rohen Titel-Tags aller Audiospuren (leerer String, wenn eine Spur keinen Titel hat) – z. B. um bei
+    /// Medal-Multi-Track-Clips (Game / Microphone / Discord) die Spurnamen beim Import zu erhalten.
+    /// </summary>
+    public static async Task<List<string>> ProbeAudioStreamTitlesAsync(string ffprobePath, string filePath, CancellationToken ct = default)
+    {
+        var titles = new List<string>();
+        if (string.IsNullOrWhiteSpace(ffprobePath) || !File.Exists(ffprobePath) || !File.Exists(filePath)) return titles;
+        try
+        {
+            var psi = new ProcessStartInfo(ffprobePath)
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+            };
+            // MP4 speichert "-metadata:s:a:N title=…" als Tag "name"; MKV als "title". Beides abfragen.
+            foreach (var a in new[] { "-v", "error", "-select_streams", "a", "-show_entries", "stream=index:stream_tags=title,name,handler_name", "-of", "json", filePath }) psi.ArgumentList.Add(a);
+            using var proc = Process.Start(psi);
+            if (proc == null) return titles;
+            var outTask = proc.StandardOutput.ReadToEndAsync(ct);
+            var errTask = proc.StandardError.ReadToEndAsync(ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try { await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                return titles;
+            }
+            string json = await outTask.ConfigureAwait(false);
+            _ = await errTask.ConfigureAwait(false);
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(json)) return titles;
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("streams", out var streams)) return titles;
+            foreach (var s in streams.EnumerateArray())
+            {
+                string title = "";
+                if (s.TryGetProperty("tags", out var tags) && tags.ValueKind == JsonValueKind.Object)
+                {
+                    string? Str(string key) => tags.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                    string? h = Str("handler_name");
+                    bool genericHandler = string.IsNullOrWhiteSpace(h) || h.Equals("SoundHandler", StringComparison.OrdinalIgnoreCase) ||
+                                          h.Equals("AudioHandler", StringComparison.OrdinalIgnoreCase) || h.StartsWith("GPAC", StringComparison.OrdinalIgnoreCase);
+                    title = (Str("title") ?? "").Trim();
+                    if (title.Length == 0) title = (Str("name") ?? "").Trim();          // MP4-Trackname (aus -metadata:s:a:N title=…)
+                    if (title.Length == 0 && !genericHandler) title = h!.Trim();       // echter Handler-Name (z. B. "Game Audio")
+                    if (title.Length == 0) title = (Str("TITLE") ?? Str("NAME") ?? "").Trim();
+                }
+                titles.Add(title.Trim());
+            }
+        }
+        catch (OperationCanceledException) { /* ignore */ }
+        catch (Exception ex) { Log.Warn("Audio stream titles could not be probed: " + filePath, ex); }
+        return titles;
+    }
+
     private static string GetTag(Dictionary<string, string> tags, string key) => tags.TryGetValue(key, out var v) ? v : string.Empty;
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s;
 

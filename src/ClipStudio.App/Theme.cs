@@ -20,7 +20,9 @@ internal enum AppIcon
     Note,
     Refresh,
     ChevronDown,
-    Clock
+    Clock,
+    Pencil,
+    MusicNote
 }
 
 internal static class Theme
@@ -321,6 +323,26 @@ internal static class Theme
                 g.DrawLine(pen, X(0.60f), Y(0.78f), X(0.60f), Y(0.16f));
                 g.DrawLines(pen, [new PointF(X(0.60f), Y(0.16f)), new PointF(X(0.84f), Y(0.24f))]);
                 g.FillEllipse(brush, X(0.26f), Y(0.62f), U(0.38f), U(0.28f));
+                break;
+            }
+            case AppIcon.MusicNote:
+            {
+                g.DrawLine(pen, X(0.60f), Y(0.78f), X(0.60f), Y(0.16f));
+                g.DrawLines(pen, [new PointF(X(0.60f), Y(0.16f)), new PointF(X(0.84f), Y(0.24f))]);
+                g.FillEllipse(brush, X(0.26f), Y(0.62f), U(0.38f), U(0.28f));
+                break;
+            }
+            case AppIcon.Pencil:
+            {
+                // Stift (Diagonale von unten links nach oben rechts), gefüllt
+                var pts = new PointF[]
+                {
+                    new(X(0.08f), Y(0.92f)), new(X(0.16f), Y(0.68f)), new(X(0.69f), Y(0.15f)),
+                    new(X(0.85f), Y(0.31f)), new(X(0.32f), Y(0.84f))
+                };
+                g.FillPolygon(brush, pts);
+                using var cut = new Pen(Theme.Card, Math.Max(1.2f, stroke * 0.75f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(cut, X(0.60f), Y(0.24f), X(0.76f), Y(0.40f));
                 break;
             }
             case AppIcon.Refresh:

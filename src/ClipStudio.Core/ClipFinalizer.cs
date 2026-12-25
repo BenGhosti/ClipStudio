@@ -297,7 +297,7 @@ internal static class ClipFinalizer
         return Math.Min(g, 4f);
     }
 
-    internal static async Task RunFfmpegAsync(string ffmpegPath, List<string> args, string purpose)
+    internal static async Task RunFfmpegAsync(string ffmpegPath, List<string> args, string purpose, CancellationToken ct = default)
     {
         var psi = new ProcessStartInfo(ffmpegPath)
         {
@@ -310,15 +310,17 @@ internal static class ClipFinalizer
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg could not be started.");
         var errTask = proc.StandardError.ReadToEndAsync();
         var outTask = proc.StandardOutput.ReadToEndAsync();
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromMinutes(30));
         try
         {
             await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            try { proc.Kill(entireProcessTree: true); } catch { /* egal */ }
-            throw new TimeoutException("FFmpeg took too long (" + purpose + ").");
+            try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+            if (ct.IsCancellationRequested) throw new OperationCanceledException(ct);
+            throw new TimeoutException($"FFmpeg took too long ({purpose}).");
         }
         string err = (await errTask.ConfigureAwait(false)).Trim();
         _ = await outTask.ConfigureAwait(false);

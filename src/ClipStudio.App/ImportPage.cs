@@ -102,6 +102,16 @@ internal sealed class ImportPage : Panel
         RecomputeAssessment();
     }
 
+    public bool IsImporting => _importing;
+
+    /// <summary>Bricht einen laufenden Import ab (z. B. beim Schließen der App) – FFmpeg wird sofort beendet.</summary>
+    public void CancelForClose()
+    {
+        if (!_importing) return;
+        try { _importCts?.Cancel(); } catch { /* ignore */ }
+        try { _importPause.Set(); } catch { /* ignore */ }
+    }
+
     public void OnActivated()
     {
         if (_inventory == null && !_scanning && !_importing)

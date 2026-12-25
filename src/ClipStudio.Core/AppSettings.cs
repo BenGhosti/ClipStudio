@@ -38,6 +38,9 @@ public sealed class AppSettings
     public bool OverlayEnabled { get; set; } = false;
     public string OverlayText { get; set; } = "Clipped!";
 
+    // Vorschau-Ton bei Hover-Vorschau in der Bibliothek (Standard: stumm)
+    public bool PreviewSoundEnabled { get; set; } = false;
+
     public bool AutostartWithWindows { get; set; } = false;
 
     // Zuletzt verwendeter Medal-Ordner (Import)

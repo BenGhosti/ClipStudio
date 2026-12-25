@@ -38,7 +38,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
     private Process? _videoProc;
     private Process? _audioProc;
     private CancellationTokenSource? _audioCts;
-    private volatile bool _cancel;
+    private CancellationTokenSource? _playCts;
     private readonly Stopwatch _clock = new();
     private double _basePos;
     private List<AudioMixStem> _stems = [];
@@ -94,13 +94,16 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         double start = Math.Max(0, fromSeconds);
         if (_duration > 0.05 && start >= _duration - 0.06) start = 0;
         _basePos = start;
-        _cancel = false;
+        _playCts?.Dispose();
+        _playCts = new CancellationTokenSource();
+        var ct = _playCts.Token;
         IsPlaying = true;
         _clock.Restart();
         lock (_frameLock) { _frameSeq++; }
         if (HasVideo)
         {
-            _videoThread = new Thread(() => VideoLoop(start)) { IsBackground = true, Name = "ClipStudio preview video" };
+            // Eigener Token pro Wiedergabe: ein alter Thread kann nie eine neue Wiedergabe stoppen.
+            _videoThread = new Thread(() => VideoLoop(start, ct)) { IsBackground = true, Name = "ClipStudio preview video" };
             _videoThread.Start();
         }
         if (_audioEnabled) StartAudio(start);
@@ -140,7 +143,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
     private void StopInternal(bool keepState)
     {
         IsPlaying = false;
-        _cancel = true;
+        try { _playCts?.Cancel(); } catch { /* ignore */ }
         _clock.Stop();
         StopAudio();
         var vt = _videoThread;
@@ -176,7 +179,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         return true;
     }
 
-    private void VideoLoop(double startPos)
+    private void VideoLoop(double startPos, CancellationToken ct)
     {
         int frameBytes = Width * Height * 4;
         var front = new byte[frameBytes];
@@ -185,7 +188,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         double frameDur = 1.0 / _fps;
         try
         {
-            while (!_cancel)
+            while (!ct.IsCancellationRequested)
             {
                 if (_duration > 0.05 && pos >= _duration - 0.08)
                 {
@@ -209,7 +212,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     _ = proc.StandardError.ReadToEndAsync();
                     var stream = proc.StandardOutput.BaseStream;
                     var clock = Stopwatch.StartNew();
-                    while (!_cancel)
+                    while (!ct.IsCancellationRequested)
                     {
                         if (!ReadExact(stream, back, frameBytes)) break;
                         lock (_frameLock)
@@ -227,7 +230,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    if (!_cancel) Log.Warn("Video preview failed: " + ex.Message);
+                    if (!ct.IsCancellationRequested) Log.Warn("Video preview failed: " + ex.Message);
                 }
                 finally
                 {
@@ -235,7 +238,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     try { proc?.Dispose(); } catch { /* ignore */ }
                     if (ReferenceEquals(_videoProc, proc)) _videoProc = null;
                 }
-                if (_cancel) break;
+                if (ct.IsCancellationRequested) break;
                 pos += frames * frameDur;
                 if (!_loop) break;
                 pos = 0;
@@ -243,7 +246,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         }
         finally
         {
-            if (!_cancel && !_loop)
+            if (!ct.IsCancellationRequested && !_loop && ReferenceEquals(_playCts?.Token, ct))
             {
                 // Ende des Clips erreicht: Wiedergabe beenden (Position bleibt am Ende stehen).
                 double end = _duration > 0.05 ? _duration : _basePos + _clock.Elapsed.TotalSeconds;
@@ -321,13 +324,24 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 DiscardOnBufferOverflow = true,
                 ReadFully = false
             };
-            output = new WaveOut();
-            output.Init(buffer);
-            try { output.Volume = Math.Clamp(_volumePercent / 100f, 0f, 1f); } catch { /* ignore */ }
-            lock (_audioLock) { _waveOut = output; }
-            output.Play();
             var stream = proc.StandardOutput.BaseStream;
             var chunk = new byte[BytesPerAudioBlock * 2];
+            // Vorpuffern (~0,4 s): NAudio beendet die Wiedergabe, wenn der Puffer beim Start leer ist.
+            // FFmpeg dekodiert schneller als Echtzeit, danach läuft der Puffer nie leer.
+            const int prebufferTarget = 48000 * 4 * 4 / 10; // 0,4 s s16le stereo 48 kHz
+            while (buffer.BufferedBytes < prebufferTarget && !token.IsCancellationRequested)
+            {
+                int pn = stream.Read(chunk, 0, chunk.Length);
+                if (pn <= 0) break;
+                buffer.AddSamples(chunk, 0, pn);
+            }
+            if (token.IsCancellationRequested) return;
+            if (buffer.BufferedBytes == 0) return;
+            output = new WaveOut();
+            output.Init(buffer);
+            try { output.Volume = Math.Clamp(_volumePercent / 100f, 0f, 1f); } catch { /* some devices do not support volume */ }
+            lock (_audioLock) { _waveOut = output; }
+            output.Play();
             while (!token.IsCancellationRequested)
             {
                 try
@@ -336,6 +350,11 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 }
                 catch { /* ignore */ }
                 if (token.IsCancellationRequested) break;
+                // Sicherheitsnetz: sollte NAudio die Wiedergabe je beenden (z. B. kurzer Unterlauf), wieder starten.
+                if (output.PlaybackState == PlaybackState.Stopped && buffer.BufferedBytes > 0)
+                {
+                    try { output.Play(); } catch { /* ignore */ }
+                }
                 int n = stream.Read(chunk, 0, chunk.Length);
                 if (n <= 0) break;
                 buffer.AddSamples(chunk, 0, n);
