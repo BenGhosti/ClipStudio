@@ -40,6 +40,47 @@ public static class FfmpegLocator
         }
     }
 
+    /// <summary>Sucht ffprobe.exe (üblicherweise neben ffmpeg.exe oder im PATH).</summary>
+    public static string? FindFfprobe()
+    {
+        try
+        {
+            var env = Environment.GetEnvironmentVariable("CLIPSTUDIO_FFPROBE");
+            if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
+
+            string? ffmpeg = Find();
+            if (!string.IsNullOrWhiteSpace(ffmpeg))
+            {
+                string dir = Path.GetDirectoryName(ffmpeg) ?? string.Empty;
+                string candidate = Path.Combine(dir, "ffprobe.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                string cleaned = dir.Trim('"');
+                if (cleaned.Length == 0) continue;
+                string candidate = Path.Combine(cleaned, "ffprobe.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (!string.IsNullOrWhiteSpace(local))
+            {
+                string link = Path.Combine(local, "Microsoft", "WinGet", "Links", "ffprobe.exe");
+                if (File.Exists(link)) return link;
+            }
+
+            string c = @"C:\ffmpeg\bin\ffprobe.exe";
+            if (File.Exists(c)) return c;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("ffprobe konnte nicht gesucht werden", ex);
+        }
+        return null;
+    }
+
     public static void ResetCache()
     {
         lock (Gate)
