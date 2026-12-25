@@ -125,7 +125,7 @@ internal sealed class CapturePage : Panel
         for (int i = 0; i < _micDevices.Count; i++)
         {
             var d = _micDevices[i];
-            labels.Add(d.IsDefault ? d.Name + "  ·  Standard" : d.Name);
+            labels.Add(d.IsDefault ? d.Name + "  ·  Default" : d.Name);
             if (!string.IsNullOrWhiteSpace(s.MicDeviceId) && string.Equals(d.Id, s.MicDeviceId, StringComparison.OrdinalIgnoreCase)) selected = i;
             else if (string.IsNullOrWhiteSpace(s.MicDeviceId) && d.IsDefault) selected = i;
         }
@@ -136,9 +136,9 @@ internal sealed class CapturePage : Panel
         }
         mic.SetDevices(labels, _micDevices.Count > 0 ? selected : 0);
         mic.InitializeState(s.MicEnabled && _micDevices.Count > 0, s.MicGain);
-        discord.SetInfo("Wird gesucht …", Theme.TextMuted, false);
+        discord.SetInfo("Searching …", Theme.TextMuted, false);
         discord.InitializeState(s.DiscordEnabled, s.DiscordGain);
-        pc.SetInfo("Alle anderen Apps & Systemtöne", Theme.TextMuted, false);
+        pc.SetInfo("All other apps & system sounds", Theme.TextMuted, false);
         pc.InitializeState(s.PcEnabled, s.PcGain);
 
         // Video/Monitore: gespeicherte Indizes auf vorhandene Monitore filtern
@@ -167,12 +167,12 @@ internal sealed class CapturePage : Panel
         string ff = _host.FfmpegPath;
         if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff))
         {
-            _qualityCard.SetEncoderInfo("FFmpeg fehlt – Video nicht verfügbar", true);
+            _qualityCard.SetEncoderInfo("FFmpeg missing – video unavailable", true);
             return;
         }
         var codec = _host.Settings.Video.Codec;
         var mode = _host.Settings.Video.EncoderMode;
-        _qualityCard.SetEncoderInfo("Encoder: wird geprüft …", false);
+        _qualityCard.SetEncoderInfo("Encoder: checking …", false);
         try
         {
             var choice = await Task.Run(() => EncoderDetector.Resolve(ff, codec, mode));
@@ -189,9 +189,9 @@ internal sealed class CapturePage : Panel
     public void UpdateDiscordInfo(DiscordProcessInfo? info, bool switching = false)
     {
         var card = _audioCards[(int)TrackKind.Discord];
-        if (switching) card.SetInfo("Verbinde mit Discord …", Theme.Amber, true, Theme.Amber);
-        else if (info != null) card.SetInfo($"Erkannt · {info.DisplayName}.exe · PID {info.Pid}", Theme.TextMuted, true, Theme.Green);
-        else card.SetInfo("Nicht gestartet – Spur bleibt stumm", Theme.Amber, true, Theme.Amber);
+        if (switching) card.SetInfo("Connecting to Discord …", Theme.Amber, true, Theme.Amber);
+        else if (info != null) card.SetInfo($"Detected · {info.DisplayName}.exe · PID {info.Pid}", Theme.TextMuted, true, Theme.Green);
+        else card.SetInfo("Not running – track stays silent", Theme.Amber, true, Theme.Amber);
     }
 
     private void ApplyGains()
@@ -241,11 +241,11 @@ internal sealed class CapturePage : Panel
         _selectedMode = mode;
         _uiState = CaptureUiState.Idle;
         _captureCard.SetState(_selectedMode, _uiState);
-        _host.SetStatus(mode == CaptureMode.Off ? "Bereit" : "Bereit", Theme.TextMuted, false);
+        _host.SetStatus("Ready", Theme.TextMuted, false);
         if (mode == CaptureMode.Replay)
-            _host.SetToast(_host.Settings.ClipLengthSeconds > 0 ? $"Clip-Puffer gewählt – „Clip-Puffer starten“ klicken. F9 speichert die letzten {CaptureCard.FormatMinSec((long)_host.Settings.ClipLengthSeconds * AudioConst.SampleRate)} Min." : "Clip-Puffer gewählt.", ToastKind.Info, 4);
+            _host.SetToast(_host.Settings.ClipLengthSeconds > 0 ? $"Clip Buffer selected – click “Start Clip Buffer”. F9 saves the last {CaptureCard.FormatMinSec((long)_host.Settings.ClipLengthSeconds * AudioConst.SampleRate)} min." : "Clip Buffer selected.", ToastKind.Info, 4);
         else if (mode == CaptureMode.Continuous)
-            _host.SetToast("Daueraufnahme gewählt – „Daueraufnahme starten“ klickt. Es entsteht eine MKV pro Session.", ToastKind.Info, 4);
+            _host.SetToast("Continuous Recording selected – click “Start Continuous Recording”. One MKV is created per session.", ToastKind.Info, 4);
     }
 
     private async Task ToggleCaptureAsync()
@@ -260,7 +260,7 @@ internal sealed class CapturePage : Panel
         if (_isCapturing || _busyStarting || _busyStopping) return;
         if (_selectedMode == CaptureMode.Off)
         {
-            _host.SetToast("Wähle zuerst „Clip-Puffer“ oder „Daueraufnahme“.", ToastKind.Warning, 3.5);
+            _host.SetToast("First select “Clip Buffer” or “Continuous Recording”.", ToastKind.Warning, 3.5);
             return;
         }
         ApplySettingsFromUi();
@@ -273,22 +273,22 @@ internal sealed class CapturePage : Panel
 
         if (!mic.IsTrackEnabled && !discord.IsTrackEnabled && !pc.IsTrackEnabled && !videoOn)
         {
-            _host.SetToast("Bitte mindestens eine Audio- oder Videoquelle aktivieren.", ToastKind.Warning, 4);
+            _host.SetToast("Please enable at least one audio or video source.", ToastKind.Warning, 4);
             return;
         }
         if (mic.IsTrackEnabled && _micDevices.Count == 0)
         {
-            _host.SetToast("Kein Mikrofon gefunden – Mikrofon deaktivieren oder Gerät anschließen.", ToastKind.Warning, 5);
+            _host.SetToast("No microphone found – disable the microphone or connect a device.", ToastKind.Warning, 5);
             return;
         }
         if (videoOn && selectedMonitors.Count == 0)
         {
-            _host.SetToast("Video ist aktiv, aber kein Monitor ausgewählt.", ToastKind.Warning, 4);
+            _host.SetToast("Video is enabled, but no monitor is selected.", ToastKind.Warning, 4);
             return;
         }
         if (videoOn && (string.IsNullOrWhiteSpace(_host.FfmpegPath) || !File.Exists(_host.FfmpegPath)))
         {
-            _host.SetToast("FFmpeg wurde nicht gefunden – Video ist nicht verfügbar (Audio geht trotzdem).", ToastKind.Error, 6);
+            _host.SetToast("FFmpeg was not found – video is unavailable (audio still works).", ToastKind.Error, 6);
             return;
         }
 
@@ -320,7 +320,7 @@ internal sealed class CapturePage : Panel
         _uiState = CaptureUiState.Starting;
         _captureCard.SetState(_selectedMode, _uiState);
         LockControls(true);
-        _host.SetStatus("Startet …", Theme.Amber, true);
+        _host.SetStatus("Starting …", Theme.Amber, true);
         try
         {
             ApplyGains();
@@ -334,13 +334,13 @@ internal sealed class CapturePage : Panel
             string len = CaptureCard.FormatMinSec(clipFrames);
             if (_selectedMode == CaptureMode.Replay)
             {
-                _host.SetStatus("Clip-Puffer aktiv", Theme.Accent, true);
-                _host.SetToast($"Clip-Puffer läuft – F9 speichert die letzten {len} Min{(videoOn ? " inkl. Video" : " (nur Audio)")}.", ToastKind.Info, 4);
+                _host.SetStatus("Clip buffer active", Theme.Accent, true);
+                _host.SetToast($"Clip buffer running – F9 saves the last {len} min{(videoOn ? " incl. video" : " (audio only)")}.", ToastKind.Info, 4);
             }
             else
             {
-                _host.SetStatus("Daueraufnahme läuft", Theme.Red, true);
-                _host.SetToast("Daueraufnahme läuft – beim Beenden wird eine Master-MKV gespeichert.", ToastKind.Info, 4);
+                _host.SetStatus("Continuous recording running", Theme.Red, true);
+                _host.SetToast("Continuous recording running – a master MKV is saved when you stop.", ToastKind.Info, 4);
             }
         }
         catch (Exception ex)
@@ -350,8 +350,8 @@ internal sealed class CapturePage : Panel
             _uiState = CaptureUiState.Idle;
             _captureCard.SetState(_selectedMode, _uiState);
             LockControls(false);
-            _host.SetStatus("Bereit", Theme.TextMuted, false);
-            _host.ShowStartError("Aufnahme konnte nicht gestartet werden", ex);
+            _host.SetStatus("Ready", Theme.TextMuted, false);
+            _host.ShowStartError("Recording could not be started", ex);
         }
     }
 
@@ -362,7 +362,7 @@ internal sealed class CapturePage : Panel
         _uiState = CaptureUiState.Stopping;
         _captureCard.SetState(_selectedMode, _uiState);
         _captureCard.Waveform.EndRecording();
-        _host.SetStatus("Speichere …", Theme.Amber, true);
+        _host.SetStatus("Saving …", Theme.Amber, true);
         bool error = false;
         try
         {
@@ -371,8 +371,8 @@ internal sealed class CapturePage : Panel
         catch (Exception ex)
         {
             error = true;
-            Log.Error("Fehler beim Beenden der Aufnahme", ex);
-            _host.SetToast("Fehler beim Beenden der Aufnahme: " + ex.Message, ToastKind.Error, 8);
+            Log.Error("Error while stopping the recording", ex);
+            _host.SetToast("Error while stopping the recording: " + ex.Message, ToastKind.Error, 8);
         }
         finally
         {
@@ -383,11 +383,11 @@ internal sealed class CapturePage : Panel
             _captureCard.Waveform.EndRecording();
             LockControls(false);
             ApplyGains();
-            _host.SetStatus("Bereit", Theme.TextMuted, false);
+            _host.SetStatus("Ready", Theme.TextMuted, false);
             _host.OnCaptureStateChanged(false);
             if (!error)
             {
-                _host.SetToast(_selectedMode == CaptureMode.Continuous ? "Daueraufnahme beendet – Clip wird in der Bibliothek abgelegt." : "Clip-Puffer beendet.", ToastKind.Info, 4);
+                _host.SetToast(_selectedMode == CaptureMode.Continuous ? "Continuous recording stopped – the clip was added to the library." : "Clip buffer stopped.", ToastKind.Info, 4);
             }
         }
     }
@@ -404,7 +404,7 @@ internal sealed class CapturePage : Panel
             _captureCard.Invalidate();
             return true;
         }
-        _host.SetToast("Noch zu wenig Puffer (oder Video startet noch) – gleich nochmal versuchen.", ToastKind.Warning, 2.5);
+        _host.SetToast("Buffer not ready yet (or video is still starting) – try again in a moment.", ToastKind.Warning, 2.5);
         return false;
     }
 

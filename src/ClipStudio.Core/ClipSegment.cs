@@ -158,7 +158,7 @@ internal sealed class ClipSegment
             var s = _streams[i];
             if (s == null) continue;
             try { s.Flush(); }
-            catch (Exception ex) { Log.Warn("Chunk-Puffer konnte nicht gespült werden: " + RawPaths[i], ex); }
+            catch (Exception ex) { Log.Warn("Chunk buffer could not be flushed: " + RawPaths[i], ex); }
         }
     }
 
@@ -169,7 +169,7 @@ internal sealed class ClipSegment
             var s = _streams[i];
             if (s == null) continue;
             try { s.Flush(); s.Dispose(); }
-            catch (Exception ex) { Log.Warn("Rohdatei konnte nicht sauber geschlossen werden: " + RawPaths[i], ex); }
+            catch (Exception ex) { Log.Warn("Raw file could not be closed cleanly: " + RawPaths[i], ex); }
             _streams[i] = null;
         }
     }
@@ -184,7 +184,7 @@ internal sealed class ClipSegment
         }
         catch (Exception ex)
         {
-            Log.Warn("Temporärer Clip-Ordner konnte nicht gelöscht werden: " + TempDir, ex);
+            Log.Warn("Temporary clip folder could not be deleted: " + TempDir, ex);
         }
     }
 }

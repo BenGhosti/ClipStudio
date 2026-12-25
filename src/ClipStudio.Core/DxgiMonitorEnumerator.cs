@@ -5,7 +5,7 @@ namespace ClipStudio.Core;
 /// <summary>
 /// Zählt Monitore in derselben Reihenfolge auf, die FFmpegs ddagrab als output_idx verwendet
 /// (DXGI-Adapter aufsteigend, Outputs aufsteigend, nur am Desktop angehängte Ausgänge).
-/// Der Hauptmonitor (Linke obere Ecke 0,0) wird als "Hauptmonitor" bezeichnet, weitere als "Monitor 2, 3, ...".
+/// Der Hauptmonitor (Linke obere Ecke 0,0) wird als "Main Monitor" bezeichnet, weitere als "Monitor 2, 3, ...".
 /// </summary>
 public static class DxgiMonitorEnumerator
 {
@@ -80,7 +80,7 @@ public static class DxgiMonitorEnumerator
         }
         catch (Exception ex)
         {
-            Log.Warn("DXGI-Monitoraufzählung fehlgeschlagen – Fallback auf Primärmonitor", ex);
+            Log.Warn("DXGI monitor enumeration failed – falling back to the primary monitor", ex);
         }
 
         if (raw.Count == 0)
@@ -96,7 +96,7 @@ public static class DxgiMonitorEnumerator
         foreach (var r in sorted)
         {
             bool primary = r.Left == 0 && r.Top == 0;
-            string label = primary ? "Hauptmonitor" : $"Monitor {monitorNumber++}";
+            string label = primary ? "Main Monitor" : $"Monitor {monitorNumber++}";
             result.Add(new MonitorInfo
             {
                 Index = r.Index,

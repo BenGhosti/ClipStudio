@@ -77,7 +77,7 @@ public static class ClipNaming
 
     private static int LabelSortKey(string label)
     {
-        if (label.StartsWith("Hauptmonitor", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (label.StartsWith("Main Monitor", StringComparison.OrdinalIgnoreCase) || label.StartsWith("Hauptmonitor", StringComparison.OrdinalIgnoreCase)) return 1;
         var digits = new string(label.Where(char.IsDigit).ToArray());
         return int.TryParse(digits, out int n) ? n + 1 : 1000;
     }

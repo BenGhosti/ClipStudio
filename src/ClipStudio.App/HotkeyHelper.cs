@@ -36,9 +36,9 @@ internal static class HotkeyHelper
     public static string Format(uint modifiers, uint key)
     {
         var parts = new List<string>();
-        if ((modifiers & ModControl) != 0) parts.Add("Strg");
+        if ((modifiers & ModControl) != 0) parts.Add("Ctrl");
         if ((modifiers & ModAlt) != 0) parts.Add("Alt");
-        if ((modifiers & ModShift) != 0) parts.Add("Umschalt");
+        if ((modifiers & ModShift) != 0) parts.Add("Shift");
         if ((modifiers & ModWin) != 0) parts.Add("Win");
         parts.Add(LabelForKey(key));
         return string.Join(" + ", parts);

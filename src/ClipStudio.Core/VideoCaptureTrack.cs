@@ -161,7 +161,7 @@ public sealed class VideoCaptureTrack : IDisposable
         };
         foreach (var a in BuildArguments()) psi.ArgumentList.Add(a);
 
-        _process = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg konnte nicht gestartet werden.");
+        _process = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg could not be started.");
         try { _process.StandardInput.Close(); } catch { /* egal */ }
         _errTail.Clear();
         _readTask = Task.Run(ReadStdoutLoopAsync);
@@ -218,7 +218,7 @@ public sealed class VideoCaptureTrack : IDisposable
         if (_stopping || Interlocked.Exchange(ref _exited, 1) != 0) return;
         await Task.Delay(80).ConfigureAwait(false);
         string msg = GetErrorTail();
-        Log.Error($"Video-Capture-Prozess unerwartet beendet (Monitor {_monitor.Label}, Exit {proc.ExitCode}): {msg}");
+        Log.Error($"Video capture process exited unexpectedly (monitor {_monitor.Label}, exit {proc.ExitCode}): {msg}");
         // Startfehler werden von WaitUntilReadyAsync gemeldet (inkl. Wiederholungsversuch), nicht zusätzlich als Laufzeitfehler.
         if (!Ring.IsReady) return;
         _onError?.Invoke($"{_monitor.Label}: Videoaufnahme unterbrochen ({msg})", null);
@@ -228,7 +228,7 @@ public sealed class VideoCaptureTrack : IDisposable
     {
         lock (_errLock)
         {
-            return _errTail.Count == 0 ? "keine Fehlermeldung" : string.Join(" | ", _errTail.TakeLast(4));
+            return _errTail.Count == 0 ? "no error message" : string.Join(" | ", _errTail.TakeLast(4));
         }
     }
 
@@ -249,7 +249,7 @@ public sealed class VideoCaptureTrack : IDisposable
                     {
                         // ddagrab/DXGI-Desktop-Duplikation liefert gelegentlich direkt nach einem anderen Capture
                         // "Operation not permitted" – kurzer Abstand und neuer Versuch behebt das.
-                        Log.Warn($"Videoaufnahme ({_monitor.Label}) Startversuch {attempt} fehlgeschlagen – neuer Versuch: {tail}");
+                        Log.Warn($"Video capture ({_monitor.Label}) attempt {attempt} failed – retrying: {tail}");
                         await Task.Delay(300 * attempt).ConfigureAwait(false);
                         Interlocked.Exchange(ref _exited, 0);
                         _stopping = false;
@@ -258,12 +258,12 @@ public sealed class VideoCaptureTrack : IDisposable
                         retry = true;
                         break;
                     }
-                    throw new InvalidOperationException($"Videoaufnahme ({_monitor.Label}) konnte nicht gestartet werden: {tail}");
+                    throw new InvalidOperationException($"Video capture ({_monitor.Label}) could not be started: {tail}");
                 }
                 await Task.Delay(40).ConfigureAwait(false);
             }
             if (retry) continue;
-            throw new TimeoutException($"Videoaufnahme ({_monitor.Label}) lieferte nicht rechtzeitig Bilder: {GetErrorTail()}");
+            throw new TimeoutException($"Video capture ({_monitor.Label}) did not deliver frames in time: {GetErrorTail()}");
         }
     }
 

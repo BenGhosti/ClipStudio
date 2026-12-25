@@ -69,7 +69,7 @@ internal sealed class ExportDialog : Form
         _host = host;
         _clip = clip;
         AutoScaleMode = AutoScaleMode.None;
-        Text = "Clip exportieren – " + clip.Title;
+        Text = "Export clip – " + clip.Title;
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.FontBase;
@@ -104,7 +104,7 @@ internal sealed class ExportDialog : Form
         Controls.Add(mixCard);
 
         var titles = clip.GetAudioTitleList();
-        bool hasStems = titles.Any(t => t.Equals("Mikrofon", StringComparison.OrdinalIgnoreCase) || t.Equals("Discord", StringComparison.OrdinalIgnoreCase));
+        bool hasStems = titles.Any(t => t.Equals("Microphone", StringComparison.OrdinalIgnoreCase) || t.Equals("Mikrofon", StringComparison.OrdinalIgnoreCase) || t.Equals("Discord", StringComparison.OrdinalIgnoreCase));
         for (int i = 0; i < titles.Length; i++)
         {
             if (hasStems && titles[i].Equals("Mix", StringComparison.OrdinalIgnoreCase)) continue;
@@ -130,7 +130,7 @@ internal sealed class ExportDialog : Form
         var fmtLabel = new Label { Text = "Format", Font = Theme.FontSmall, ForeColor = Theme.TextMuted, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 34), Theme.S(this, 62), Theme.S(this, 26)), TextAlign = ContentAlignment.MiddleLeft };
         exportCard.Controls.Add(fmtLabel);
         _formatBox = new DropdownBox { BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 80), Theme.S(this, 34), Theme.S(this, 350), Theme.S(this, 27)) };
-        _formatBox.SetItems(["MP4 (Video-Copy + AAC, kompatibel)", "MKV (Video-Copy + Opus)"], 0);
+        _formatBox.SetItems(["MP4 (video copy + AAC, compatible)", "MKV (video copy + Opus)"], 0);
         exportCard.Controls.Add(_formatBox);
 
         var vidLabel = new Label { Text = "Video", Font = Theme.FontSmall, ForeColor = Theme.TextMuted, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 68), Theme.S(this, 62), Theme.S(this, 26)), TextAlign = ContentAlignment.MiddleLeft };
@@ -142,10 +142,10 @@ internal sealed class ExportDialog : Form
         exportCard.Controls.Add(_videoBox);
         _allVideoToggle = new ToggleSwitch { BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 302), Theme.S(this, 72), Theme.S(this, 36), Theme.S(this, 20)), Enabled = clip.VideoTracks > 1 };
         exportCard.Controls.Add(_allVideoToggle);
-        var allLabel = new Label { Text = "Alle Videospuren (nur MKV)", Font = Theme.FontSmall, ForeColor = Theme.Text, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 344), Theme.S(this, 66), Theme.S(this, 240), Theme.S(this, 27)), TextAlign = ContentAlignment.MiddleLeft };
+        var allLabel = new Label { Text = "All video tracks (MKV only)", Font = Theme.FontSmall, ForeColor = Theme.Text, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 344), Theme.S(this, 66), Theme.S(this, 240), Theme.S(this, 27)), TextAlign = ContentAlignment.MiddleLeft };
         exportCard.Controls.Add(allLabel);
 
-        var folderLabel = new Label { Text = "Zielordner", Font = Theme.FontSmall, ForeColor = Theme.TextMuted, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 104), Theme.S(this, 62), Theme.S(this, 28)), TextAlign = ContentAlignment.MiddleLeft };
+        var folderLabel = new Label { Text = "Destination", Font = Theme.FontSmall, ForeColor = Theme.TextMuted, BackColor = Theme.Card, Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 104), Theme.S(this, 62), Theme.S(this, 28)), TextAlign = ContentAlignment.MiddleLeft };
         exportCard.Controls.Add(folderLabel);
         _folderBox = new TextBox
         {
@@ -154,10 +154,10 @@ internal sealed class ExportDialog : Form
             Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
         };
         exportCard.Controls.Add(_folderBox);
-        _changeFolderButton = new FlatButton { Text = "Ändern…", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Bounds = new Rectangle(Theme.S(this, 518), Theme.S(this, 104), Theme.S(this, 86), Theme.S(this, 27)) };
+        _changeFolderButton = new FlatButton { Text = "Change…", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Bounds = new Rectangle(Theme.S(this, 518), Theme.S(this, 104), Theme.S(this, 86), Theme.S(this, 27)) };
         _changeFolderButton.Click += (_, _) =>
         {
-            using var dlg = new FolderBrowserDialog { Description = "Zielordner für Export wählen", UseDescriptionForTitle = true, SelectedPath = Directory.Exists(_folderBox.Text) ? _folderBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+            using var dlg = new FolderBrowserDialog { Description = "Choose destination folder for export", UseDescriptionForTitle = true, SelectedPath = Directory.Exists(_folderBox.Text) ? _folderBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             if (dlg.ShowDialog(this) == DialogResult.OK) _folderBox.Text = dlg.SelectedPath;
         };
         exportCard.Controls.Add(_changeFolderButton);
@@ -167,19 +167,19 @@ internal sealed class ExportDialog : Form
         formY = exportCard.Top;
         _statusLabel = new Label
         {
-            Text = "Video wird ohne Neuencodierung kopiert, nur der Mix wird neu berechnet.",
+            Text = "Video is copied without re-encoding; only the mix is recalculated.",
             Font = Theme.FontTiny, ForeColor = Theme.TextMuted, BackColor = Theme.Bg, AutoEllipsis = true,
             Bounds = new Rectangle(Theme.S(this, 22), Theme.S(this, 470), Theme.S(this, 616), Theme.S(this, 18))
         };
         Controls.Add(_statusLabel);
 
-        _exportButton = new FlatButton { Text = "Exportieren", Style = ButtonStyle.Primary, Icon = AppIcon.Save, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButton, Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 502), Theme.S(this, 140), Theme.S(this, 40)) };
+        _exportButton = new FlatButton { Text = "Export", Style = ButtonStyle.Primary, Icon = AppIcon.Save, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButton, Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 502), Theme.S(this, 140), Theme.S(this, 40)) };
         _exportButton.Click += async (_, _) => await DoExportAsync();
         Controls.Add(_exportButton);
-        _openFolderButton = new FlatButton { Text = "Ordner öffnen", Style = ButtonStyle.Secondary, Icon = AppIcon.External, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall, Bounds = new Rectangle(Theme.S(this, 290), Theme.S(this, 504), Theme.S(this, 124), Theme.S(this, 36)), Enabled = false };
+        _openFolderButton = new FlatButton { Text = "Open folder", Style = ButtonStyle.Secondary, Icon = AppIcon.External, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall, Bounds = new Rectangle(Theme.S(this, 290), Theme.S(this, 504), Theme.S(this, 124), Theme.S(this, 36)), Enabled = false };
         _openFolderButton.Click += (_, _) => OpenExportFolder();
         Controls.Add(_openFolderButton);
-        _closeButton = new FlatButton { Text = "Schließen", Style = ButtonStyle.Ghost, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButton, Bounds = new Rectangle(Theme.S(this, 574), Theme.S(this, 504), Theme.S(this, 66), Theme.S(this, 36)) };
+        _closeButton = new FlatButton { Text = "Close", Style = ButtonStyle.Ghost, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButton, Bounds = new Rectangle(Theme.S(this, 574), Theme.S(this, 504), Theme.S(this, 66), Theme.S(this, 36)) };
         _closeButton.Click += (_, _) => Close();
         Controls.Add(_closeButton);
 
@@ -200,27 +200,27 @@ internal sealed class ExportDialog : Form
         string folder = _folderBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(folder))
         {
-            _statusLabel.Text = "Bitte einen Zielordner wählen.";
+            _statusLabel.Text = "Please choose a destination folder.";
             _statusLabel.ForeColor = Theme.Amber;
             return;
         }
         var tracks = _rows.Select(r => new ExportAudioTrack { StreamIndex = r.StreamIndex, Title = r.TrackTitle, Gain = r.Gain, Enabled = r.IsEnabled }).ToList();
         if (!tracks.Any(t => t.Enabled && t.Gain > 0.0001))
         {
-            _statusLabel.Text = "Mindestens eine Audiospur muss aktiviert sein.";
+            _statusLabel.Text = "At least one audio track must be enabled.";
             _statusLabel.ForeColor = Theme.Amber;
             return;
         }
         if (string.IsNullOrWhiteSpace(_host.FfmpegPath) || !File.Exists(_host.FfmpegPath))
         {
-            _statusLabel.Text = "FFmpeg wurde nicht gefunden.";
+            _statusLabel.Text = "FFmpeg was not found.";
             _statusLabel.ForeColor = Theme.Red;
             return;
         }
         _exportButton.Enabled = false;
         _closeButton.Enabled = false;
         _statusLabel.ForeColor = Theme.Amber;
-        _statusLabel.Text = "Exportiere … (Video wird kopiert, Audio gemischt)";
+        _statusLabel.Text = "Exporting … (copying video, mixing audio)";
         try
         {
             var opts = new ExportOptions
@@ -236,13 +236,13 @@ internal sealed class ExportDialog : Form
             _lastExportPath = path;
             _openFolderButton.Enabled = true;
             _statusLabel.ForeColor = Theme.Green;
-            _statusLabel.Text = $"Fertig: {Path.GetFileName(path)} ({UiFormat.FileSize(new FileInfo(path).Length)}) → {Path.GetDirectoryName(path)}";
+            _statusLabel.Text = $"Done: {Path.GetFileName(path)} ({UiFormat.FileSize(new FileInfo(path).Length)}) → {Path.GetDirectoryName(path)}";
         }
         catch (Exception ex)
         {
-            Log.Error("Export fehlgeschlagen", ex);
+            Log.Error("Export failed", ex);
             _statusLabel.ForeColor = Theme.Red;
-            _statusLabel.Text = "Export fehlgeschlagen: " + ex.Message;
+            _statusLabel.Text = "Export failed: " + ex.Message;
         }
         finally
         {
@@ -260,6 +260,6 @@ internal sealed class ExportDialog : Form
             else if (Directory.Exists(_folderBox.Text))
                 Process.Start(new ProcessStartInfo { FileName = _folderBox.Text, UseShellExecute = true });
         }
-        catch (Exception ex) { Log.Warn("Exportordner konnte nicht geöffnet werden", ex); }
+        catch (Exception ex) { Log.Warn("Export folder could not be opened", ex); }
     }
 }

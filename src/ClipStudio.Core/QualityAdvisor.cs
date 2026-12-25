@@ -72,27 +72,27 @@ public static class QualityAdvisor
         if (bpp < lowRed)
         {
             rating = QualityRating.Red;
-            text = "Bitrate viel zu niedrig – starke Klötzchen/Verwischung";
+            text = "Bitrate far too low – heavy blockiness/blur";
         }
         else if (bpp < lowYellow)
         {
             rating = QualityRating.Yellow;
-            text = "Eher niedrig – bei viel Bewegung sichtbare Verluste";
+            text = "Rather low – visible artifacts during heavy motion";
         }
         else if (bpp > highRed)
         {
             rating = QualityRating.Red;
-            text = "Unnötig hoch – verschwendet Speicher, kaum Qualitätsgewinn";
+            text = "Unnecessarily high – wastes storage, hardly any quality gain";
         }
         else if (bpp > highYellow)
         {
             rating = QualityRating.Yellow;
-            text = "Großzügig – gute Qualität, aber über dem sinnvollen Bereich";
+            text = "Generous – good quality, but above the sensible range";
         }
         else
         {
             rating = QualityRating.Green;
-            text = "Sinnvoll – gute Qualität bei vertretbarer Größe";
+            text = "Reasonable – good quality at a sensible size";
         }
 
         double audioTotalMbps = audioCodec == AudioCodecKind.Flac ? 1.5 : audioBitrateKbps * 4 / 1000.0; // 4 Audiospuren
@@ -122,10 +122,10 @@ public static class QualityAdvisor
 
     public static string PresetDisplayName(QualityPreset preset) => preset switch
     {
-        QualityPreset.SpaceSaving => "Platzsparend",
-        QualityPreset.Balanced => "Ausgewogen",
-        QualityPreset.High => "Hohe Qualität",
-        QualityPreset.Custom => "Benutzerdefiniert",
+        QualityPreset.SpaceSaving => "Space-saving",
+        QualityPreset.Balanced => "Balanced",
+        QualityPreset.High => "High quality",
+        QualityPreset.Custom => "Custom",
         _ => preset.ToString()
     };
 
@@ -133,7 +133,7 @@ public static class QualityAdvisor
     {
         AudioCodecKind.Opus => "Opus",
         AudioCodecKind.Aac => "AAC",
-        AudioCodecKind.Flac => "FLAC (verlustfrei)",
+        AudioCodecKind.Flac => "FLAC (lossless)",
         _ => codec.ToString()
     };
 }

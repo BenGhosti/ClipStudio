@@ -108,7 +108,7 @@ internal sealed class Pcm16WavWriter : IDisposable
             long dataBytes = _framesWritten * AudioConst.Channels * 2;
             if (dataBytes > uint.MaxValue - 36)
             {
-                throw new InvalidOperationException("Der Clip ist für eine WAV-Datei zu lang (4-GB-Grenze).");
+                throw new InvalidOperationException("The clip is too long for a WAV file (4 GB limit).");
             }
             _stream.Flush();
             _stream.Seek(0, SeekOrigin.Begin);

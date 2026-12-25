@@ -25,7 +25,7 @@ public static class FfmpegLocator
                     if (Validate(candidate))
                     {
                         _cached = candidate;
-                        Log.Info("FFmpeg gefunden: " + candidate);
+                        Log.Info("FFmpeg found: " + candidate);
                         return candidate;
                     }
                 }
@@ -35,7 +35,7 @@ public static class FfmpegLocator
                 }
             }
 
-            Log.Warn("Kein FFmpeg gefunden – Mehrspur-MKV ist nicht verfügbar, WAV-Spuren werden verwendet.");
+            Log.Warn("No FFmpeg found – MKV finalization, video, export and import are unavailable.");
             return null;
         }
     }
@@ -76,7 +76,7 @@ public static class FfmpegLocator
         }
         catch (Exception ex)
         {
-            Log.Warn("ffprobe konnte nicht gesucht werden", ex);
+            Log.Warn("ffprobe search failed", ex);
         }
         return null;
     }

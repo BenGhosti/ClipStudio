@@ -70,7 +70,7 @@ public static class MedalDetector
                 }
             }
         }
-        catch (Exception ex) { Log.Warn("Medal-Registry konnte nicht gelesen werden", ex); }
+        catch (Exception ex) { Log.Warn("Medal registry could not be read", ex); }
 
         if (result.MedalRoot == null)
         {
@@ -94,7 +94,7 @@ public static class MedalDetector
                 if (Directory.Exists(Path.Combine(c, "Clips")) || Directory.Exists(c))
                 {
                     result.MedalRoot = c;
-                    result.Source = "Standardsuche";
+                    result.Source = "Default search";
                     break;
                 }
             }
@@ -119,7 +119,7 @@ public static class MedalInventoryScanner
     public static MedalInventory Scan(string medalRoot, bool includeClips, bool includeEdits, string? clipsJsonPath = null)
     {
         var inv = new MedalInventory { MedalRoot = Path.GetFullPath(medalRoot) };
-        if (!Directory.Exists(inv.MedalRoot)) throw new DirectoryNotFoundException("Medal-Ordner nicht gefunden: " + medalRoot);
+        if (!Directory.Exists(inv.MedalRoot)) throw new DirectoryNotFoundException("Medal folder not found: " + medalRoot);
         string defaultJson = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Medal", "store", "clips.json");
         inv.ClipsJsonPath = !string.IsNullOrWhiteSpace(clipsJsonPath) && File.Exists(clipsJsonPath) ? clipsJsonPath
             : (File.Exists(defaultJson) ? defaultJson : null);
@@ -184,13 +184,13 @@ public static class MedalInventoryScanner
             }
             catch (Exception ex)
             {
-                inv.Warnings.Add("clips.json konnte nicht gelesen werden: " + ex.Message);
-                Log.Warn("Medal clips.json konnte nicht gelesen werden", ex);
+                inv.Warnings.Add("clips.json could not be read: " + ex.Message);
+                Log.Warn("Medal clips.json could not be read", ex);
             }
         }
         else
         {
-            inv.Warnings.Add("clips.json nicht gefunden – Titel/Zeit werden aus Dateinamen und Ordnern abgeleitet.");
+            inv.Warnings.Add("clips.json not found – titles/times are derived from file names and folders.");
         }
 
         // Dateien ohne Metadateneintrag

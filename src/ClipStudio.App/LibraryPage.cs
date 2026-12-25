@@ -28,9 +28,9 @@ internal sealed class LibraryPage : Panel
             Margin = new Padding(0, 0, 0, Theme.S(this, 6));
             BackColor = Theme.Bg;
 
-            _exportButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Save, IconSize = 12, Text = "Exportieren", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+            _exportButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Save, IconSize = 12, Text = "Export", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
             _exportButton.Click += (_, _) => ExportRequested?.Invoke(this, EventArgs.Empty);
-            _renameButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Note, IconSize = 12, Text = "Umbenennen", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+            _renameButton = new FlatButton { Style = ButtonStyle.Dark, Icon = AppIcon.Note, IconSize = 12, Text = "Rename", Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
             _renameButton.Click += (_, _) => RenameRequested?.Invoke(this, EventArgs.Empty);
             _folderButton = new FlatButton { Style = ButtonStyle.Ghost, Icon = AppIcon.Folder, IconSize = 15, Radius = 9, BackColor = Theme.Card };
             _folderButton.Click += (_, _) => OpenFolderRequested?.Invoke(this, EventArgs.Empty);
@@ -38,11 +38,11 @@ internal sealed class LibraryPage : Panel
 
             var tips = new ToolTip { AutoPopDelay = 10000, InitialDelay = 350, ShowAlways = true };
             string tip = $"{clip.Title}\n{UiFormat.ClipMeta(clip)}\n{clip.FilePath}";
-            if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal-Original: {clip.OriginalFileName}";
+            if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
             tips.SetToolTip(this, tip);
-            tips.SetToolTip(_exportButton, "Spuren mischen und als MP4/MKV exportieren");
-            tips.SetToolTip(_renameButton, "Titel ändern (MKV-Tag aktualisieren + Datei umbenennen)");
-            tips.SetToolTip(_folderButton, "Clip im Explorer anzeigen");
+            tips.SetToolTip(_exportButton, "Mix tracks and export as MP4/MKV");
+            tips.SetToolTip(_renameButton, "Rename clip (update MKV tag + file name)");
+            tips.SetToolTip(_folderButton, "Show clip in Explorer");
         }
 
         protected override void OnLayout(LayoutEventArgs levent)
@@ -96,16 +96,16 @@ internal sealed class LibraryPage : Panel
         _searchBox = new TextBox
         {
             BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-            Font = Theme.FontBase, PlaceholderText = "Suchen: Titel, Monitor, Quelle, Datum …"
+            Font = Theme.FontBase, PlaceholderText = "Search: title, monitor, source, date …"
         };
         _searchBox.TextChanged += (_, _) => ApplyFilter();
         Controls.Add(_searchBox);
 
-        _refreshButton = new FlatButton { Text = "Aktualisieren", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _refreshButton.Click += async (_, _) => await SyncAsync(true);
         Controls.Add(_refreshButton);
 
-        _rebuildButton = new FlatButton { Text = "Index aus MKVs neu aufbauen", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _rebuildButton = new FlatButton { Text = "Rebuild index from MKVs", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _rebuildButton.Click += async (_, _) => await RebuildIndexAsync();
         Controls.Add(_rebuildButton);
 
@@ -123,7 +123,7 @@ internal sealed class LibraryPage : Panel
         _emptyLabel = new Label
         {
             BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontTitle, TextAlign = ContentAlignment.MiddleCenter,
-            Text = "Noch keine Clips.\n\nStarte den Clip-Puffer und drücke F9 oder importiere Medal-Clips.\nDie Bibliothek wird ausschließlich aus den MKV-Dateien im Ordner „clips“ aufgebaut."
+            Text = "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
         };
         Controls.Add(_emptyLabel);
 
@@ -144,42 +144,42 @@ internal sealed class LibraryPage : Panel
         {
             if (string.IsNullOrWhiteSpace(_host.FfprobePath) || !File.Exists(_host.FfprobePath))
             {
-                _countLabel.Text = "ffprobe nicht gefunden – Bibliothek kann nicht synchronisiert werden.";
+                _countLabel.Text = "ffprobe not found – the library cannot be synchronized.";
                 ReloadFromLibrary();
                 return;
             }
-            _countLabel.Text = "Synchronisiere Bibliothek mit den MKV-Dateien …";
+            _countLabel.Text = "Synchronizing library with the MKV files …";
             var res = await Task.Run(() => _host.Library.SyncAsync());
             _syncing = false;
             ReloadFromLibrary();
-            if (manual) _host.SetToast(res.Probed > 0 || res.Removed > 0 ? $"Bibliothek synchronisiert: {res.Probed} neu/geändert, {res.Removed} entfernt." : "Bibliothek ist aktuell.", ToastKind.Info, 3.5);
+            if (manual) _host.SetToast(res.Probed > 0 || res.Removed > 0 ? $"Library synchronized: {res.Probed} new/changed, {res.Removed} removed." : "Library is up to date.", ToastKind.Info, 3.5);
         }
         catch (Exception ex)
         {
-            Log.Error("Bibliotheks-Sync fehlgeschlagen", ex);
+            Log.Error("Library sync failed", ex);
             _syncing = false;
-            _countLabel.Text = "Sync-Fehler: " + ex.Message;
+            _countLabel.Text = "Sync error: " + ex.Message;
         }
     }
 
     private async Task RebuildIndexAsync()
     {
         if (_busy || _syncing) return;
-        var r = MessageBox.Show(this, "Bibliotheks-Index vollständig aus den MKV-Dateien neu aufbauen?\nDie MKVs selbst bleiben unverändert.", "Index neu aufbauen", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        var r = MessageBox.Show(this, "Rebuild the library index completely from the MKV files?\nThe MKVs themselves remain unchanged.", "Rebuild index", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (r != DialogResult.Yes) return;
         _busy = true;
         _rebuildButton.Enabled = false;
         _refreshButton.Enabled = false;
         try
         {
-            var progress = new Progress<SyncProgress>(p => _countLabel.Text = $"Baue Index neu auf: {p.Done}/{p.Total} – {p.Current}");
+            var progress = new Progress<SyncProgress>(p => _countLabel.Text = $"Rebuilding index: {p.Done}/{p.Total} – {p.Current}");
             var res = await Task.Run(() => _host.Library.RebuildAsync(progress));
-            _host.SetToast($"Index neu aufgebaut: {res.TotalFiles} MKVs, {res.Errors} Fehler.", res.Errors > 0 ? ToastKind.Warning : ToastKind.Info, 4);
+            _host.SetToast($"Index rebuilt: {res.TotalFiles} MKVs, {res.Errors} errors.", res.Errors > 0 ? ToastKind.Warning : ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
-            Log.Error("Index-Neuaufbau fehlgeschlagen", ex);
-            _host.SetToast("Index-Neuaufbau fehlgeschlagen: " + ex.Message, ToastKind.Error, 6);
+            Log.Error("Rebuilding the index failed", ex);
+            _host.SetToast("Rebuilding the index failed: " + ex.Message, ToastKind.Error, 6);
         }
         finally
         {
@@ -194,7 +194,7 @@ internal sealed class LibraryPage : Panel
     {
         if (IsDisposed) return;
         try { _allClips = _host.Library.GetAll(); }
-        catch (Exception ex) { Log.Warn("Bibliothek konnte nicht gelesen werden", ex); _allClips = []; }
+        catch (Exception ex) { Log.Warn("Library could not be read", ex); _allClips = []; }
         ApplyFilter();
     }
 
@@ -216,8 +216,8 @@ internal sealed class LibraryPage : Panel
         int total = _allClips.Count;
         int filtered = q.Length > 0 ? items.Count() : total;
         _countLabel.Text = total == 0
-            ? "Keine Clips in der Bibliothek."
-            : (q.Length > 0 ? $"{filtered} Treffer (von {total})" : $"{total} Clip(s)") + (filtered > MaxRows ? $" – zeige die neuesten {MaxRows}, Suche zum Eingrenzen" : $" · Ordner: {_host.Library.ClipsDir}");
+            ? "No clips in the library."
+            : (q.Length > 0 ? $"{filtered} matches (of {total})" : $"{total} clip(s)") + (filtered > MaxRows ? $" – showing the newest {MaxRows}, use search to narrow down" : $" · Folder: {_host.Library.ClipsDir}");
 
         _flow.SuspendLayout();
         foreach (Control c in _flow.Controls.Cast<Control>().ToList()) c.Dispose();
@@ -249,7 +249,7 @@ internal sealed class LibraryPage : Panel
     {
         if (!File.Exists(clip.FilePath))
         {
-            _host.SetToast("Clip-Datei nicht gefunden – bitte Bibliothek aktualisieren.", ToastKind.Warning, 4);
+            _host.SetToast("Clip file not found – please refresh the library.", ToastKind.Warning, 4);
             return;
         }
         using var dlg = new ExportDialog(_host, clip);
@@ -262,17 +262,17 @@ internal sealed class LibraryPage : Panel
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         string newTitle = dlg.NewTitle;
         if (string.IsNullOrWhiteSpace(newTitle) || newTitle.Trim() == clip.Title) return;
-        _host.SetToast("Titel wird aktualisiert (MKV-Tag + Dateiname) …", ToastKind.Info, 4);
+        _host.SetToast("Updating title (MKV tag + file name) …", ToastKind.Info, 4);
         try
         {
             var updated = await Task.Run(() => _host.Library.RetagAndRenameAsync(clip, newTitle.Trim()));
             ReloadFromLibrary();
-            _host.SetToast($"Titel geändert: {updated.Title}", ToastKind.Info, 4);
+            _host.SetToast($"Title changed: {updated.Title}", ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
-            Log.Error("Umbenennen fehlgeschlagen", ex);
-            _host.SetToast("Umbenennen fehlgeschlagen: " + ex.Message, ToastKind.Error, 7);
+            Log.Error("Renaming failed", ex);
+            _host.SetToast("Renaming failed: " + ex.Message, ToastKind.Error, 7);
         }
     }
 
@@ -287,8 +287,8 @@ internal sealed class LibraryPage : Panel
         }
         catch (Exception ex)
         {
-            Log.Warn("Explorer konnte nicht geöffnet werden", ex);
-            _host.SetToast("Ordner konnte nicht geöffnet werden: " + ex.Message, ToastKind.Warning, 4);
+            Log.Warn("Explorer could not be opened", ex);
+            _host.SetToast("Folder could not be opened: " + ex.Message, ToastKind.Warning, 4);
         }
     }
 

@@ -20,9 +20,9 @@ internal sealed class MainForm : Form
     private const int HotkeyId = 0x4353;
     private const int WmHotkey = 0x0312;
 
-    private static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-DE");
+    private static readonly CultureInfo German = CultureInfo.InvariantCulture;
 
-    private readonly string[] _tabNames = ["Aufnahme", "Bibliothek", "Import", "Einstellungen"];
+    private readonly string[] _tabNames = ["Capture", "Library", "Import", "Settings"];
     private readonly FlatButton[] _navButtons = new FlatButton[4];
     private readonly StatusPill _statusPill = new();
     private readonly Panel _pageHost = new();
@@ -78,7 +78,7 @@ internal sealed class MainForm : Form
         Monitors = DxgiMonitorEnumerator.GetMonitors();
         Library = new LibraryService(AppPaths.DataDir, FfmpegPath, FfprobePath);
 
-        Text = "ClipStudio – Daueraufnahme, Clip-Puffer & Bibliothek";
+        Text = "ClipStudio – Continuous Recording, Clip Buffer & Library";
         AutoScaleMode = AutoScaleMode.None;
         StartPosition = FormStartPosition.Manual;
         BackColor = Theme.Bg;
@@ -112,7 +112,7 @@ internal sealed class MainForm : Form
 
         _statusPill.BackColor = Theme.Bg;
         Controls.Add(_statusPill);
-        SetStatus("Bereit", Theme.TextMuted, false);
+        SetStatus("Ready", Theme.TextMuted, false);
 
         BuildPages(0);
 
@@ -160,7 +160,7 @@ internal sealed class MainForm : Form
         UpdateFreeSpace();
         if (_hotkeyInitialFailed)
         {
-            SetToast($"Hotkey {HotkeyDisplay} ist bereits belegt – bitte in den Einstellungen ändern.", ToastKind.Warning, 7);
+            SetToast($"Hotkey {HotkeyDisplay} is already in use – please change it in Settings.", ToastKind.Warning, 7);
         }
         StartInitialLibrarySync();
     }
@@ -179,12 +179,12 @@ internal sealed class MainForm : Form
                 {
                     LibraryPageControl?.ReloadFromLibrary();
                     SettingsPageControl?.UpdateStorageInfo();
-                    if (res.Errors > 0) SetToast($"{res.Errors} MKV-Datei(en) konnten nicht gelesen werden.", ToastKind.Warning, 6);
+                    if (res.Errors > 0) SetToast($"{res.Errors} MKV file(s) could not be read.", ToastKind.Warning, 6);
                 });
             }
             catch (Exception ex)
             {
-                Log.Error("Initialer Bibliotheks-Sync fehlgeschlagen", ex);
+                Log.Error("Initial library sync failed", ex);
             }
         });
     }
@@ -229,7 +229,7 @@ internal sealed class MainForm : Form
         else
         {
             _hotkeyInitialFailed = true;
-            Log.Warn($"Hotkey {HotkeyHelper.Format(mods, key)} konnte nicht registriert werden.");
+            Log.Warn($"Hotkey {HotkeyHelper.Format(mods, key)} could not be registered.");
         }
     }
 
@@ -263,7 +263,7 @@ internal sealed class MainForm : Form
             {
                 _hotkeyRegistered = false;
             }
-            if (showToast) SetToast($"Hotkey {HotkeyHelper.Format(modifiers, key)} ist bereits belegt – bitte anderen wählen.", ToastKind.Warning, 5);
+            if (showToast) SetToast($"Hotkey {HotkeyHelper.Format(modifiers, key)} is already in use – please choose another one.", ToastKind.Warning, 5);
             return false;
         }
 
@@ -274,7 +274,7 @@ internal sealed class MainForm : Form
         Settings.HotkeyKey = key;
         MarkSettingsDirty();
         CapturePageControl?.UpdateHotkeyBadge();
-        if (showToast) SetToast("Hotkey gesetzt: " + HotkeyHelper.Format(modifiers, key), ToastKind.Info, 3);
+        if (showToast) SetToast("Hotkey set: " + HotkeyHelper.Format(modifiers, key), ToastKind.Info, 3);
         return true;
     }
 
@@ -309,10 +309,10 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            Log.Warn("Clip-Feedback fehlgeschlagen", ex);
+            Log.Warn("Clip feedback failed", ex);
         }
         long lenFrames = (long)Settings.ClipLengthSeconds * AudioConst.SampleRate;
-        SetToast($"Speichere die letzten {CaptureCard.FormatMinSec(lenFrames)} Min – Clip wird im Hintergrund erzeugt …", ToastKind.Info, 3.5);
+        SetToast($"Saving the last {CaptureCard.FormatMinSec(lenFrames)} min – clip is being created in the background …", ToastKind.Info, 3.5);
     }
 
     internal void ShowOverlay()
@@ -327,7 +327,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            Log.Warn("Overlay konnte nicht angezeigt werden", ex);
+            Log.Warn("Overlay could not be shown", ex);
         }
     }
 
@@ -341,34 +341,34 @@ internal sealed class MainForm : Form
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
             if (result.Warning != null)
-                SetToast("Clip gespeichert, aber: " + result.Warning, ToastKind.Warning, 9);
+                SetToast("Clip saved, but: " + result.Warning, ToastKind.Warning, 9);
             else
-                SetToast($"Clip gespeichert: {result.Title} · {UiFormat.DurationShort(result.DurationSeconds)} · {UiFormat.FileSize(result.SizeBytes)}", ToastKind.Info, 5);
-            if (clip == null) Log.Warn("Gespeicherter Clip konnte nicht in die Bibliothek aufgenommen werden: " + result.MkvPath);
+                SetToast($"Clip saved: {result.Title} · {UiFormat.DurationShort(result.DurationSeconds)} · {UiFormat.FileSize(result.SizeBytes)}", ToastKind.Info, 5);
+            if (clip == null) Log.Warn("Saved clip could not be added to the library: " + result.MkvPath);
         }
         catch (Exception ex)
         {
-            Log.Error("Fehler beim Aktualisieren der Bibliothek nach Clip-Speicherung", ex);
-            SetToast("Clip gespeichert, aber Bibliothek konnte nicht aktualisiert werden: " + ex.Message, ToastKind.Warning, 6);
+            Log.Error("Error updating the library after saving a clip", ex);
+            SetToast("Clip saved, but the library could not be updated: " + ex.Message, ToastKind.Warning, 6);
         }
     }
 
     private void HandleClipFailed(string title, Exception ex)
     {
-        Log.Error("Clip-Finalisierung fehlgeschlagen: " + title, ex);
-        SetToast($"{title} konnte nicht gespeichert werden: {ex.Message}", ToastKind.Error, 10);
+        Log.Error("Clip finalization failed: " + title, ex);
+        SetToast($"{title} could not be saved: {ex.Message}", ToastKind.Error, 10);
     }
 
     private void HandleEngineNotice(EngineNotice notice)
     {
         if (notice.Level == EngineNoticeLevel.Warning)
         {
-            Log.Warn("Hinweis: " + notice.Message, notice.Exception);
+            Log.Warn("Notice: " + notice.Message, notice.Exception);
             SetToast(notice.Message, ToastKind.Warning, 8);
         }
         else if (notice.Level == EngineNoticeLevel.Error)
         {
-            Log.Error("Fehler: " + notice.Message, notice.Exception);
+            Log.Error("Error: " + notice.Message, notice.Exception);
             SetToast(notice.Message, ToastKind.Error, 9);
         }
         else
@@ -382,7 +382,7 @@ internal sealed class MainForm : Form
         Log.Error(title, ex);
         string detail = ex.Message;
         SetToast(title + ": " + detail, ToastKind.Error, 8);
-        MessageBox.Show(this, title + ".\n\n" + detail + "\n\nDetails stehen im Log:\n" + Log.LogFilePath, "ClipStudio",
+        MessageBox.Show(this, title + ".\n\n" + detail + "\n\nSee the log for details:\n" + Log.LogFilePath, "ClipStudio",
             MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
@@ -465,14 +465,14 @@ internal sealed class MainForm : Form
                         if (ok && !IsDisposed)
                         {
                             SetToast(info != null
-                                ? $"Discord verbunden ({info.DisplayName}.exe, PID {info.Pid})."
-                                : "Discord beendet – PC-Audio wird ohne Discord erfasst.", ToastKind.Info, 4);
+                                ? $"Discord connected ({info.DisplayName}.exe, PID {info.Pid})."
+                                : "Discord closed – PC Audio is captured without Discord.", ToastKind.Info, 4);
                         }
                     }
                     catch (Exception ex)
                     {
-                        Log.Error("Discord-Umstellung fehlgeschlagen", ex);
-                        SetToast("Discord-Quelle konnte nicht aktualisiert werden.", ToastKind.Warning, 5);
+                        Log.Error("Switching the Discord source failed", ex);
+                        SetToast("Discord source could not be updated.", ToastKind.Warning, 5);
                     }
                     finally { _discordSwitching = false; }
                     if (!IsDisposed) CapturePageControl?.UpdateDiscordInfo(ProcessDetector.FindDiscord(), false);
@@ -481,7 +481,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            Log.Warn("Discord-Überwachung fehlgeschlagen", ex);
+            Log.Warn("Discord monitoring failed", ex);
         }
         finally
         {
@@ -502,7 +502,7 @@ internal sealed class MainForm : Form
                 if (drive.IsReady)
                 {
                     double gb = drive.AvailableFreeSpace / (1024.0 * 1024 * 1024);
-                    text = gb >= 10 ? Math.Round(gb).ToString("0", German) + " GB frei" : gb.ToString("0.0", German) + " GB frei";
+                    text = gb >= 10 ? Math.Round(gb).ToString("0", CultureInfo.InvariantCulture) + " GB free" : gb.ToString("0.0", CultureInfo.InvariantCulture) + " GB free";
                 }
             }
         }
@@ -555,7 +555,7 @@ internal sealed class MainForm : Form
     {
         if (CapturePageControl != null && (CapturePageControl.IsCapturing || CapturePageControl.IsBusy))
         {
-            SetToast("Bitte zuerst die Aufnahme beenden, bevor du die Einrichtung änderst.", ToastKind.Warning, 4);
+            SetToast("Please stop the recording before changing the setup.", ToastKind.Warning, 4);
             return;
         }
         using var dlg = new SetupAssistantForm(AppPaths.DataDir, Settings.Clone(), Monitors, isFirstRun: false, initialStep);
@@ -577,11 +577,11 @@ internal sealed class MainForm : Form
             StartInitialLibrarySync();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
-            SetToast("Einrichtung übernommen – Datenordner: " + AppPaths.DataDir, ToastKind.Info, 5);
+            SetToast("Setup applied – data folder: " + AppPaths.DataDir, ToastKind.Info, 5);
         }
         catch (Exception ex)
         {
-            ShowStartError("Einrichtung konnte nicht übernommen werden", ex);
+            ShowStartError("Setup could not be applied", ex);
         }
     }
 
@@ -596,7 +596,7 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            Log.Warn("Autostart konnte nicht gesetzt werden", ex);
+            Log.Warn("Autostart could not be set", ex);
         }
     }
 
@@ -640,7 +640,7 @@ internal sealed class MainForm : Form
         int pad = Theme.S(this, 16);
         Theme.DrawLogo(g, new RectangleF(pad, Theme.S(this, 12), Theme.S(this, 34), Theme.S(this, 34)));
         TextRenderer.DrawText(g, "ClipStudio", Theme.FontBig, new Rectangle(pad + Theme.S(this, 46), Theme.S(this, 8), Theme.S(this, 270), Theme.S(this, 25)), Theme.Text, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Daueraufnahme, Clip-Puffer & MKV-Bibliothek", Theme.FontSmall, new Rectangle(pad + Theme.S(this, 46), Theme.S(this, 31), Theme.S(this, 300), Theme.S(this, 17)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Continuous Recording, Clip Buffer & MKV Library", Theme.FontSmall, new Rectangle(pad + Theme.S(this, 46), Theme.S(this, 31), Theme.S(this, 300), Theme.S(this, 17)), Theme.TextMuted, Theme.LeftCenter);
         using (var pen = new Pen(Theme.BorderSoft, 1f))
         {
             g.DrawLine(pen, pad, Theme.S(this, 54), ClientSize.Width - pad, Theme.S(this, 54));
@@ -664,17 +664,17 @@ internal sealed class MainForm : Form
         else if (CapturePageControl != null && CapturePageControl.IsCapturing)
         {
             long len = (long)Settings.ClipLengthSeconds * AudioConst.SampleRate;
-            message = "Aufnahme läuft – " + HotkeyDisplay + " speichert im Clip-Puffer die letzten " + CaptureCard.FormatMinSec(len) + " Min.";
+            message = "Recording running – " + HotkeyDisplay + " saves the last " + CaptureCard.FormatMinSec(len) + " min in the Clip Buffer.";
             dotColor = Theme.Accent;
         }
         else
         {
-            message = "Bereit (Standard: Aus) – wähle Clip-Puffer oder Daueraufnahme und starte dann.";
+            message = "Ready (default: Off) – select Clip Buffer or Continuous Recording, then start.";
             dotColor = Theme.TextDim;
         }
 
         bool ffmpegOk = !string.IsNullOrEmpty(FfmpegPath) && File.Exists(FfmpegPath);
-        string right = (ffmpegOk ? "FFmpeg bereit" : "FFmpeg fehlt") + (_freeSpaceText.Length > 0 ? "  ·  " + _freeSpaceText : "");
+        string right = (ffmpegOk ? "FFmpeg ready" : "FFmpeg missing") + (_freeSpaceText.Length > 0 ? "  ·  " + _freeSpaceText : "");
         Color rightColor = ffmpegOk ? Theme.TextDim : Theme.Amber;
         int footerHeight = Theme.S(this, 24);
         int footerY = ClientSize.Height - footerHeight;
@@ -700,11 +700,11 @@ internal sealed class MainForm : Form
             e.Cancel = true;
             if (CapturePageControl!.IsBusy)
             {
-                SetToast("Bitte warten, bis der Vorgang abgeschlossen ist.", ToastKind.Info, 3);
+                SetToast("Please wait until the current operation has finished.", ToastKind.Info, 3);
                 return;
             }
             var result = MessageBox.Show(this,
-                "Die Aufnahme läuft noch.\n\nAufnahme beenden, Clip speichern und ClipStudio schließen?\nNoch nicht gespeicherte Puffer-Minuten gehen verloren.",
+                "Recording is still running.\n\nStop the recording, save the clip and close ClipStudio?\nBuffered minutes that have not been saved yet will be lost.",
                 "ClipStudio", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (result == DialogResult.Yes)
             {
@@ -720,7 +720,7 @@ internal sealed class MainForm : Form
     private async Task CloseAfterStopAsync()
     {
         try { if (CapturePageControl != null) await CapturePageControl.StopForCloseAsync(); }
-        catch (Exception ex) { Log.Error("Fehler beim Beenden vor dem Schließen", ex); }
+        catch (Exception ex) { Log.Error("Error while stopping before closing", ex); }
         _closingAfterStop = true;
         Close();
     }
@@ -734,8 +734,8 @@ internal sealed class MainForm : Form
         UnregisterHotkey();
         try { _overlay?.Close(); } catch { /* egal */ }
         try { ClipSound.Dispose(); } catch { /* egal */ }
-        try { Settings.Save(); } catch (Exception ex) { Log.Warn("Einstellungen konnten beim Beenden nicht gespeichert werden", ex); }
-        try { Engine.Dispose(); } catch (Exception ex) { Log.Warn("AudioEngine-Dispose-Fehler", ex); }
+        try { Settings.Save(); } catch (Exception ex) { Log.Warn("Settings could not be saved on exit", ex); }
+        try { Engine.Dispose(); } catch (Exception ex) { Log.Warn("AudioEngine dispose error", ex); }
         try { _appIcon?.Dispose(); } catch { /* egal */ }
     }
 

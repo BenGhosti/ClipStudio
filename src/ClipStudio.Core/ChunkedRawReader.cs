@@ -28,7 +28,7 @@ internal sealed class ChunkedRawReader : IDisposable
     public void ReadFrames(Span<float> destination, int frames)
     {
         int floatsWanted = frames * AudioConst.Channels;
-        if (destination.Length < floatsWanted) throw new ArgumentException("Zielpuffer zu klein.");
+        if (destination.Length < floatsWanted) throw new ArgumentException("Destination buffer too small.");
         var dest = destination.Slice(0, floatsWanted);
         dest.Clear();
 
@@ -121,7 +121,7 @@ internal sealed class ChunkedRawReader : IDisposable
                     }
                     catch (Exception ex)
                     {
-                        Log.Warn("Chunk-Datei konnte nicht gelesen werden: " + path, ex);
+                        Log.Warn("Chunk file could not be read: " + path, ex);
                         _stream = null;
                     }
                 }

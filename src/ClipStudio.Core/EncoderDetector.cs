@@ -108,18 +108,18 @@ public static class EncoderDetector
             {
                 var sw = candidates.FirstOrDefault(c => !c.Hardware && Avail(c));
                 if (sw != null) return sw;
-                throw new NotSupportedException("Kein Software-Encoder für " + QualityAdvisor.CodecDisplayName(codec) + " verfügbar.");
+                throw new NotSupportedException("No software encoder for " + QualityAdvisor.CodecDisplayName(codec) + " available.");
             }
             if (mode == EncoderMode.Hardware)
             {
                 var hw = candidates.FirstOrDefault(c => c.Hardware && Avail(c));
                 if (hw != null) return hw;
-                throw new NotSupportedException("Kein Hardware-Encoder für " + QualityAdvisor.CodecDisplayName(codec) + " verfügbar. Bitte Auto oder Software wählen.");
+                throw new NotSupportedException("No hardware encoder for " + QualityAdvisor.CodecDisplayName(codec) + " available. Please choose Auto or Software.");
             }
             // Auto: erster verfügbarer (Hardware zuerst, danach Software)
             var any = candidates.FirstOrDefault(Avail);
             if (any != null) return any;
-            throw new NotSupportedException("Kein funktionierender Encoder für " + QualityAdvisor.CodecDisplayName(codec) + " gefunden.");
+            throw new NotSupportedException("No working encoder found for " + QualityAdvisor.CodecDisplayName(codec) + " found.");
         }
     }
 
@@ -159,7 +159,7 @@ public static class EncoderDetector
             }
             catch (Exception ex)
             {
-                Log.Warn("Encoder-Cache konnte nicht gelesen werden", ex);
+                Log.Warn("Encoder cache could not be read", ex);
             }
         }
 
@@ -176,7 +176,7 @@ public static class EncoderDetector
             {
                 bool ok = results.TryGetValue(name, out bool v) && v;
                 loaded[name] = ok;
-                Log.Info($"Encoder-Test {name}: {(ok ? "OK" : "nicht verfügbar")}");
+                Log.Info($"Encoder test {name}: {(ok ? "OK" : "not available")}");
             }
             try
             {
@@ -186,7 +186,7 @@ public static class EncoderDetector
             }
             catch (Exception ex)
             {
-                Log.Warn("Encoder-Cache konnte nicht gespeichert werden", ex);
+                Log.Warn("Encoder cache could not be saved", ex);
             }
         }
 

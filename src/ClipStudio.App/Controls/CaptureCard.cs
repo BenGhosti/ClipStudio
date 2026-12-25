@@ -15,7 +15,7 @@ internal enum CaptureUiState
 /// <summary>Karte für Moduswahl (Aus / Clip-Puffer / Daueraufnahme), Timer, Puffer-Status und F9-Button.</summary>
 internal sealed class CaptureCard : RoundedPanel
 {
-    private static readonly CultureInfo German = CultureInfo.GetCultureInfo("de-DE");
+    private static readonly CultureInfo German = CultureInfo.InvariantCulture;
 
     private readonly FlatButton _modeOff;
     private readonly FlatButton _modeReplay;
@@ -52,9 +52,9 @@ internal sealed class CaptureCard : RoundedPanel
         BorderColor = Theme.Border;
         Radius = 18;
 
-        _modeOff = MakeModeButton("Aus", "Kein Puffer, keine Aufnahme");
-        _modeReplay = MakeModeButton("Clip-Puffer", "läuft im RAM, F9 speichert");
-        _modeContinuous = MakeModeButton("Daueraufnahme", "schreibt direkt eine MKV");
+        _modeOff = MakeModeButton("Off", "No buffer, no recording");
+        _modeReplay = MakeModeButton("Clip Buffer", "runs in RAM, F9 saves");
+        _modeContinuous = MakeModeButton("Continuous", "writes one MKV directly");
         _modeOff.Click += (_, _) => ModeSelected?.Invoke(CaptureMode.Off);
         _modeReplay.Click += (_, _) => ModeSelected?.Invoke(CaptureMode.Replay);
         _modeContinuous.Click += (_, _) => ModeSelected?.Invoke(CaptureMode.Continuous);
@@ -64,7 +64,7 @@ internal sealed class CaptureCard : RoundedPanel
         {
             Style = ButtonStyle.Primary,
             Icon = AppIcon.Record,
-            Text = "Modus wählen",
+            Text = "Select mode",
             Radius = 12,
             IconSize = 16,
             BackColor = Theme.Card,
@@ -78,7 +78,7 @@ internal sealed class CaptureCard : RoundedPanel
         {
             Style = ButtonStyle.Secondary,
             Icon = AppIcon.Save,
-            Text = "Letzte 5 Min speichern",
+            Text = "Save last 5 min",
             Badge = _hotkeyBadge,
             Radius = 10,
             IconSize = 13,
@@ -118,7 +118,7 @@ internal sealed class CaptureCard : RoundedPanel
 
     private void UpdateClipButtonText()
     {
-        _clipButton.Text = "Letzte " + FormatCompact(_clipLengthFrames) + " speichern";
+        _clipButton.Text = "Save last " + FormatCompact(_clipLengthFrames);
     }
 
     public void SetState(CaptureMode selectedMode, CaptureUiState state)
@@ -159,17 +159,17 @@ internal sealed class CaptureCard : RoundedPanel
         {
             case CaptureUiState.Starting:
                 _startStop.Enabled = false; _startStop.Style = ButtonStyle.Primary; _startStop.AccentOverride = Theme.Accent;
-                _startStop.Icon = AppIcon.Record; _startStop.Text = "Starte Aufnahme …";
+                _startStop.Icon = AppIcon.Record; _startStop.Text = "Starting recording …";
                 _clipButton.Enabled = false;
                 break;
             case CaptureUiState.Capturing:
                 _startStop.Enabled = true; _startStop.Style = ButtonStyle.Danger; _startStop.AccentOverride = null;
-                _startStop.Icon = AppIcon.Stop; _startStop.Text = "Aufnahme beenden";
+                _startStop.Icon = AppIcon.Stop; _startStop.Text = "Stop recording";
                 _clipButton.Enabled = _selectedMode == CaptureMode.Replay;
                 break;
             case CaptureUiState.Stopping:
                 _startStop.Enabled = false; _startStop.Style = ButtonStyle.Danger; _startStop.AccentOverride = null;
-                _startStop.Icon = AppIcon.Stop; _startStop.Text = "Speichere …";
+                _startStop.Icon = AppIcon.Stop; _startStop.Text = "Saving …";
                 _clipButton.Enabled = false;
                 break;
             default:
@@ -178,9 +178,9 @@ internal sealed class CaptureCard : RoundedPanel
                 _startStop.Icon = AppIcon.Record;
                 _startStop.Text = _selectedMode switch
                 {
-                    CaptureMode.Replay => "Clip-Puffer starten",
-                    CaptureMode.Continuous => "Daueraufnahme starten",
-                    _ => "Modus wählen"
+                    CaptureMode.Replay => "Start Clip Buffer",
+                    CaptureMode.Continuous => "Start Continuous Recording",
+                    _ => "Select mode"
                 };
                 _clipButton.Enabled = false;
                 break;
@@ -232,13 +232,13 @@ internal sealed class CaptureCard : RoundedPanel
         int pad = Theme.S(this, 20);
 
         var headerRect = new Rectangle(pad, Theme.S(this, 12), Width / 2, Theme.S(this, 17));
-        TextRenderer.DrawText(g, "AUFNAHME-MODUS", Theme.FontSection, headerRect, Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "RECORDING MODE", Theme.FontSection, headerRect, Theme.TextMuted, Theme.LeftCenter);
 
         string modeLabel = _selectedMode switch
         {
-            CaptureMode.Replay => "Clip-Puffer (RAM)",
-            CaptureMode.Continuous => "Daueraufnahme (eine MKV)",
-            _ => "Aus"
+            CaptureMode.Replay => "Clip Buffer (RAM)",
+            CaptureMode.Continuous => "Continuous (one MKV)",
+            _ => "Off"
         };
         var modeRect = new Rectangle(Width / 2 - Theme.S(this, 40), Theme.S(this, 12), Width / 2 - pad + Theme.S(this, 40), Theme.S(this, 17));
         TextRenderer.DrawText(g, modeLabel, Theme.FontSmall, modeRect, _state == CaptureUiState.Capturing ? Theme.Accent : Theme.TextMuted, Theme.RightCenter);
@@ -259,30 +259,30 @@ internal sealed class CaptureCard : RoundedPanel
             string ram = _ramBytes >= 1024L * 1024 * 1024 ? (_ramBytes / 1073741824.0).ToString("0.00", German) + " GB" : (_ramBytes / 1048576.0).ToString("0", German) + " MB";
             if (_selectedMode == CaptureMode.Continuous)
             {
-                leftText = $"Daueraufnahme läuft · RAM {ram}" + (_videoTracks > 0 ? $" · {_videoTracks} Videospur(en)" : " · nur Audio");
+                leftText = $"Continuous recording running · RAM {ram}" + (_videoTracks > 0 ? $" · {_videoTracks} video track(s)" : " · audio only");
             }
             else
             {
-                leftText = $"Puffer {FormatMinSec(_bufferedFrames)} / {FormatMinSec(_clipLengthFrames)} · RAM {ram}" + (_videoTracks > 0 ? $" · {_videoTracks} Video" : " · Audio");
+                leftText = $"Buffer {FormatMinSec(_bufferedFrames)} / {FormatMinSec(_clipLengthFrames)} · RAM {ram}" + (_videoTracks > 0 ? $" · {_videoTracks} video" : " · audio");
             }
             leftColor = Theme.Text;
         }
-        else if (_state == CaptureUiState.Starting) { leftText = "Aufnahme wird vorbereitet (Encoder/Quellen) …"; leftColor = Theme.Amber; }
-        else if (_state == CaptureUiState.Stopping) { leftText = _pending > 0 ? "Clips werden gespeichert …" : "Aufnahme wird beendet …"; leftColor = Theme.Amber; }
+        else if (_state == CaptureUiState.Starting) { leftText = "Preparing recording (encoder/sources) …"; leftColor = Theme.Amber; }
+        else if (_state == CaptureUiState.Stopping) { leftText = _pending > 0 ? "Saving clips …" : "Stopping recording …"; leftColor = Theme.Amber; }
         else
         {
             leftText = _selectedMode == CaptureMode.Off
-                ? "Standard: Aus – wähle Clip-Puffer oder Daueraufnahme."
+                ? "Default: Off – select Clip Buffer or Continuous."
                 : (_selectedMode == CaptureMode.Replay
-                    ? $"Bereit – Puffer {FormatMinSec(_clipLengthFrames)} im RAM, F9 speichert."
-                    : "Bereit – Daueraufnahme schreibt eine MKV pro Session.");
+                    ? $"Ready – {FormatMinSec(_clipLengthFrames)} buffer in RAM, F9 saves."
+                    : "Ready – continuous recording writes one MKV per session.");
         }
         var leftRect = new Rectangle(pad, infoY, Width / 2 + Theme.S(this, 60), infoH);
         TextRenderer.DrawText(g, leftText, Theme.FontSmall, leftRect, leftColor, Theme.LeftCenter);
 
         if (_state == CaptureUiState.Capturing && _selectedMode == CaptureMode.Replay)
         {
-            string rightText = _pending > 0 ? "Clip wird im Hintergrund gespeichert …" : (_bufferedFrames >= _clipLengthFrames ? "Puffer voll – F9 speichert die letzten " + FormatMinSec(_clipLengthFrames) + " Min" : "Puffer füllt sich noch …");
+            string rightText = _pending > 0 ? "Clip is being saved in the background …" : (_bufferedFrames >= _clipLengthFrames ? "Buffer full – F9 saves the last " + FormatMinSec(_clipLengthFrames) + " min" : "Buffer is filling …");
             Color rc = _pending > 0 ? Theme.Amber : Theme.TextMuted;
             var rightRect = new Rectangle(Width / 2 + Theme.S(this, 20), infoY, Width / 2 - pad - Theme.S(this, 20), infoH);
             TextRenderer.DrawText(g, rightText, Theme.FontSmall, rightRect, rc, Theme.RightCenter);
@@ -335,14 +335,14 @@ internal sealed class CaptureCard : RoundedPanel
     internal static string FormatCompact(long frames)
     {
         double seconds = Math.Max(0, frames) / (double)AudioConst.SampleRate;
-        if (seconds < 60) return $"{(int)Math.Round(seconds)} Sek.";
+        if (seconds < 60) return $"{(int)Math.Round(seconds, MidpointRounding.AwayFromZero)} sec";
         double minutes = seconds / 60.0;
         if (Math.Abs(minutes - Math.Round(minutes)) < 0.02)
         {
             int m = (int)Math.Round(minutes);
-            if (m >= 120 && m % 60 == 0) return $"{m / 60} Std";
-            return $"{m} Min";
+            if (m >= 120 && m % 60 == 0) return $"{m / 60} h";
+            return $"{m} min";
         }
-        return minutes.ToString("0.#", German) + " Min";
+        return minutes.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " min";
     }
 }

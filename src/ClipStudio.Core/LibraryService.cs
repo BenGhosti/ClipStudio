@@ -107,7 +107,7 @@ public sealed class LibraryService
             catch (Exception ex)
             {
                 // Beschädigte Cache-DB löschen und neu anlegen (Quelle sind immer die MKVs).
-                Log.Warn("library.db defekt – wird neu angelegt: " + ex.Message);
+                Log.Warn("library.db is corrupt – recreating it: " + ex.Message);
                 try { SqliteConnection.ClearAllPools(); } catch { /* egal */ }
                 try { if (File.Exists(_dbPath)) File.Delete(_dbPath); } catch { /* egal */ }
                 using var conn = Open();
@@ -194,7 +194,7 @@ public sealed class LibraryService
     public async Task<SyncResult> SyncAsync(IProgress<SyncProgress>? progress = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_ffprobePath) || !File.Exists(_ffprobePath))
-            throw new InvalidOperationException("ffprobe wurde nicht gefunden – Bibliothek kann nicht gelesen werden.");
+            throw new InvalidOperationException("ffprobe was not found – the library cannot be read.");
         Directory.CreateDirectory(_clipsDir);
         EnsureSchema();
 
@@ -399,8 +399,8 @@ public sealed class LibraryService
         newTitle = string.IsNullOrWhiteSpace(newTitle) ? "Clip" : newTitle.Trim();
         if (newTitle.Length > 120) newTitle = newTitle[..120];
         string currentPath = Path.Combine(_clipsDir, clip.FileName);
-        if (!File.Exists(currentPath)) throw new FileNotFoundException("Clip-Datei nicht gefunden.", currentPath);
-        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) throw new InvalidOperationException("FFmpeg wurde nicht gefunden.");
+        if (!File.Exists(currentPath)) throw new FileNotFoundException("Clip file not found.", currentPath);
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
 
         string tempPath = Path.Combine(_clipsDir, "." + clip.FileName + ".retag.tmp.mkv");
         var args = new List<string>
@@ -413,8 +413,8 @@ public sealed class LibraryService
         };
         try
         {
-            await ClipFinalizer.RunFfmpegAsync(_ffmpegPath, args, "Titel aktualisieren").ConfigureAwait(false);
-            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Retag fehlgeschlagen.");
+            await ClipFinalizer.RunFfmpegAsync(_ffmpegPath, args, "Updating title").ConfigureAwait(false);
+            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Retag failed.");
             File.Move(tempPath, currentPath, overwrite: true);
         }
         finally
@@ -435,7 +435,7 @@ public sealed class LibraryService
 
         // Datei wurde durch Remux neu geschrieben -> neu einlesen.
         var updated = await MkvProbe.ProbeAsync(_ffprobePath, newPath).ConfigureAwait(false)
-                      ?? throw new InvalidOperationException("Clip konnte nach Titeländerung nicht gelesen werden.");
+                      ?? throw new InvalidOperationException("Clip could not be read after the title change.");
         updated.FilePath = newPath;
         Upsert(updated);
         return updated;

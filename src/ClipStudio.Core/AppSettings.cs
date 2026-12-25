@@ -84,11 +84,11 @@ public sealed class AppSettings
         }
         catch (Exception ex)
         {
-            Log.Warn("Einstellungen konnten nicht geladen werden – Standardwerte werden verwendet.", ex);
+            Log.Warn("Settings could not be loaded – using defaults.", ex);
             try
             {
                 if (File.Exists(AppPaths.SettingsFile))
-                    File.Copy(AppPaths.SettingsFile, AppPaths.SettingsFile + ".defekt", overwrite: true);
+                    File.Copy(AppPaths.SettingsFile, AppPaths.SettingsFile + ".corrupt", overwrite: true);
             }
             catch { /* egal */ }
             return CreateDefault();
@@ -134,7 +134,7 @@ public sealed class AppSettings
         }
         catch (Exception ex)
         {
-            Log.Warn("Einstellungen konnten nicht gespeichert werden.", ex);
+            Log.Warn("Settings could not be saved.", ex);
         }
     }
 }

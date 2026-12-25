@@ -54,7 +54,7 @@ public static class AppPaths
     /// <summary>Setzt den Datenordner (z.B. durch Setup-Assistent/Einstellungen) und merkt ihn sich.</summary>
     public static void SetDataDir(string directory, bool persist = true)
     {
-        if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Datenordner fehlt.");
+        if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Data folder is missing.");
         _dataDir = Path.GetFullPath(directory);
         EnsureDirectories();
         if (persist)
@@ -66,7 +66,7 @@ public static class AppPaths
             }
             catch (Exception ex)
             {
-                Log.Warn("Datenordner-Zeiger konnte nicht gespeichert werden", ex);
+                Log.Warn("Data folder pointer could not be saved", ex);
             }
         }
     }

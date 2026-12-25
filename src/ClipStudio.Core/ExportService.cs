@@ -34,15 +34,15 @@ public static class ExportService
 {
     public static async Task<string> ExportAsync(string ffmpegPath, string sourceMkvPath, string title, DateTimeOffset recordedAtLocal, string clipId, ExportOptions options)
     {
-        if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg wurde nicht gefunden.");
-        if (!File.Exists(sourceMkvPath)) throw new FileNotFoundException("Quell-Clip nicht gefunden.", sourceMkvPath);
+        if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
+        if (!File.Exists(sourceMkvPath)) throw new FileNotFoundException("Source clip not found.", sourceMkvPath);
         string outDir = string.IsNullOrWhiteSpace(options.OutputDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
             : options.OutputDirectory;
         Directory.CreateDirectory(outDir);
 
         var activeAudio = options.AudioTracks.Where(t => t.Enabled && t.Gain > 0.0001).ToList();
-        if (activeAudio.Count == 0) throw new InvalidOperationException("Mindestens eine Audiospur muss aktiviert sein.");
+        if (activeAudio.Count == 0) throw new InvalidOperationException("At least one audio track must be enabled.");
 
         string ext = options.Format == ExportFormat.Mp4 ? ".mp4" : ".mkv";
         string fileName = ClipNaming.BuildFileName(recordedAtLocal, title, clipId, ext);
@@ -87,7 +87,7 @@ public static class ExportService
         args.AddRange(["-filter_complex", filter, "-map", "[aout]"]);
 
         args.AddRange(["-map_metadata", "0"]);
-        args.AddRange(["-metadata", "title=" + title, "-metadata", "comment=Export aus ClipStudio"]);
+        args.AddRange(["-metadata", "title=" + title, "-metadata", "comment=Exported with ClipStudio"]);
 
         if (options.Format == ExportFormat.Mp4)
         {
@@ -100,8 +100,8 @@ public static class ExportService
 
         try
         {
-            await ClipFinalizer.RunFfmpegAsync(ffmpegPath, args, "Clip exportieren").ConfigureAwait(false);
-            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Export fehlgeschlagen (keine Ausgabedatei).");
+            await ClipFinalizer.RunFfmpegAsync(ffmpegPath, args, "Exporting clip").ConfigureAwait(false);
+            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Export failed (no output file).");
             File.Move(tempPath, outPath, overwrite: true);
             return outPath;
         }

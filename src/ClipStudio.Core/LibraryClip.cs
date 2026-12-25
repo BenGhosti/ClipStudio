@@ -47,17 +47,18 @@ public sealed class LibraryClip
 
     public string SourceLabel => Source switch
     {
-        "medal" => "Medal-Import",
+        "medal" => "Medal Import",
         "clipstudio" => "ClipStudio",
-        "external" => "Extern",
+        "external" => "External",
         _ => Source
     };
 
     public string ModeLabel => Mode switch
     {
-        "replay" => "Clip-Puffer",
-        "continuous" => "Daueraufnahme",
+        "replay" => "Clip Buffer",
+        "continuous" => "Continuous Recording",
         "import" => "Import",
+        "external" => "External",
         _ => Mode
     };
 
@@ -80,7 +81,7 @@ public static class MkvProbe
 {
     public static async Task<LibraryClip?> ProbeAsync(string ffprobePath, string filePath, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(ffprobePath) || !File.Exists(ffprobePath)) throw new InvalidOperationException("ffprobe wurde nicht gefunden.");
+        if (string.IsNullOrWhiteSpace(ffprobePath) || !File.Exists(ffprobePath)) throw new InvalidOperationException("ffprobe was not found.");
         if (!File.Exists(filePath)) return null;
         var fi = new FileInfo(filePath);
 
@@ -98,7 +99,7 @@ public static class MkvProbe
                      "-of", "json", filePath
                  }) psi.ArgumentList.Add(a);
 
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("ffprobe konnte nicht gestartet werden.");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("ffprobe could not be started.");
         var outTask = proc.StandardOutput.ReadToEndAsync(ct);
         var errTask = proc.StandardError.ReadToEndAsync(ct);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -228,7 +229,7 @@ public static class MkvProbe
         }
         catch (Exception ex)
         {
-            Log.Warn("MKV konnte nicht gelesen werden: " + filePath + " (" + ex.Message + ")");
+            Log.Warn("MKV could not be read: " + filePath + " (" + ex.Message + ")");
             return null;
         }
     }

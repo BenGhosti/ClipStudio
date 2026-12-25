@@ -97,7 +97,7 @@ internal sealed class WaveformView : Control
         float waveW = Math.Max(10f, waveRight - waveLeft);
         float step = waveW / (ColumnCount - 1);
         float lineW = Math.Max(1.25f, Theme.F(this, 1.45f));
-        string[] labels = ["Mikro", "Discord", "PC"];
+        string[] labels = ["Mic", "Discord", "PC"];
 
         g.SmoothingMode = SmoothingMode.None;
 
@@ -151,7 +151,7 @@ internal sealed class WaveformView : Control
     {
         var titleRect = new Rectangle(0, Height / 2 - Theme.S(this, 17), Width, Theme.S(this, 18));
         var subRect = new Rectangle(0, Height / 2 + Theme.S(this, 2), Width, Theme.S(this, 16));
-        TextRenderer.DrawText(g, "Live-Wellenform", Theme.FontLabel, titleRect, Theme.TextMuted, Theme.CenterCenter);
-        TextRenderer.DrawText(g, "Mikrofon, Discord und PC-Audio erscheinen beim Aufnehmen", Theme.FontTiny, subRect, Theme.TextDim, Theme.CenterEllipsis);
+        TextRenderer.DrawText(g, "Live waveform", Theme.FontLabel, titleRect, Theme.TextMuted, Theme.CenterCenter);
+        TextRenderer.DrawText(g, "Microphone, Discord and PC Audio appear while recording", Theme.FontTiny, subRect, Theme.TextDim, Theme.CenterEllipsis);
     }
 }

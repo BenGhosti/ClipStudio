@@ -37,26 +37,26 @@ internal static class Program
 
         try
         {
-            _ffmpeg = FfmpegLocator.Find(true) ?? throw new InvalidOperationException("FFmpeg wurde nicht gefunden.");
+            _ffmpeg = FfmpegLocator.Find(true) ?? throw new InvalidOperationException("FFmpeg was not found.");
             _ffprobe = FfmpegLocator.FindFfprobe() ?? Path.Combine(Path.GetDirectoryName(_ffmpeg)!, "ffprobe.exe");
-            if (!File.Exists(_ffprobe)) throw new InvalidOperationException("ffprobe wurde nicht gefunden.");
+            if (!File.Exists(_ffprobe)) throw new InvalidOperationException("ffprobe was not found.");
             AppPaths.SetDataDir(_dataDir, persist: false);
             AppPaths.EnsureDirectories();
             Console.WriteLine($"FFmpeg:  {_ffmpeg}");
             Console.WriteLine($"ffprobe: {_ffprobe}");
             Console.WriteLine($"Daten:   {_dataDir}\n");
 
-            await RunTest("Einstellungen & Datenordner (v2, Schema 2)", TestSettingsAndPaths);
-            await RunTest("Qualitätsberater: Presets, Ampel, GB/Min & RAM-Schätzung", TestQualityAdvisor);
-            await RunTest("Benennung & Auto-Titel aus Monitoren", TestNaming);
-            await RunTest("FFmpeg/Encoder-Erkennung (Hardware/Software, Cache)", TestEncoders);
-            await RunTest("DXGI-Monitor-Erkennung", TestMonitors);
-            await RunTest("Medal-Scanner ignoriert Top Clips, editor\\ und Imported", TestMedalScannerFilters);
-            await RunTest("Replay mit Video+Audio: RAM-Puffer → Master-MKV mit Tags → library.db", TestReplayVideoAudioMaster);
-            await RunTest("Bibliothek: Neuaufbau aus MKVs, Verschieben, externe MKV, Umbenennen", TestLibraryRebuildAndRename);
-            await RunTest("Export: MP4 (H.264/AAC) & MKV (Video-Copy/Opus), Master bleibt unverändert", TestExport);
-            await RunTest("Daueraufnahme: genau eine MKV pro Session, F9 deaktiviert", TestContinuous);
-            await RunTest("Medal-Import: Remux, Komprimieren, kein Duplikat, Checkup & Nachimport", TestMedalImport);
+            await RunTest("Settings & data folder (v2, schema 2)", TestSettingsAndPaths);
+            await RunTest("Quality advisor: presets, traffic light, GB/min & RAM estimate", TestQualityAdvisor);
+            await RunTest("File naming & automatic titles from monitors", TestNaming);
+            await RunTest("FFmpeg/encoder detection (hardware/software, cache)", TestEncoders);
+            await RunTest("DXGI monitor enumeration", TestMonitors);
+            await RunTest("Medal scanner ignores Top Clips, editor\\ and Imported", TestMedalScannerFilters);
+            await RunTest("Replay with video+audio: RAM buffer → master MKV with tags → library.db", TestReplayVideoAudioMaster);
+            await RunTest("Library: rebuild from MKVs, moving, external MKV, renaming", TestLibraryRebuildAndRename);
+            await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
+            await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
+            await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
         }
         catch (Exception ex)
         {
@@ -73,12 +73,12 @@ internal static class Program
             }
             else
             {
-                Console.WriteLine("\nTestdateien behalten unter: " + _testRoot);
+                Console.WriteLine("\nTest files kept at: " + _testRoot);
             }
         }
 
-        Console.WriteLine($"\n{_passed} bestanden, {_skipped} übersprungen, {_failures} fehlgeschlagen");
-        Console.WriteLine(_failures == 0 ? "ALLE TESTS BESTANDEN" : $"{_failures} TEST(S) FEHLGESCHLAGEN");
+        Console.WriteLine($"\n{_passed} passed, {_skipped} skipped, {_failures} failed");
+        Console.WriteLine(_failures == 0 ? "ALL TESTS PASSED" : $"{_failures} TEST(S) FAILED");
         return _failures == 0 ? 0 : 1;
     }
 
@@ -118,7 +118,7 @@ internal static class Program
     private static void Equal<T>(T expected, T actual, string what)
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
-            throw new TestFailure($"{what}: erwartet '{expected}', tatsächlich '{actual}'");
+            throw new TestFailure($"{what}: expected '{expected}', actual '{actual}'");
     }
 
     private static string Sha256(string path)
@@ -134,18 +134,18 @@ internal static class Program
     {
         var def = AppSettings.CreateDefault();
         Equal(2, def.SchemaVersion, "SchemaVersion");
-        Equal(false, def.OverlayEnabled, "Overlay standardmäßig aus");
-        Equal(0u, def.HotkeyModifiers, "Hotkey-Modifikatoren Standard");
-        Equal(0x78u, def.HotkeyKey, "Hotkey Standard F9");
-        Equal(300, def.ClipLengthSeconds, "Clip-Länge Standard 5 Min");
-        Equal(60, def.Video.Fps, "FPS Standard");
-        Equal(VideoCodecKind.Hevc, def.Video.Codec, "Codec Standard HEVC");
-        Equal(QualityPreset.Balanced, def.Video.Preset, "Preset Standard Ausgewogen");
-        Equal(AudioCodecKind.Opus, def.Video.AudioCodec, "Audio-Codec Standard Opus");
-        Equal(false, def.Video.Enabled, "Video standardmäßig aus");
+        Equal(false, def.OverlayEnabled, "overlay off by default");
+        Equal(0u, def.HotkeyModifiers, "default hotkey modifiers");
+        Equal(0x78u, def.HotkeyKey, "default hotkey F9");
+        Equal(300, def.ClipLengthSeconds, "default clip length 5 min");
+        Equal(60, def.Video.Fps, "default FPS");
+        Equal(VideoCodecKind.Hevc, def.Video.Codec, "default codec HEVC");
+        Equal(QualityPreset.Balanced, def.Video.Preset, "default preset Balanced");
+        Equal(AudioCodecKind.Opus, def.Video.AudioCodec, "default audio codec Opus");
+        Equal(false, def.Video.Enabled, "video off by default");
 
         Check(Directory.Exists(AppPaths.ConfigDir) && Directory.Exists(AppPaths.ClipsDir) && Directory.Exists(AppPaths.CacheDir) && Directory.Exists(AppPaths.LogsDir),
-            "Datenordner-Struktur (clips, config, cache, logs) fehlt");
+            "data folder structure (clips, config, cache, logs) missing");
         Equal(Path.Combine(_dataDir, "library.db"), AppPaths.LibraryDbPath, "library.db-Pfad");
 
         var s = def.Clone();
@@ -156,7 +156,7 @@ internal static class Program
         s.ClipSoundVolume = 12;
         s.ClipSoundPath = @"C:\tmp\pop.wav";
         s.OverlayEnabled = true;
-        s.OverlayText = "Gespeichert!";
+        s.OverlayText = "Saved!";
         s.AutostartWithWindows = true;
         s.Video.Enabled = true;
         s.Video.MonitorIndices = [1, 0, 1];
@@ -171,15 +171,15 @@ internal static class Program
         s.Save();
 
         var loaded = AppSettings.Load();
-        Equal(120, loaded.ClipLengthSeconds, "ClipLengthSeconds geladen");
+        Equal(120, loaded.ClipLengthSeconds, "ClipLengthSeconds loaded");
         Equal(120, loaded.Video.ClipLengthSeconds, "Video.ClipLengthSeconds gespiegelt");
         Equal(0x0006u, loaded.HotkeyModifiers, "Hotkey-Modifikatoren");
         Equal(0x77u, loaded.HotkeyKey, "Hotkey-Taste");
         Equal(false, loaded.ClipSoundEnabled, "Clip-Sound");
-        Equal(12, loaded.ClipSoundVolume, "Clip-Sound-Lautstärke");
-        Equal(@"C:\tmp\pop.wav", loaded.ClipSoundPath, "Clip-Sound-Datei");
+        Equal(12, loaded.ClipSoundVolume, "clip sound volume");
+        Equal(@"C:\tmp\pop.wav", loaded.ClipSoundPath, "clip sound file");
         Equal(true, loaded.OverlayEnabled, "Overlay");
-        Equal("Gespeichert!", loaded.OverlayText, "Overlay-Text");
+        Equal("Saved!", loaded.OverlayText, "overlay text");
         Equal(true, loaded.AutostartWithWindows, "Autostart");
         Equal(VideoCodecKind.Av1, loaded.Video.Codec, "Video-Codec");
         Equal(AudioCodecKind.Flac, loaded.Video.AudioCodec, "Audio-Codec");
@@ -191,13 +191,13 @@ internal static class Program
         Equal(false, loaded.MicEnabled, "MicEnabled");
         var clone = loaded.Clone();
         clone.Video.MonitorIndices.Add(5);
-        Equal(2, loaded.Video.MonitorIndices.Count, "Clone ist unabhängig");
+        Equal(2, loaded.Video.MonitorIndices.Count, "clone is independent");
 
         File.WriteAllText(AppPaths.SettingsFile, "{ kaputt");
         var fallback = AppSettings.Load();
-        Equal(300, fallback.ClipLengthSeconds, "Defekte Einstellungen fallen auf Standard zurück");
-        Check(File.Exists(AppPaths.SettingsFile + ".defekt"), "Defekte Einstellungen werden gesichert");
-        try { File.Delete(AppPaths.SettingsFile + ".defekt"); } catch { /* egal */ }
+        Equal(300, fallback.ClipLengthSeconds, "corrupt settings fall back to defaults");
+        Check(File.Exists(AppPaths.SettingsFile + ".corrupt"), "corrupt settings file is backed up");
+        try { File.Delete(AppPaths.SettingsFile + ".corrupt"); } catch { /* egal */ }
         def.Save();
         return Task.CompletedTask;
     }
@@ -207,74 +207,74 @@ internal static class Program
         double space = QualityAdvisor.GetBitrateMbps(VideoCodecKind.H264, QualityPreset.SpaceSaving, 8, 1920, 1080, 60);
         double balanced = QualityAdvisor.GetBitrateMbps(VideoCodecKind.H264, QualityPreset.Balanced, 8, 1920, 1080, 60);
         double high = QualityAdvisor.GetBitrateMbps(VideoCodecKind.H264, QualityPreset.High, 8, 1920, 1080, 60);
-        Check(space < balanced && balanced < high, $"Presets müssen aufsteigend sein ({space}/{balanced}/{high})");
+        Check(space < balanced && balanced < high, $"presets must increase ({space}/{balanced}/{high})");
         Equal(8.0, QualityAdvisor.GetBitrateMbps(VideoCodecKind.H264, QualityPreset.Custom, 8, 1920, 1080, 60), "Custom-Bitrate");
         double hevc = QualityAdvisor.GetBitrateMbps(VideoCodecKind.Hevc, QualityPreset.Balanced, 8, 1920, 1080, 60);
         double av1 = QualityAdvisor.GetBitrateMbps(VideoCodecKind.Av1, QualityPreset.Balanced, 8, 1920, 1080, 60);
-        Check(av1 < hevc && hevc < balanced, $"AV1 < HEVC < H.264 bei gleicher Stufe ({av1}/{hevc}/{balanced})");
+        Check(av1 < hevc && hevc < balanced, $"AV1 < HEVC < H.264 at the same preset ({av1}/{hevc}/{balanced})");
 
         var green = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, hevc, 128, AudioCodecKind.Opus, 300, 1);
-        Equal(QualityRating.Green, green.Rating, "Ausgewogen 1080p60 HEVC ist grün");
+        Equal(QualityRating.Green, green.Rating, "Balanced 1080p60 HEVC is green");
         var redLow = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, 0.5, 128, AudioCodecKind.Opus, 300, 1);
-        Equal(QualityRating.Red, redLow.Rating, "0,5 Mbit/s 1080p60 ist rot");
+        Equal(QualityRating.Red, redLow.Rating, "0.5 Mbit/s 1080p60 is red");
         var redHigh = QualityAdvisor.Evaluate(VideoCodecKind.H264, 1920, 1080, 60, 60, 128, AudioCodecKind.Opus, 300, 1);
-        Equal(QualityRating.Red, redHigh.Rating, "60 Mbit/s H.264 1080p60 ist rot");
+        Equal(QualityRating.Red, redHigh.Rating, "60 Mbit/s H.264 1080p60 is red");
         var yellow = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, 3.5, 128, AudioCodecKind.Opus, 300, 1);
-        Equal(QualityRating.Yellow, yellow.Rating, "3,5 Mbit/s HEVC 1080p60 ist gelb");
+        Equal(QualityRating.Yellow, yellow.Rating, "3.5 Mbit/s HEVC 1080p60 is yellow");
 
-        Check(green.GbPerMinute > 0 && green.EstimatedRamMb > 150, "GB/Min und RAM-Schätzung müssen positiv sein");
+        Check(green.GbPerMinute > 0 && green.EstimatedRamMb > 150, "GB/min and RAM estimate must be positive");
         var longer = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, hevc, 128, AudioCodecKind.Opus, 600, 1);
-        Check(longer.EstimatedRamMb > green.EstimatedRamMb + 250, "RAM-Schätzung wächst mit der Clip-Länge");
+        Check(longer.EstimatedRamMb > green.EstimatedRamMb + 250, "RAM estimate grows with clip length");
         var twoTracks = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, hevc, 128, AudioCodecKind.Opus, 300, 2);
-        Check(twoTracks.EstimatedRamMb > green.EstimatedRamMb + 200, "RAM-Schätzung wächst mit der Monitoranzahl");
-        Console.WriteLine($"       HEVC ausgewogen 1080p60: {hevc:0.0} Mbit/s, {green.GbPerMinute:0.00} GB/Min, Puffer {green.EstimatedRamMb:0} MB, 2 Monitore {twoTracks.EstimatedRamMb:0} MB");
+        Check(twoTracks.EstimatedRamMb > green.EstimatedRamMb + 200, "RAM estimate grows with monitor count");
+        Console.WriteLine($"       HEVC balanced 1080p60: {hevc:0.0} Mbit/s, {green.GbPerMinute:0.00} GB/min, buffer {green.EstimatedRamMb:0} MB, 2 monitors {twoTracks.EstimatedRamMb:0} MB");
         var flac = QualityAdvisor.Evaluate(VideoCodecKind.Hevc, 1920, 1080, 60, hevc, 128, AudioCodecKind.Flac, 300, 1);
-        Check(flac.TotalBitrateMbps > green.TotalBitrateMbps, "FLAC schlägt in der Gesamtbitrate zu Buche");
+        Check(flac.TotalBitrateMbps > green.TotalBitrateMbps, "FLAC increases the total bitrate");
         return Task.CompletedTask;
     }
 
     private static Task TestNaming()
     {
         var local = new DateTimeOffset(2026, 12, 25, 21, 5, 9, TimeSpan.FromHours(1));
-        string file = ClipNaming.BuildFileName(local, "Hauptmonitor + Monitor 2", "a1b2c3d4e5f6");
-        Equal("2026-12-25_21-05-09_Hauptmonitor_+_Monitor_2_a1b2c3d4.mkv", file, "Dateiname");
-        Check(ClipNaming.SanitizeTitle("  Valorant: / Ranked?  ").IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "Titel darf keine ungültigen Zeichen enthalten");
-        Equal("Valorant_Ranked", ClipNaming.SanitizeTitle("Valorant: / Ranked?"), "Titel-Bereinigung");
-        Equal("Hauptmonitor", ClipNaming.BuildMonitorTitle(["Hauptmonitor"]), "Auto-Titel ein Monitor");
-        Equal("Hauptmonitor + Monitor 2", ClipNaming.BuildMonitorTitle(["Monitor 2", "Hauptmonitor"]), "Auto-Titel zwei Monitore (sortiert)");
-        Equal("Monitor 2 + Monitor 3", ClipNaming.BuildMonitorTitle(["Monitor 3", "Monitor 2"]), "Auto-Titel ohne Hauptmonitor");
-        Equal("Audio", ClipNaming.BuildMonitorTitle([]), "Auto-Titel ohne Video");
+        string file = ClipNaming.BuildFileName(local, "Main Monitor + Monitor 2", "a1b2c3d4e5f6");
+        Equal("2026-12-25_21-05-09_Main_Monitor_+_Monitor_2_a1b2c3d4.mkv", file, "file name");
+        Check(ClipNaming.SanitizeTitle("  Valorant: / Ranked?  ").IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "title must not contain invalid characters");
+        Equal("Valorant_Ranked", ClipNaming.SanitizeTitle("Valorant: / Ranked?"), "title sanitizing");
+        Equal("Main Monitor", ClipNaming.BuildMonitorTitle(["Main Monitor"]), "auto title single monitor");
+        Equal("Main Monitor + Monitor 2", ClipNaming.BuildMonitorTitle(["Monitor 2", "Main Monitor"]), "auto title two monitors (sorted)");
+        Equal("Monitor 2 + Monitor 3", ClipNaming.BuildMonitorTitle(["Monitor 3", "Monitor 2"]), "auto title without main monitor");
+        Equal("Audio", ClipNaming.BuildMonitorTitle([]), "auto title without video");
 
         string dir = Path.Combine(_testRoot, "naming");
         Directory.CreateDirectory(dir);
         string f1 = Path.Combine(dir, file);
         File.WriteAllText(f1, "x");
         string f2 = ClipNaming.GetUniqueFilePath(dir, file);
-        Equal("2026-12-25_21-05-09_Hauptmonitor_+_Monitor_2_a1b2c3d4_2.mkv", Path.GetFileName(f2), "Kollisionsname");
+        Equal("2026-12-25_21-05-09_Main_Monitor_+_Monitor_2_a1b2c3d4_2.mkv", Path.GetFileName(f2), "collision name");
         File.WriteAllText(f1, "y");
         File.WriteAllText(f2, "y");
         string f3 = ClipNaming.GetUniqueFilePath(dir, file);
-        Equal("2026-12-25_21-05-09_Hauptmonitor_+_Monitor_2_a1b2c3d4_3.mkv", Path.GetFileName(f3), "Dritter Kollisionsname");
+        Equal("2026-12-25_21-05-09_Main_Monitor_+_Monitor_2_a1b2c3d4_3.mkv", Path.GetFileName(f3), "third collision name");
         return Task.CompletedTask;
     }
 
     private static Task TestEncoders()
     {
         var available = EncoderDetector.GetAvailable(_ffmpeg, forceRefresh: true);
-        Check(available.Count > 0, "Keine Encoder gefunden");
+        Check(available.Count > 0, "no encoders found");
         string names = string.Join(", ", available.Select(a => a.Name));
-        Check(available.Any(a => a.Name == "libx264" && !a.Hardware), "libx264 (Software) muss verfügbar sein: " + names);
-        Check(available.Any(a => a.Name == "libx265" && !a.Hardware), "libx265 (Software) muss verfügbar sein: " + names);
-        Check(EncoderDetector.TestEncoder(_ffmpeg, "libx264"), "Encoder-Test libx264");
+        Check(available.Any(a => a.Name == "libx264" && !a.Hardware), "libx264 (software) must be available: " + names);
+        Check(available.Any(a => a.Name == "libx265" && !a.Hardware), "libx265 (software) must be available: " + names);
+        Check(EncoderDetector.TestEncoder(_ffmpeg, "libx264"), "encoder test libx264");
 
         var h264 = EncoderDetector.Resolve(_ffmpeg, VideoCodecKind.H264, EncoderMode.Software);
-        Equal("libx264", h264.Name, "H.264 Software-Encoder");
-        Equal(false, h264.Hardware, "H.264 Software ist kein Hardware-Encoder");
+        Equal("libx264", h264.Name, "H.264 software encoder");
+        Equal(false, h264.Hardware, "H.264 software is not a hardware encoder");
         var hevcSw = EncoderDetector.Resolve(_ffmpeg, VideoCodecKind.Hevc, EncoderMode.Software);
-        Check(hevcSw.Name is "libx265", "HEVC Software-Encoder: " + hevcSw.Name);
+        Check(hevcSw.Name is "libx265", "HEVC software encoder: " + hevcSw.Name);
         var auto = EncoderDetector.Resolve(_ffmpeg, VideoCodecKind.H264, EncoderMode.Auto);
-        Check(!string.IsNullOrWhiteSpace(auto.Name) && !string.IsNullOrWhiteSpace(auto.DisplayName), "Auto-Encoder H.264");
-        Console.WriteLine("       verfügbar: " + names);
+        Check(!string.IsNullOrWhiteSpace(auto.Name) && !string.IsNullOrWhiteSpace(auto.DisplayName), "auto encoder H.264");
+        Console.WriteLine("       available: " + names);
         Console.WriteLine($"       H.264 Auto → {auto.DisplayName} ({(auto.Hardware ? "Hardware" : "Software")})");
         return Task.CompletedTask;
     }
@@ -282,11 +282,11 @@ internal static class Program
     private static Task TestMonitors()
     {
         var monitors = DxgiMonitorEnumerator.GetMonitors();
-        Check(monitors.Count >= 1, "Mindestens ein Monitor erwartet");
-        Check(monitors.All(m => m.Width > 0 && m.Height > 0), "Monitore brauchen eine Auflösung");
-        Check(monitors.Any(m => m.IsPrimary), "Ein Monitor muss als Hauptmonitor markiert sein");
-        Check(monitors.All(m => !string.IsNullOrWhiteSpace(m.Label)), "Monitore brauchen ein Label");
-        foreach (var m in monitors) Console.WriteLine($"       {m.Index}: {m.Label} {m.Width}×{m.Height}{(m.IsPrimary ? " (primär)" : "")}");
+        Check(monitors.Count >= 1, "at least one monitor expected");
+        Check(monitors.All(m => m.Width > 0 && m.Height > 0), "monitors need a resolution");
+        Check(monitors.Any(m => m.IsPrimary), "one monitor must be marked as primary");
+        Check(monitors.All(m => !string.IsNullOrWhiteSpace(m.Label)), "monitors need a label");
+        foreach (var m in monitors) Console.WriteLine($"       {m.Index}: {m.Label} {m.Width}×{m.Height}{(m.IsPrimary ? " (primary)" : "")}");
         return Task.CompletedTask;
     }
 
@@ -302,20 +302,20 @@ internal static class Program
         Make(@"Clips\Thumbnails\cover.jpg");
 
         var both = MedalInventoryScanner.Scan(root, includeClips: true, includeEdits: true, clipsJsonPath: null);
-        Equal(2, both.Entries.Count, "Nur Clips\\ + Edits\\ zählen");
-        Equal(1, both.ClipsCount, "Clips-Anzahl");
-        Equal(1, both.EditsCount, "Edits-Anzahl");
+        Equal(2, both.Entries.Count, "only Clips\\ + Edits\\ count");
+        Equal(1, both.ClipsCount, "clip count");
+        Equal(1, both.EditsCount, "edit count");
         Check(both.Entries.All(e => !e.RelativePath.Contains("Top Clips") && !e.RelativePath.Contains("editor") && !e.RelativePath.Contains("Imported")),
-            "Top Clips/editor/Imported dürfen nicht im Bestand auftauchen");
+            "Top Clips/editor/Imported must not appear in the inventory");
         var clipEntry = both.Entries.Single(e => e.SourceKind == "clips");
-        Equal("Valorant", clipEntry.Title, "Titel-Fallback aus Ordner");
-        Check(clipEntry.SourceId.StartsWith("medal-file-"), "Stabile Datei-ID ohne clips.json");
-        Check(clipEntry.RecordedAtLocal.Year == 2026 && clipEntry.RecordedAtLocal.Month == 12 && clipEntry.RecordedAtLocal.Day == 25, "Zeit-Fallback aus Dateinamen: " + clipEntry.RecordedAtLocal);
+        Equal("Valorant", clipEntry.Title, "title fallback from folder");
+        Check(clipEntry.SourceId.StartsWith("medal-file-"), "stable file ID without clips.json");
+        Check(clipEntry.RecordedAtLocal.Year == 2026 && clipEntry.RecordedAtLocal.Month == 12 && clipEntry.RecordedAtLocal.Day == 25, "time fallback from file name: " + clipEntry.RecordedAtLocal);
 
         var clipsOnly = MedalInventoryScanner.Scan(root, includeClips: true, includeEdits: false, clipsJsonPath: null);
-        Equal(1, clipsOnly.Entries.Count, "Nur Clips");
+        Equal(1, clipsOnly.Entries.Count, "clips only");
         var editsOnly = MedalInventoryScanner.Scan(root, includeClips: false, includeEdits: true, clipsJsonPath: null);
-        Equal(1, editsOnly.Entries.Count, "Nur Edits");
+        Equal(1, editsOnly.Entries.Count, "edits only");
 
         string json = Path.Combine(root, "clips.json");
         File.WriteAllText(json, """
@@ -329,19 +329,19 @@ internal static class Program
             "metadata": { "bitrate": 16000 }
           },
           "99999999-2222-3333-4444-555555555555": {
-            "GameTitle": "Gelöschter Clip",
+            "GameTitle": "Deleted clip",
             "FilePath": "D:\\Medal\\Clips\\Weg\\fehlt.mp4"
           }
         }
         """);
         var withMeta = MedalInventoryScanner.Scan(root, true, true, json);
         var matched = withMeta.Entries.Single(e => e.SourceKind == "clips");
-        Equal("11111111-2222-3333-4444-555555555555", matched.SourceId, "Medal-UUID als stabile Source-ID");
-        Equal("Valorant Ranked", matched.Title, "Titel aus clips.json");
-        Equal("clip-abc", matched.MedalClipId ?? "", "clipID aus clips.json");
-        Check(matched.FromMetadata, "Eintrag stammt aus Metadaten (Pfad veraltet, Dateiname-Abgleich)");
-        Check(withMeta.MetadataWithoutFile >= 1, "Metadaten ohne Datei werden gezählt");
-        Equal(2, withMeta.Entries.Count, "Nur vorhandene Dateien zählen");
+        Equal("11111111-2222-3333-4444-555555555555", matched.SourceId, "Medal UUID as stable source ID");
+        Equal("Valorant Ranked", matched.Title, "title from clips.json");
+        Equal("clip-abc", matched.MedalClipId ?? "", "clipID from clips.json");
+        Check(matched.FromMetadata, "entry comes from metadata (stale path, matched by file name)");
+        Check(withMeta.MetadataWithoutFile >= 1, "metadata entries without file are counted");
+        Equal(2, withMeta.Entries.Count, "only existing files count");
         return Task.CompletedTask;
     }
 
@@ -360,18 +360,18 @@ internal static class Program
             while (sw.Elapsed.TotalSeconds < timeoutSeconds)
             {
                 if (_results.TryDequeue(out var r)) return r;
-                if (_errors.TryDequeue(out var err)) throw new TestFailure($"{what}: Clip-Finalisierung fehlgeschlagen: {err}");
+                if (_errors.TryDequeue(out var err)) throw new TestFailure($"{what}: clip finalization failed: {err}");
                 int remaining = (int)Math.Max(10, (timeoutSeconds - sw.Elapsed.TotalSeconds) * 1000);
                 await _signal.WaitAsync(remaining);
             }
-            throw new TestFailure($"{what}: Timeout – kein ClipFinalized nach {timeoutSeconds}s");
+            throw new TestFailure($"{what}: timeout – no ClipFinalized after {timeoutSeconds}s");
         }
     }
 
     private static async Task TestReplayVideoAudioMaster()
     {
         var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
-        Check(lib.GetAll().Count == 0, "Bibliothek sollte zu Beginn leer sein");
+        Check(lib.GetAll().Count == 0, "library should be empty at start");
         var monitors = DxgiMonitorEnumerator.GetMonitors();
         int mon = monitors.FirstOrDefault(m => m.IsPrimary)?.Index ?? monitors[0].Index;
 
@@ -384,7 +384,7 @@ internal static class Program
         var waiter = new ClipWaiter();
         engine.ClipFinalized += waiter.OnClip;
         engine.ClipFailed += waiter.OnError;
-        engine.Notice += n => Console.WriteLine($"       Hinweis ({n.Level}): {n.Message}");
+        engine.Notice += n => Console.WriteLine($"       notice ({n.Level}): {n.Message}");
 
         var vset = new VideoSettings
         {
@@ -397,106 +397,106 @@ internal static class Program
 
         var sw = Stopwatch.StartNew();
         await engine.StartAsync(cap, outOpt, vset, CaptureMode.Replay);
-        Console.WriteLine($"       Start (Encoder-Erkennung + Video-Track) in {sw.ElapsedMilliseconds} ms");
+        Console.WriteLine($"       start (encoder detection + video track) in {sw.ElapsedMilliseconds} ms");
         var st0 = engine.GetLiveStatus();
-        Check(st0.IsRunning && !st0.IsContinuous, "Replay muss laufen");
-        Equal(1, st0.VideoTrackCount, "Video-Track-Anzahl");
+        Check(st0.IsRunning && !st0.IsContinuous, "replay must be running");
+        Equal(1, st0.VideoTrackCount, "video track count");
 
         await Task.Delay(2200);
         var st1 = engine.GetLiveStatus();
         await Task.Delay(4200);
         var st2 = engine.GetLiveStatus();
-        Console.WriteLine($"       t≈2s: RAM {st1.RamBytes / 1048576.0:0} MB / Puffer {st1.CurrentClipElapsedFrames / Sr:0.0}s, t≈6s: RAM {st2.RamBytes / 1048576.0:0} MB / Puffer {st2.CurrentClipElapsedFrames / Sr:0.0}s, videoTracks={st2.VideoTrackCount}");
-        Check(st2.RecordedFrames > 5 * Sr, $"Nach ~6s müssen >5s aufgenommen sein (tatsächlich {st2.RecordedFrames / Sr:0.0}s)");
-        Check(st2.RamBytes > 2 * 1024 * 1024, "RAM-Puffer (Audio + Video) muss Speicher belegen");
-        Check(st2.CurrentClipElapsedFrames <= 5 * Sr + Sr * 0.5, "Puffer darf die konfigurierte Clip-Länge nicht deutlich überschreiten");
-        Check(st2.VideoTrackCount == 1, "Video-Track muss laufen");
-        Check(!Directory.GetFiles(lib.ClipsDir, "*.mkv").Any(), "Während des Replay-Puffers darf keine MKV auf der Platte liegen");
+        Console.WriteLine($"       t≈2s: RAM {st1.RamBytes / 1048576.0:0} MB / buffer {st1.CurrentClipElapsedFrames / Sr:0.0}s, t≈6s: RAM {st2.RamBytes / 1048576.0:0} MB / buffer {st2.CurrentClipElapsedFrames / Sr:0.0}s, videoTracks={st2.VideoTrackCount}");
+        Check(st2.RecordedFrames > 5 * Sr, $"after ~6s more than 5s must be recorded (actual {st2.RecordedFrames / Sr:0.0}s)");
+        Check(st2.RamBytes > 2 * 1024 * 1024, "RAM buffer (audio + video) must occupy memory");
+        Check(st2.CurrentClipElapsedFrames <= 5 * Sr + Sr * 0.5, "buffer must not significantly exceed the configured clip length");
+        Check(st2.VideoTrackCount == 1, "video track must be running");
+        Check(!Directory.GetFiles(lib.ClipsDir, "*.mkv").Any(), "no MKV may exist on disk during the replay buffer");
 
         // Clip-Sound-Stummschaltung (wie beim F9 im Host) – darf die laufende Aufnahme nicht stören.
         engine.SuppressPcCapture(0.5);
 
         bool requested = engine.SaveReplayClipNow();
-        Check(requested, "F9/SaveReplayClipNow muss einen Clip anfordern");
+        Check(requested, "F9/SaveReplayClipNow must request a clip");
         var res = await waiter.NextAsync(40, "Replay");
-        Console.WriteLine($"       Clip: {Path.GetFileName(res.MkvPath)} | {res.DurationSeconds:0.00}s | {res.SizeBytes / 1048576.0:0.0} MB | Video {res.VideoTrackCount} | Audio {res.AudioTrackCount} | Titel '{res.Title}' | Monitore '{res.Monitors}'");
+        Console.WriteLine($"       Clip: {Path.GetFileName(res.MkvPath)} | {res.DurationSeconds:0.00}s | {res.SizeBytes / 1048576.0:0.0} MB | Video {res.VideoTrackCount} | Audio {res.AudioTrackCount} | title '{res.Title}' | monitors '{res.Monitors}'");
 
-        Check(File.Exists(res.MkvPath), "Master-MKV muss existieren");
-        Equal(lib.ClipsDir, Path.GetDirectoryName(res.MkvPath), "MKV muss direkt im clips-Ordner liegen");
-        Equal("replay", res.Mode, "Modus");
-        Equal("clipstudio", res.Source, "Quelle");
-        Equal(1, res.VideoTrackCount, "Video-Spuren");
-        Equal(4, res.AudioTrackCount, "Audio-Spuren (Mix, Mikrofon, Discord, PC)");
-        Check(res.DurationSeconds >= 4.5 && res.DurationSeconds <= 9.5, $"Clip-Dauer plausibel (5s + bis zu 1 GOP): {res.DurationSeconds:0.00}s");
-        Equal(new FileInfo(res.MkvPath).Length, res.SizeBytes, "Größe");
+        Check(File.Exists(res.MkvPath), "master MKV must exist");
+        Equal(lib.ClipsDir, Path.GetDirectoryName(res.MkvPath), "MKV must be directly inside the clips folder");
+        Equal("replay", res.Mode, "mode");
+        Equal("clipstudio", res.Source, "source");
+        Equal(1, res.VideoTrackCount, "video tracks");
+        Equal(4, res.AudioTrackCount, "audio tracks (Mix, Microphone, Discord, PC)");
+        Check(res.DurationSeconds >= 4.5 && res.DurationSeconds <= 9.5, $"clip duration plausible (5s + up to 1 GOP): {res.DurationSeconds:0.00}s");
+        Equal(new FileInfo(res.MkvPath).Length, res.SizeBytes, "size");
         Check(System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(res.MkvPath), @"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_.+_[0-9a-z]{4,8}\.mkv$"),
-            "Dateiname folgt Schema JJJJ-MM-TT_HH-MM-SS_Titel_kurzID.mkv: " + Path.GetFileName(res.MkvPath));
-        Check(!string.IsNullOrWhiteSpace(res.Monitors), "Monitore im Ergebnis");
-        string expectedTitle = ClipNaming.BuildMonitorTitle(res.Monitors.Split('+', StringSplitOptions.TrimEntries));
-        Equal(expectedTitle, res.Title, "Auto-Titel = Quellmonitore");
+            "file name follows schema YYYY-MM-DD_HH-MM-SS_Title_shortID.mkv: " + Path.GetFileName(res.MkvPath));
+        Check(!string.IsNullOrWhiteSpace(res.Monitors), "monitors in result");
+        string expectedTitle = ClipNaming.BuildMonitorTitle(res.Monitors.Split(';', StringSplitOptions.TrimEntries));
+        Equal(expectedTitle, res.Title, "auto title = source monitors");
 
         // Aufnahme läuft weiter (Puffer wurde nicht gestoppt)
-        Check(engine.GetLiveStatus().IsRunning, "Replay muss nach F9 weiterlaufen");
+        Check(engine.GetLiveStatus().IsRunning, "replay must continue after F9");
         await Task.Delay(1200);
-        Check(engine.GetLiveStatus().RecordedFrames > st2.RecordedFrames + 0.7 * Sr, "Zeitlinie läuft nach F9 weiter");
+        Check(engine.GetLiveStatus().RecordedFrames > st2.RecordedFrames + 0.7 * Sr, "timeline continues after F9");
         await engine.StopAsync();
-        Check(!engine.GetLiveStatus().IsRunning, "Engine muss nach Stop gestoppt sein");
+        Check(!engine.GetLiveStatus().IsRunning, "engine must be stopped after StopAsync");
 
         // Arbeitsordner der Session muss nach Stop aufgeräumt sein
-        Check(Directory.Exists(AppPaths.WorkRoot) && Directory.GetDirectories(AppPaths.WorkRoot).Length == 0, "cache\\work muss nach dem Stopp leer sein");
-        Check(Directory.GetFiles(lib.ClipsDir).Length == 1, "Genau eine Master-MKV im clips-Ordner (keine Sidecars/Unterordner)");
-        Equal(0, Directory.GetDirectories(lib.ClipsDir).Length, "Flache Bibliothek ohne Unterordner");
+        Check(Directory.Exists(AppPaths.WorkRoot) && Directory.GetDirectories(AppPaths.WorkRoot).Length == 0, "cache\\work must be empty after stop");
+        Check(Directory.GetFiles(lib.ClipsDir).Length == 1, "exactly one master MKV in the clips folder (no sidecars/subfolders)");
+        Equal(0, Directory.GetDirectories(lib.ClipsDir).Length, "flat library without subfolders");
 
         // ffprobe direkt: Streams, Codecs, Tags
         var probe = await MkvProbe.ProbeAsync(_ffprobe, res.MkvPath);
-        Check(probe != null, "ffprobe muss die MKV lesen können");
+        Check(probe != null, "ffprobe must be able to read the MKV");
         Equal(res.Id, probe!.Id, "CLIPSTUDIO_ID");
-        Equal(res.Title, probe.Title, "Titel-Tag");
+        Equal(res.Title, probe.Title, "title tag");
         Equal("replay", probe.Mode, "CLIPSTUDIO_MODE");
         Equal("clipstudio", probe.Source, "CLIPSTUDIO_SOURCE");
         Equal(res.Monitors, probe.Monitors, "CLIPSTUDIO_MONITORS");
         Equal(1, probe.VideoTracks, "Video-Streams");
         Equal(4, probe.AudioTracks, "Audio-Streams");
-        Equal("hevc", probe.VideoCodec, "Video-Codec (HEVC Auto/AMF)");
-        Equal("opus", probe.AudioCodec, "Audio-Codec (Opus)");
-        Equal("Hauptmonitor", probe.GetVideoTitleList().Single(), "Video-Titel");
-        Equal("Mix,Mikrofon,Discord,PC-Audio", string.Join(",", probe.GetAudioTitleList()), "Audio-Titel");
-        Check(Math.Abs(probe.Fps - 60) < 0.6, "60 fps erwartet: " + probe.Fps);
-        Check(probe.Width >= 1280 && probe.Height >= 720, $"Auflösung: {probe.Width}×{probe.Height}");
+        Equal("hevc", probe.VideoCodec, "video codec (HEVC auto/AMF)");
+        Equal("opus", probe.AudioCodec, "audio codec (Opus)");
+        Equal("Main Monitor", probe.GetVideoTitleList().Single(), "video title");
+        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
+        Check(Math.Abs(probe.Fps - 60) < 0.6, "60 fps expected: " + probe.Fps);
+        Check(probe.Width >= 1280 && probe.Height >= 720, $"resolution: {probe.Width}×{probe.Height}");
         var rawTags = JsonDocument.Parse(probe.ExtraJson).RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "", StringComparer.OrdinalIgnoreCase);
-        Check(rawTags.TryGetValue("CLIPSTUDIO_SCHEMA", out var schemaTag) && schemaTag == "1", "CLIPSTUDIO_SCHEMA=1-Tag fehlt: " + string.Join(",", rawTags.Keys.Take(20)));
-        Check(rawTags.ContainsKey("CLIPSTUDIO_DURATION"), "CLIPSTUDIO_DURATION-Tag fehlt");
-        Check(rawTags.ContainsKey("RECORDED_AT"), "RECORDED_AT-Tag fehlt");
-        Check(rawTags.TryGetValue("CLIPSTUDIO_ENCODER", out var encTag) && encTag.Length > 0 && encTag != "none", "CLIPSTUDIO_ENCODER-Tag fehlt");
-        Check(rawTags.TryGetValue("CLIPSTUDIO_VIDEO", out var vTag) && System.Text.RegularExpressions.Regex.IsMatch(vTag, @"^\S+ \d+x\d+@60$"), "CLIPSTUDIO_VIDEO-Tag: " + vTag);
-        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO", out var aTag) && aTag == "opus", "CLIPSTUDIO_AUDIO-Tag: " + aTag);
-        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO_TRACKS", out var atTag) && atTag == "4", "CLIPSTUDIO_AUDIO_TRACKS-Tag: " + atTag);
-        Check(rawTags.ContainsKey("CLIPSTUDIO_VIDEO_BITRATE"), "CLIPSTUDIO_VIDEO_BITRATE-Tag fehlt");
-        Check(rawTags.TryGetValue("RECORDED_AT_LOCAL", out var recLocal) && recLocal.Length > 10, "RECORDED_AT_LOCAL-Tag fehlt");
+        Check(rawTags.TryGetValue("CLIPSTUDIO_SCHEMA", out var schemaTag) && schemaTag == "1", "CLIPSTUDIO_SCHEMA=1 tag missing: " + string.Join(",", rawTags.Keys.Take(20)));
+        Check(rawTags.ContainsKey("CLIPSTUDIO_DURATION"), "CLIPSTUDIO_DURATION tag missing");
+        Check(rawTags.ContainsKey("RECORDED_AT"), "RECORDED_AT tag missing");
+        Check(rawTags.TryGetValue("CLIPSTUDIO_ENCODER", out var encTag) && encTag.Length > 0 && encTag != "none", "CLIPSTUDIO_ENCODER tag missing");
+        Check(rawTags.TryGetValue("CLIPSTUDIO_VIDEO", out var vTag) && System.Text.RegularExpressions.Regex.IsMatch(vTag, @"^\S+ \d+x\d+@60$"), "CLIPSTUDIO_VIDEO tag: " + vTag);
+        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO", out var aTag) && aTag == "opus", "CLIPSTUDIO_AUDIO tag: " + aTag);
+        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO_TRACKS", out var atTag) && atTag == "4", "CLIPSTUDIO_AUDIO_TRACKS tag: " + atTag);
+        Check(rawTags.ContainsKey("CLIPSTUDIO_VIDEO_BITRATE"), "CLIPSTUDIO_VIDEO_BITRATE tag missing");
+        Check(rawTags.TryGetValue("RECORDED_AT_LOCAL", out var recLocal) && recLocal.Length > 10, "RECORDED_AT_LOCAL tag missing");
         Equal(res.StartedAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture),
-            probe.RecordedAtUtc.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture), "RECORDED_AT entspricht StartedAt");
+            probe.RecordedAtUtc.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture), "RECORDED_AT matches StartedAt");
 
         // library.db: Sync findet die MKV, Eintrag kommt aus den Tags
         var sync = await lib.SyncAsync();
-        Equal(1, sync.TotalFiles, "Sync-Dateien");
-        Equal(1, sync.Probed, "Sync neu gelesen");
-        Equal(0, sync.Errors, "Sync-Fehler");
+        Equal(1, sync.TotalFiles, "sync files");
+        Equal(1, sync.Probed, "sync newly read");
+        Equal(0, sync.Errors, "sync errors");
         var listed = lib.GetAll();
-        Equal(1, listed.Count, "Bibliothekseinträge");
+        Equal(1, listed.Count, "library entries");
         var c = listed[0];
-        Equal(res.Id, c.Id, "Bibliotheks-ID");
-        Equal(res.Title, c.Title, "Bibliothekstitel");
-        Equal("replay", c.Mode, "Bibliotheks-Modus");
-        Equal(1, c.VideoTracks, "Bibliotheks-Videospuren");
-        Equal(4, c.AudioTracks, "Bibliotheks-Audiospuren");
-        Equal("H.265 / HEVC", c.VideoCodec == "hevc" ? "H.265 / HEVC" : c.VideoCodec, "Codec normalisiert");
+        Equal(res.Id, c.Id, "library ID");
+        Equal(res.Title, c.Title, "library title");
+        Equal("replay", c.Mode, "library mode");
+        Equal(1, c.VideoTracks, "library video tracks");
+        Equal(4, c.AudioTracks, "library audio tracks");
+        Equal("hevc", c.VideoCodec, "video codec");
         Equal(Path.Combine(lib.ClipsDir, c.FileName), c.FilePath, "FilePath");
         Check(c.ResolutionLabel.Contains("60 fps"), "ResolutionLabel: " + c.ResolutionLabel);
 
         // Zweiter Sync: unverändert → kein erneutes ffprobe
         var sync2 = await lib.SyncAsync();
-        Equal(1, sync2.Unchanged, "Unveränderte Datei");
-        Equal(0, sync2.Probed, "Kein erneutes Einlesen");
+        Equal(1, sync2.Unchanged, "unchanged file");
+        Equal(0, sync2.Probed, "no re-probing");
 
         _mainClipId = res.Id;
         _mainClipPath = res.MkvPath;
@@ -505,7 +505,7 @@ internal static class Program
 
     private static async Task TestLibraryRebuildAndRename()
     {
-        Check(!string.IsNullOrEmpty(_mainClipId), "Replay-Test muss zuerst laufen");
+        Check(!string.IsNullOrEmpty(_mainClipId), "replay test must run first");
         var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
         string db = lib.LibraryDbPath;
         lib = null!;
@@ -517,18 +517,18 @@ internal static class Program
 
         // 1) library.db gelöscht → Neuaufbau ausschließlich aus der MKV
         var fresh = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
-        Equal(0, fresh.GetAll().Count, "Nach Löschen der library.db ist die Bibliothek leer");
+        Equal(0, fresh.GetAll().Count, "after deleting library.db the library is empty");
         var rebuilt = await fresh.RebuildAsync();
-        Equal(1, rebuilt.Probed, "Rebuild liest die MKV");
+        Equal(1, rebuilt.Probed, "rebuild reads the MKV");
         var clip = fresh.GetAll().Single();
-        Equal(_mainClipId, clip.Id, "ID nach Neuaufbau (aus MKV-Tag)");
-        Equal("Hauptmonitor", clip.Title, "Titel nach Neuaufbau");
-        Equal(_mainClipMonitors, clip.Monitors, "Monitore nach Neuaufbau");
-        Equal("replay", clip.Mode, "Modus nach Neuaufbau");
-        Equal(1, clip.VideoTracks, "Videospuren nach Neuaufbau");
-        Equal(4, clip.AudioTracks, "Audiospuren nach Neuaufbau");
-        Equal("Mix,Mikrofon,Discord,PC-Audio", string.Join(",", clip.GetAudioTitleList()), "Audio-Titel nach Neuaufbau");
-        Equal(DateTimeOffset.UtcNow.Year, clip.RecordedAtLocal.Year, "Aufnahmezeit aus Tag");
+        Equal(_mainClipId, clip.Id, "ID after rebuild (from MKV tag)");
+        Equal("Main Monitor", clip.Title, "title after rebuild");
+        Equal(_mainClipMonitors, clip.Monitors, "monitors after rebuild");
+        Equal("replay", clip.Mode, "mode after rebuild");
+        Equal(1, clip.VideoTracks, "video tracks after rebuild");
+        Equal(4, clip.AudioTracks, "audio tracks after rebuild");
+        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", clip.GetAudioTitleList()), "audio titles after rebuild");
+        Equal(DateTimeOffset.UtcNow.Year, clip.RecordedAtLocal.Year, "recording time from tag");
 
         // 2) Datei frei umbenennen/verschieben → Sync findet sie über die ID wieder
         string oldPath = Path.Combine(fresh.ClipsDir, clip.FileName);
@@ -536,45 +536,45 @@ internal static class Program
         string movedPath = Path.Combine(fresh.ClipsDir, movedName);
         File.Move(oldPath, movedPath);
         var syncMoved = await fresh.SyncAsync();
-        Equal(1, syncMoved.Probed, "Umbenannte Datei wird neu gelesen");
-        Equal(0, syncMoved.Removed, "Umbenennung wird in-place aktualisiert (nichts geht verloren)");
-        Equal(1, fresh.GetAll().Count, "Kein Duplikat nach Umbenennung");
+        Equal(1, syncMoved.Probed, "renamed file is re-probed");
+        Equal(0, syncMoved.Removed, "rename is updated in place (nothing is lost)");
+        Equal(1, fresh.GetAll().Count, "no duplicate after rename");
         var moved = fresh.GetAll().Single();
-        Equal(_mainClipId, moved.Id, "ID bleibt bei freier Umbenennung");
-        Equal(movedName, moved.FileName, "Neuer Dateiname");
-        Equal("Hauptmonitor", moved.Title, "Titel bleibt");
+        Equal(_mainClipId, moved.Id, "ID survives a manual rename");
+        Equal(movedName, moved.FileName, "new file name");
+        Equal("Main Monitor", moved.Title, "title stays");
 
         // 3) Externe MKV ohne CLIPSTUDIO_ID → Fallback-ID, Quelle "external"
-        string extPath = Path.Combine(fresh.ClipsDir, "Fremder Clip.mkv");
+        string extPath = Path.Combine(fresh.ClipsDir, "External Clip.mkv");
         await RunFfmpegAsync(new[]
         {
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30",
             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
             "-t", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-f", "matroska", extPath
-        }, "Test-MKV erzeugen");
+        }, "create test MKV");
         var ext = await fresh.ProbeFileAsync(extPath);
-        Check(ext != null, "Externe MKV muss lesbar sein");
-        Check(ext!.Id.StartsWith("ext-"), "Fallback-ID für externe MKV: " + ext.Id);
-        Equal("external", ext.Source, "Quelle extern");
-        Equal("Fremder Clip", ext.Title, "Titel aus Dateiname");
-        Equal("external", ext.Mode, "Modus extern");
-        Equal(1, ext.VideoTracks, "Externe MKV Videospuren");
-        Equal(1, ext.AudioTracks, "Externe MKV Audiospuren");
+        Check(ext != null, "external MKV must be readable");
+        Check(ext!.Id.StartsWith("ext-"), "fallback ID for external MKV: " + ext.Id);
+        Equal("external", ext.Source, "source external");
+        Equal("External Clip", ext.Title, "title from file name");
+        Equal("external", ext.Mode, "mode external");
+        Equal(1, ext.VideoTracks, "external MKV video tracks");
+        Equal(1, ext.AudioTracks, "external MKV audio tracks");
 
         // 4) Titel ändern: Tag + Dateiname, ID bleibt
-        var renamed = await fresh.RetagAndRenameAsync(moved, "Mein neuer Titel");
-        Equal(_mainClipId, renamed.Id, "ID bleibt beim Umbenennen");
-        Equal("Mein neuer Titel", renamed.Title, "Neuer Titel");
-        Check(renamed.FileName.Contains("Mein_neuer_Titel"), "Neuer Dateiname enthält den Titel: " + renamed.FileName);
-        Check(renamed.FileName.StartsWith(renamed.RecordedAtLocal.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)), "Neuer Dateiname beginnt mit Zeitstempel");
-        Check(File.Exists(renamed.FilePath), "Neue Datei existiert");
-        Check(!File.Exists(movedPath), "Alte Datei wurde umbenannt");
-        Equal(2, fresh.GetAll().Count, "Bibliothek enthält weiterhin 2 Clips (kein Duplikat)");
+        var renamed = await fresh.RetagAndRenameAsync(moved, "My new title");
+        Equal(_mainClipId, renamed.Id, "ID survives renaming");
+        Equal("My new title", renamed.Title, "new title");
+        Check(renamed.FileName.Contains("My_new_title"), "new file name contains the title: " + renamed.FileName);
+        Check(renamed.FileName.StartsWith(renamed.RecordedAtLocal.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture)), "new file name starts with timestamp");
+        Check(File.Exists(renamed.FilePath), "new file exists");
+        Check(!File.Exists(movedPath), "old file was renamed");
+        Equal(2, fresh.GetAll().Count, "library still contains 2 clips (no duplicate)");
         var reparsed = await MkvProbe.ProbeAsync(_ffprobe, renamed.FilePath);
-        Equal("Mein neuer Titel", reparsed!.Title, "Titel-Tag in der MKV aktualisiert");
-        Check(reparsed.GetAudioTitleList().SequenceEqual(["Mix", "Mikrofon", "Discord", "PC-Audio"]), "Spuren bleiben nach Retag erhalten");
-        Check(reparsed.DurationSeconds > 4.5, "Dauer bleibt nach Retag erhalten");
+        Equal("My new title", reparsed!.Title, "title tag inside the MKV updated");
+        Check(reparsed.GetAudioTitleList().SequenceEqual(["Mix", "Microphone", "Discord", "PC Audio"]), "tracks survive the retag");
+        Check(reparsed.DurationSeconds > 4.5, "duration survives the retag");
 
         _mainClipPath = renamed.FilePath;
     }
@@ -587,7 +587,7 @@ internal static class Program
     private static async Task TestExport()
     {
         var lib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
-        var clip = lib.GetById(_mainClipId) ?? throw new TestFailure("Hauptclip fehlt in der Bibliothek");
+        var clip = lib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing from library");
         clip.FilePath = Path.Combine(lib.ClipsDir, clip.FileName);
         string hashBefore = Sha256(clip.FilePath);
         var fiBefore = new FileInfo(clip.FilePath);
@@ -597,55 +597,55 @@ internal static class Program
         Directory.CreateDirectory(outDir);
 
         var titles = clip.GetAudioTitleList();
-        Equal("Mix,Mikrofon,Discord,PC-Audio", string.Join(",", titles), "Audio-Titel im Master");
+        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", titles), "audio titles in master");
         var tracks = new List<ExportAudioTrack>
         {
-            new() { StreamIndex = 1, Title = "Mikrofon", Enabled = false, Gain = 0 },
+            new() { StreamIndex = 1, Title = "Microphone", Enabled = false, Gain = 0 },
             new() { StreamIndex = 2, Title = "Discord", Enabled = true, Gain = 1.0 },
-            new() { StreamIndex = 3, Title = "PC-Audio", Enabled = true, Gain = 0.8 }
+            new() { StreamIndex = 3, Title = "PC Audio", Enabled = true, Gain = 0.8 }
         };
 
         // MP4: Video-Copy + AAC, eine Videospur
         string mp4 = await ExportService.ExportAsync(_ffmpeg, clip.FilePath, clip.Title, clip.RecordedAtLocal, clip.Id,
             new ExportOptions { OutputDirectory = outDir, Format = ExportFormat.Mp4, VideoTrackIndex = 0, AllVideoTracks = false, AudioTracks = tracks, AudioBitrateKbps = 192 });
-        Check(File.Exists(mp4), "MP4-Export existiert");
-        Equal(".mp4", Path.GetExtension(mp4), "MP4-Endung");
+        Check(File.Exists(mp4), "MP4 export exists");
+        Equal(".mp4", Path.GetExtension(mp4), "MP4 extension");
         var mp4Streams = await ProbeStreamsAsync(mp4);
-        Equal(1, mp4Streams.Count(s => s.Type == "video"), "MP4: genau eine Videospur");
-        Equal("hevc", mp4Streams.First(s => s.Type == "video").Codec, "MP4: Video wird kopiert (HEVC)");
-        Equal(1, mp4Streams.Count(s => s.Type == "audio"), "MP4: genau eine Audiospur");
-        Equal("aac", mp4Streams.First(s => s.Type == "audio").Codec, "MP4: AAC-Audio");
-        Check(new FileInfo(mp4).Length > 100_000, "MP4-Größe plausibel: " + new FileInfo(mp4).Length);
+        Equal(1, mp4Streams.Count(s => s.Type == "video"), "MP4: exactly one video track");
+        Equal("hevc", mp4Streams.First(s => s.Type == "video").Codec, "MP4: video is copied (HEVC)");
+        Equal(1, mp4Streams.Count(s => s.Type == "audio"), "MP4: exactly one audio track");
+        Equal("aac", mp4Streams.First(s => s.Type == "audio").Codec, "MP4: AAC audio");
+        Check(new FileInfo(mp4).Length > 100_000, "MP4 size plausible: " + new FileInfo(mp4).Length);
         Console.WriteLine($"       MP4: {Path.GetFileName(mp4)} ({new FileInfo(mp4).Length / 1048576.0:0.0} MB)");
 
         // MKV: Video-Copy (alle Videospuren) + Opus
         string mkv = await ExportService.ExportAsync(_ffmpeg, clip.FilePath, clip.Title, clip.RecordedAtLocal, clip.Id,
             new ExportOptions { OutputDirectory = outDir, Format = ExportFormat.Mkv, VideoTrackIndex = 0, AllVideoTracks = true, AudioTracks = tracks, AudioBitrateKbps = 128 });
-        Check(File.Exists(mkv), "MKV-Export existiert");
-        Equal(".mkv", Path.GetExtension(mkv), "MKV-Endung");
+        Check(File.Exists(mkv), "MKV export exists");
+        Equal(".mkv", Path.GetExtension(mkv), "MKV extension");
         var mkvStreams = await ProbeStreamsAsync(mkv);
-        Equal(1, mkvStreams.Count(s => s.Type == "video"), "MKV-Export: eine Videospur (Quelle hat eine)");
-        Equal("hevc", mkvStreams.First(s => s.Type == "video").Codec, "MKV-Export: Video-Copy");
-        Equal("opus", mkvStreams.First(s => s.Type == "audio").Codec, "MKV-Export: Opus-Audio");
-        Check(new FileInfo(mkv).Length > 100_000, "MKV-Größe plausibel");
+        Equal(1, mkvStreams.Count(s => s.Type == "video"), "MKV export: one video track (source has one)");
+        Equal("hevc", mkvStreams.First(s => s.Type == "video").Codec, "MKV export: video copy");
+        Equal("opus", mkvStreams.First(s => s.Type == "audio").Codec, "MKV export: Opus audio");
+        Check(new FileInfo(mkv).Length > 100_000, "MKV size plausible");
 
         // Export mit nur einer deaktivierten Spur → Fehler, kein kaputter Export
         bool failed = false;
         try
         {
             await ExportService.ExportAsync(_ffmpeg, clip.FilePath, clip.Title, clip.RecordedAtLocal, clip.Id,
-                new ExportOptions { OutputDirectory = outDir, Format = ExportFormat.Mp4, AudioTracks = [new ExportAudioTrack { StreamIndex = 1, Title = "Mikrofon", Enabled = false, Gain = 0 }] });
+                new ExportOptions { OutputDirectory = outDir, Format = ExportFormat.Mp4, AudioTracks = [new ExportAudioTrack { StreamIndex = 1, Title = "Microphone", Enabled = false, Gain = 0 }] });
         }
         catch { failed = true; }
-        Check(failed, "Export ohne aktive Audiospur muss fehlschlagen");
+        Check(failed, "export without an active audio track must fail");
 
         // Master bleibt unangetastet
-        Equal(hashBefore, Sha256(clip.FilePath), "Master-MKV unverändert (Hash)");
-        Equal(sizeBefore, new FileInfo(clip.FilePath).Length, "Master-MKV unverändert (Größe)");
-        Equal(clipCountBefore, Directory.GetFiles(lib.ClipsDir, "*.mkv").Length, "Export legt keine Datei in der Bibliothek ab");
-        Equal(2, Directory.GetFiles(outDir).Length, "Genau zwei Exportdateien im Zielordner");
+        Equal(hashBefore, Sha256(clip.FilePath), "master MKV unchanged (hash)");
+        Equal(sizeBefore, new FileInfo(clip.FilePath).Length, "master MKV unchanged (size)");
+        Equal(clipCountBefore, Directory.GetFiles(lib.ClipsDir, "*.mkv").Length, "export does not place a file in the library");
+        Equal(2, Directory.GetFiles(outDir).Length, "exactly two export files in the destination folder");
         var names = lib.GetAll().Select(c => c.FileName).OrderBy(n => n).ToArray();
-        Check(names.Length == 2, "Bibliothek unverändert (2 Clips)");
+        Check(names.Length == 2, "library unchanged (2 clips)");
     }
 
     private static async Task TestContinuous()
@@ -664,54 +664,54 @@ internal static class Program
         var vset = new VideoSettings { Enabled = false, ClipLengthSeconds = 3600 };
         await engine.StartAsync(cap, outOpt, vset, CaptureMode.Continuous);
         var st = engine.GetLiveStatus();
-        Check(st.IsRunning && st.IsContinuous, "Daueraufnahme muss laufen");
-        Equal(0, st.VideoTrackCount, "Video aus");
+        Check(st.IsRunning && st.IsContinuous, "continuous recording must be running");
+        Equal(0, st.VideoTrackCount, "video off");
         await Task.Delay(4300);
         var st2 = engine.GetLiveStatus();
-        Check(st2.RecordedFrames > 3.8 * Sr, "Daueraufnahme zeichnet auf: " + st2.RecordedFrames / Sr);
+        Check(st2.RecordedFrames > 3.8 * Sr, "continuous recording captures: " + st2.RecordedFrames / Sr);
         ramAtStart = st2.RamBytes;
-        Check(ramAtStart < 50L * 1024 * 1024, $"Daueraufnahme darf Audio nicht im RAM puffern (RAM {ramAtStart / 1048576.0:0.0} MB)");
-        Check(!engine.SaveReplayClipNow(), "F9/SaveReplayClipNow ist in der Daueraufnahme deaktiviert");
-        Check(!Directory.GetFiles(lib.ClipsDir, "*.mkv").Any(f => f.Contains("_Audio_")), "Während der Daueraufnahme entsteht keine Zwischen-MKV");
+        Check(ramAtStart < 50L * 1024 * 1024, $"continuous recording must not buffer audio in RAM (RAM {ramAtStart / 1048576.0:0.0} MB)");
+        Check(!engine.SaveReplayClipNow(), "F9/SaveReplayClipNow is disabled during continuous recording");
+        Check(!Directory.GetFiles(lib.ClipsDir, "*.mkv").Any(f => f.Contains("_Audio_")), "no intermediate MKV is created during continuous recording");
 
         await engine.StopAsync();
         // StopAsync wartet auf die Finalisierung → Event ist bereits ausgelöst
-        Check(waiter.TryTake(out var res), "Daueraufnahme muss beim Stopp genau einen Clip liefern");
-        Check(res != null, "Clip-Ergebnis vorhanden");
-        Console.WriteLine($"       Daueraufnahme-Clip: {Path.GetFileName(res!.MkvPath)} | {res.DurationSeconds:0.00}s | Audio {res.AudioTrackCount} | Modus {res.Mode}");
-        Equal("continuous", res.Mode, "Modus der Daueraufnahme");
-        Equal("Audio", res.Title, "Titel ohne Video");
-        Equal(0, res.VideoTrackCount, "Keine Videospur");
-        Equal(4, res.AudioTrackCount, "Vier Audiospuren");
-        Check(res.DurationSeconds >= 3.5 && res.DurationSeconds <= 6.5, "Dauer entspricht der Aufnahmezeit: " + res.DurationSeconds);
-        Check(!waiter.TryTake(out _), "Genau ein Clip pro Session");
-        Equal(0, Directory.GetDirectories(AppPaths.WorkRoot).Length, "Arbeitsordner nach Daueraufnahme aufgeräumt");
-        Check(Directory.Exists(Path.GetDirectoryName(res.MkvPath)) && res.MkvPath.StartsWith(lib.ClipsDir, StringComparison.OrdinalIgnoreCase), "MKV liegt im clips-Ordner");
+        Check(waiter.TryTake(out var res), "continuous recording must deliver exactly one clip on stop");
+        Check(res != null, "clip result present");
+        Console.WriteLine($"       continuous clip: {Path.GetFileName(res!.MkvPath)} | {res.DurationSeconds:0.00}s | audio {res.AudioTrackCount} | mode {res.Mode}");
+        Equal("continuous", res.Mode, "continuous recording mode");
+        Equal("Audio", res.Title, "title without video");
+        Equal(0, res.VideoTrackCount, "no video track");
+        Equal(4, res.AudioTrackCount, "four audio tracks");
+        Check(res.DurationSeconds >= 3.5 && res.DurationSeconds <= 6.5, "duration matches recording time: " + res.DurationSeconds);
+        Check(!waiter.TryTake(out _), "exactly one clip per session");
+        Equal(0, Directory.GetDirectories(AppPaths.WorkRoot).Length, "work folder cleaned up after continuous recording");
+        Check(Directory.Exists(Path.GetDirectoryName(res.MkvPath)) && res.MkvPath.StartsWith(lib.ClipsDir, StringComparison.OrdinalIgnoreCase), "MKV is inside the clips folder");
 
         var probe = await MkvProbe.ProbeAsync(_ffprobe, res.MkvPath);
         Equal("continuous", probe!.Mode, "CLIPSTUDIO_MODE=continuous");
         Equal(4, probe.AudioTracks, "Audio-Streams");
-        Equal("Mix,Mikrofon,Discord,PC-Audio", string.Join(",", probe.GetAudioTitleList()), "Audio-Titel");
+        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
         var sync = await lib.SyncAsync();
-        Equal(before + 1, lib.GetAll().Count, "Daueraufnahme-Clip in der Bibliothek");
-        Check(sync.Probed >= 1, "Neue MKV wird eingelesen");
+        Equal(before + 1, lib.GetAll().Count, "continuous clip in the library");
+        Check(sync.Probed >= 1, "new MKV is probed");
     }
 
     private static async Task TestMedalImport()
     {
         string medalRoot = @"C:\Medal";
         string clipsDir = Path.Combine(medalRoot, "Clips");
-        if (!Directory.Exists(clipsDir)) throw new SkipException(@"C:\Medal\Clips nicht vorhanden – Medal-Integrationstest übersprungen.");
+        if (!Directory.Exists(clipsDir)) throw new SkipException(@"C:\Medal\Clips not present – skipping the Medal integration test.");
 
         string data = Path.Combine(_testRoot, "medaldata");
         var lib = new LibraryService(data, _ffmpeg, _ffprobe);
         var inv = MedalInventoryScanner.Scan(medalRoot, includeClips: true, includeEdits: false, clipsJsonPath: null);
-        Check(inv.Entries.Count > 0, "Medal-Bestand darf nicht leer sein");
-        Check(inv.Entries.All(e => e.RelativePath.StartsWith("Clips", StringComparison.OrdinalIgnoreCase)), "Nur Clips\\-Einträge");
-        Console.WriteLine($"       Medal-Bestand: {inv.Entries.Count} Clips, {inv.ClipsBytes / 1073741824.0:0.00} GB, clips.json={(inv.ClipsJsonFound ? "ja" : "nein")}");
+        Check(inv.Entries.Count > 0, "Medal inventory must not be empty");
+        Check(inv.Entries.All(e => e.RelativePath.StartsWith("Clips", StringComparison.OrdinalIgnoreCase)), "only Clips\\ entries");
+        Console.WriteLine($"       Medal inventory: {inv.Entries.Count} clips, {inv.ClipsBytes / 1073741824.0:0.00} GB, clips.json={(inv.ClipsJsonFound ? "yes" : "no")}");
 
         var small = inv.Entries.Where(e => e.SizeBytes < 30_000_000).OrderBy(e => e.SizeBytes).ToList();
-        if (small.Count < 2) throw new SkipException("Zu wenige kleine Medal-Clips für den Importtest.");
+        if (small.Count < 2) throw new SkipException("too few small Medal clips for the import test.");
         var e0 = small[0];
         var e1 = small[1];
         long e0Size = new FileInfo(e0.FilePath).Length;
@@ -719,27 +719,27 @@ internal static class Program
 
         // 1) Remux (Original behalten)
         var r1 = await MedalImportService.ImportOneAsync(e0, new MedalImportOptions { Compress = false }, lib, _ffmpeg, _ffprobe);
-        Equal(MedalImportStatus.Imported, r1.Status, "Remux-Import: " + r1.Message);
+        Equal(MedalImportStatus.Imported, r1.Status, "remux import: " + r1.Message);
         var c0 = r1.Clip!;
-        Equal(e0.SourceId, c0.MedalSourceId ?? "", "MEDAL_SOURCE_ID (Remux)");
-        Equal("medal", c0.Source, "Quelle medal (Remux)");
-        Equal("import", c0.Mode, "Modus import (Remux)");
-        Equal(1, c0.VideoTracks, "Videospuren (Remux)");
-        Check(c0.AudioTracks >= 1, "Audiospuren (Remux)");
-        Equal(e0.FileName, c0.OriginalFileName ?? "", "Originaldateiname als Tag");
-        Equal(e0.Title, c0.Title, "Titel von Medal übernommen");
-        Check(c0.FileName.Contains(ClipNaming.SanitizeTitle(e0.Title)), "Dateiname enthält Medal-Titel: " + c0.FileName);
-        Check(c0.FilePath.StartsWith(lib.ClipsDir, StringComparison.OrdinalIgnoreCase), "Import liegt im clips-Ordner");
-        Check(File.Exists(e0.FilePath) && new FileInfo(e0.FilePath).Length == e0Size, "Medal-Original bleibt unangetastet");
+        Equal(e0.SourceId, c0.MedalSourceId ?? "", "MEDAL_SOURCE_ID (remux)");
+        Equal("medal", c0.Source, "source medal (remux)");
+        Equal("import", c0.Mode, "mode import (remux)");
+        Equal(1, c0.VideoTracks, "video tracks (remux)");
+        Check(c0.AudioTracks >= 1, "audio tracks (remux)");
+        Equal(e0.FileName, c0.OriginalFileName ?? "", "original file name as tag");
+        Equal(e0.Title, c0.Title, "title taken from Medal");
+        Check(c0.FileName.Contains(ClipNaming.SanitizeTitle(e0.Title)), "file name contains Medal title: " + c0.FileName);
+        Check(c0.FilePath.StartsWith(lib.ClipsDir, StringComparison.OrdinalIgnoreCase), "import is inside the clips folder");
+        Check(File.Exists(e0.FilePath) && new FileInfo(e0.FilePath).Length == e0Size, "Medal original stays untouched");
         var probed0 = await MkvProbe.ProbeAsync(_ffprobe, c0.FilePath);
-        Equal(e0.SourceId, probed0!.MedalSourceId ?? "", "MEDAL_SOURCE_ID in MKV-Tags");
+        Equal(e0.SourceId, probed0!.MedalSourceId ?? "", "MEDAL_SOURCE_ID in MKV tags");
         Equal("medal", probed0.Source, "CLIPSTUDIO_SOURCE=medal");
-        Console.WriteLine($"       Remux: {Path.GetFileName(c0.FilePath)} ({c0.SizeBytes / 1048576.0:0.0} MB, Original {e0Size / 1048576.0:0.0} MB)");
+        Console.WriteLine($"       remux: {Path.GetFileName(c0.FilePath)} ({c0.SizeBytes / 1048576.0:0.0} MB, original {e0Size / 1048576.0:0.0} MB)");
 
         // 2) Erneuter Import desselben Clips → übersprungen, kein Duplikat
         var r2 = await MedalImportService.ImportOneAsync(e0, new MedalImportOptions { Compress = true, Codec = VideoCodecKind.H264, Preset = QualityPreset.SpaceSaving }, lib, _ffmpeg, _ffprobe);
-        Equal(MedalImportStatus.Skipped, r2.Status, "Doppelter Import wird übersprungen");
-        Equal(1, lib.GetAll().Count(c => c.MedalSourceId == e0.SourceId), "Kein Duplikat in der Bibliothek");
+        Equal(MedalImportStatus.Skipped, r2.Status, "duplicate import is skipped");
+        Equal(1, lib.GetAll().Count(c => c.MedalSourceId == e0.SourceId), "no duplicate in the library");
 
         // 3) Komprimieren (Software-H.264, 720p, 30 fps – schnell & unabhängig von GPU)
         var sw = Stopwatch.StartNew();
@@ -748,38 +748,38 @@ internal static class Program
             Compress = true, Codec = VideoCodecKind.H264, EncoderMode = EncoderMode.Software, Preset = QualityPreset.SpaceSaving,
             TargetHeight = 720, FpsMode = 30, AudioBitrateKbps = 128
         }, lib, _ffmpeg, _ffprobe);
-        Equal(MedalImportStatus.Imported, r3.Status, "Komprimierter Import: " + r3.Message);
+        Equal(MedalImportStatus.Imported, r3.Status, "compressed import: " + r3.Message);
         var c1 = r3.Clip!;
-        Equal(1280, c1.Width, "Breite nach Downscale");
-        Equal(720, c1.Height, "Höhe nach Downscale");
-        Check(Math.Abs(c1.Fps - 30) < 0.6, "30 fps nach Import: " + c1.Fps);
-        Equal(e1.SourceId, c1.MedalSourceId ?? "", "MEDAL_SOURCE_ID (Komprimiert)");
-        Check(c1.SizeBytes < e1Size, $"Komprimierter Clip muss kleiner sein ({c1.SizeBytes / 1048576.0:0.00} MB < {e1Size / 1048576.0:0.00} MB)");
-        Check(c1.Encoder.Contains("264") || c1.Encoder.Length > 0, "Encoder-Tag gesetzt: " + c1.Encoder);
-        Check(File.Exists(e1.FilePath) && new FileInfo(e1.FilePath).Length == e1Size, "Zweites Medal-Original bleibt unangetastet");
-        Console.WriteLine($"       Komprimiert in {sw.ElapsedMilliseconds} ms: {c1.SizeBytes / 1048576.0:0.00} MB (vorher {e1Size / 1048576.0:0.00} MB), {c1.ResolutionLabel}, {c1.Encoder}");
+        Equal(1280, c1.Width, "width after downscale");
+        Equal(720, c1.Height, "height after downscale");
+        Check(Math.Abs(c1.Fps - 30) < 0.6, "30 fps after import: " + c1.Fps);
+        Equal(e1.SourceId, c1.MedalSourceId ?? "", "MEDAL_SOURCE_ID (compressed)");
+        Check(c1.SizeBytes < e1Size, $"compressed clip must be smaller ({c1.SizeBytes / 1048576.0:0.00} MB < {e1Size / 1048576.0:0.00} MB)");
+        Check(c1.Encoder.Contains("264") || c1.Encoder.Length > 0, "encoder tag set: " + c1.Encoder);
+        Check(File.Exists(e1.FilePath) && new FileInfo(e1.FilePath).Length == e1Size, "second Medal original stays untouched");
+        Console.WriteLine($"       compressed in {sw.ElapsedMilliseconds} ms: {c1.SizeBytes / 1048576.0:0.00} MB (was {e1Size / 1048576.0:0.00} MB), {c1.ResolutionLabel}, {c1.Encoder}");
 
         // 4) Checkup: 2 von N vorhanden, Rest fehlt
         var rep = await MedalImportService.CheckAsync(inv, lib);
-        Equal(inv.Entries.Count, rep.Expected, "Checkup erwartet alle Medal-Clips");
-        Equal(2, rep.Found, "Checkup gefunden");
-        Equal(rep.Expected - 2, rep.Missing, "Checkup fehlend");
-        Equal(rep.Missing, rep.MissingEntries.Count, "Fehlende Einträge aufgelistet");
-        Check(!rep.MissingEntries.Any(m => m.SourceId == e0.SourceId || m.SourceId == e1.SourceId), "Importierte Clips gelten nicht als fehlend");
+        Equal(inv.Entries.Count, rep.Expected, "checkup expects all Medal clips");
+        Equal(2, rep.Found, "checkup found");
+        Equal(rep.Expected - 2, rep.Missing, "checkup missing");
+        Equal(rep.Missing, rep.MissingEntries.Count, "missing entries listed");
+        Check(!rep.MissingEntries.Any(m => m.SourceId == e0.SourceId || m.SourceId == e1.SourceId), "imported clips are not reported as missing");
 
         // 5) Fehlender Clip (Datei gelöscht) wird erkannt und lässt sich nachimportieren
         File.Delete(c0.FilePath);
         var sync = await lib.SyncAsync();
-        Check(sync.Removed >= 1, "Gelöschte MKV wird aus der Bibliothek entfernt");
+        Check(sync.Removed >= 1, "deleted MKV is removed from the library");
         var rep2 = await MedalImportService.CheckAsync(inv, lib);
-        Equal(1, rep2.Found, "Checkup nach Verlust");
-        Check(rep2.MissingEntries.Any(m => m.SourceId == e0.SourceId), "Verlorener Clip erscheint auf der Fehlt-Liste");
+        Equal(1, rep2.Found, "checkup after loss");
+        Check(rep2.MissingEntries.Any(m => m.SourceId == e0.SourceId), "lost clip appears on the missing list");
         var again = await MedalImportService.ImportOneAsync(e0, new MedalImportOptions { Compress = false }, lib, _ffmpeg, _ffprobe);
-        Equal(MedalImportStatus.Imported, again.Status, "Nachimport des fehlenden Clips: " + again.Message);
+        Equal(MedalImportStatus.Imported, again.Status, "re-import of the missing clip: " + again.Message);
         var rep3 = await MedalImportService.CheckAsync(inv, lib);
-        Equal(2, rep3.Found, "Checkup nach Nachimport");
-        Equal(1, lib.GetAll().Count(c => c.MedalSourceId == e0.SourceId), "Auch nach Nachimport kein Duplikat");
-        Equal(2, Directory.GetFiles(lib.ClipsDir, "*.mkv").Length, "Genau zwei MKVs im Import-Ordner");
+        Equal(2, rep3.Found, "checkup after re-import");
+        Equal(1, lib.GetAll().Count(c => c.MedalSourceId == e0.SourceId), "no duplicate after re-import either");
+        Equal(2, Directory.GetFiles(lib.ClipsDir, "*.mkv").Length, "exactly two MKVs in the import folder");
     }
 
     // ------------------------------------------------------------------ ffmpeg-Helfer
@@ -791,10 +791,10 @@ internal static class Program
             UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi) ?? throw new TestFailure("FFmpeg konnte nicht gestartet werden.");
+        using var p = Process.Start(psi) ?? throw new TestFailure("FFmpeg could not be started.");
         string err = await p.StandardError.ReadToEndAsync();
         await p.WaitForExitAsync();
-        if (p.ExitCode != 0) throw new TestFailure($"{what} fehlgeschlagen: {err[^Math.Min(600, err.Length)..]}");
+        if (p.ExitCode != 0) throw new TestFailure($"{what} failed: {err[^Math.Min(600, err.Length)..]}");
     }
 
     private sealed record StreamInfo(string Type, string Codec, string Title);
@@ -807,11 +807,11 @@ internal static class Program
         };
         foreach (var a in new[] { "-v", "error", "-show_entries", "stream=codec_type,codec_name:stream_tags=title", "-of", "json", path })
             psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi) ?? throw new TestFailure("ffprobe konnte nicht gestartet werden.");
+        using var p = Process.Start(psi) ?? throw new TestFailure("ffprobe could not be started.");
         string json = await p.StandardOutput.ReadToEndAsync();
         string err = await p.StandardError.ReadToEndAsync();
         await p.WaitForExitAsync();
-        if (p.ExitCode != 0) throw new TestFailure("ffprobe-Fehler: " + err);
+        if (p.ExitCode != 0) throw new TestFailure("ffprobe error: " + err);
         var list = new List<StreamInfo>();
         using var doc = JsonDocument.Parse(json);
         if (doc.RootElement.TryGetProperty("streams", out var streams))

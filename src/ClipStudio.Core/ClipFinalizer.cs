@@ -16,9 +16,9 @@ internal static class ClipFinalizer
     public static async Task<ClipResult> FinalizeAsync(ClipSaveJob job, string clipsDirectory, float[] gains, OutputOptions options, string ffmpegPath)
     {
         long clipFrames = job.TotalFrames;
-        if (clipFrames <= 0) throw new InvalidOperationException("Clip ist leer.");
+        if (clipFrames <= 0) throw new InvalidOperationException("Clip is empty.");
         if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath))
-            throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird zum Schreiben der Master-MKV benötigt).");
+            throw new InvalidOperationException("FFmpeg was not found (required to write the master MKV).");
 
         Directory.CreateDirectory(clipsDirectory);
         string tempDir = job.TempDir;
@@ -70,7 +70,7 @@ internal static class ClipFinalizer
             string? warning = null;
             if (hadVideoRequested && videoPaths.Count == 0)
             {
-                warning = "Video-Spuren waren leer – Clip wurde nur mit Audio gespeichert.";
+                warning = "Video tracks were empty – clip was saved with audio only.";
             }
 
             // 3. Dateiname + Zielpfad.
@@ -168,8 +168,8 @@ internal static class ClipFinalizer
             }
 
             args.AddRange(["-f", "matroska", tempOutput]);
-            await RunFfmpegAsync(ffmpegPath, args, "Muxen der Master-MKV").ConfigureAwait(false);
-            if (!File.Exists(tempOutput) || new FileInfo(tempOutput).Length == 0) throw new InvalidOperationException("FFmpeg hat keine Ausgabedatei erzeugt.");
+            await RunFfmpegAsync(ffmpegPath, args, "Muxing the master MKV").ConfigureAwait(false);
+            if (!File.Exists(tempOutput) || new FileInfo(tempOutput).Length == 0) throw new InvalidOperationException("FFmpeg did not create an output file.");
             File.Move(tempOutput, finalPath);
             tempOutput = null;
 
@@ -307,7 +307,7 @@ internal static class ClipFinalizer
             CreateNoWindow = true
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg konnte nicht gestartet werden.");
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg could not be started.");
         var errTask = proc.StandardError.ReadToEndAsync();
         var outTask = proc.StandardOutput.ReadToEndAsync();
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
@@ -318,14 +318,14 @@ internal static class ClipFinalizer
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* egal */ }
-            throw new TimeoutException("FFmpeg hat zu lange gebraucht (" + purpose + ").");
+            throw new TimeoutException("FFmpeg took too long (" + purpose + ").");
         }
         string err = (await errTask.ConfigureAwait(false)).Trim();
         _ = await outTask.ConfigureAwait(false);
         if (proc.ExitCode != 0)
         {
             if (err.Length > 1200) err = err[^1200..];
-            throw new InvalidOperationException($"FFmpeg-Fehler ({purpose}, Exit {proc.ExitCode}): {err}");
+            throw new InvalidOperationException($"FFmpeg error ({purpose}, exit {proc.ExitCode}): {err}");
         }
     }
 }

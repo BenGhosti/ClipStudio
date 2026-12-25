@@ -51,7 +51,7 @@ internal sealed class ClipSoundService : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn("Eingebauter Clip-Sound konnte nicht erzeugt werden", ex);
+            Log.Warn("Built-in clip sound could not be created", ex);
         }
     }
 
@@ -110,7 +110,7 @@ internal sealed class ClipSoundService : IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn("Clip-Sound konnte nicht abgespielt werden: " + path, ex);
+            Log.Warn("Clip sound could not be played: " + path, ex);
             return 0;
         }
     }

@@ -10,7 +10,7 @@ internal static class Program
         using var mutex = new Mutex(true, @"Local\ClipStudio_AudioClipper_SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("ClipStudio läuft bereits. Bitte öffne das vorhandene Fenster (ggf. in der Taskleiste).",
+            MessageBox.Show("ClipStudio is already running. Please open the existing window (check the taskbar).",
                 "ClipStudio", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -20,10 +20,10 @@ internal static class Program
 
         Application.ThreadException += (_, e) =>
         {
-            Log.Error("Unerwarteter UI-Fehler", e.Exception);
+            Log.Error("Unexpected UI error", e.Exception);
             try
             {
-                MessageBox.Show("Ein unerwarteter Fehler ist aufgetreten:\n\n" + e.Exception.Message + "\n\nDetails stehen im Log:\n" + Log.LogFilePath,
+                MessageBox.Show("An unexpected error occurred:\n\n" + e.Exception.Message + "\n\nSee the log for details:\n" + Log.LogFilePath,
                     "ClipStudio", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch
@@ -33,11 +33,11 @@ internal static class Program
         };
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            Log.Error("Unerwarteter Fehler", e.ExceptionObject as Exception);
+            Log.Error("Unexpected error", e.ExceptionObject as Exception);
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-            Log.Error("Unbeobachteter Task-Fehler", e.Exception);
+            Log.Error("Unobserved task error", e.Exception);
             e.SetObserved();
         };
 
@@ -74,10 +74,10 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            try { Log.Error("Schwerer Fehler beim Start", ex); } catch { /* egal */ }
+            try { Log.Error("Fatal error during startup", ex); } catch { /* egal */ }
             try
             {
-                MessageBox.Show("ClipStudio konnte nicht gestartet werden:\n\n" + ex.Message + "\n\nLog: " + Log.LogFilePath,
+                MessageBox.Show("ClipStudio could not be started:\n\n" + ex.Message + "\n\nLog: " + Log.LogFilePath,
                     "ClipStudio", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch

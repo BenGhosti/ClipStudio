@@ -45,7 +45,7 @@ internal sealed class ClipSaveJob
         }
         catch (Exception ex)
         {
-            Log.Warn("Temporärer Speicherordner konnte nicht gelöscht werden: " + TempDir, ex);
+            Log.Warn("Temporary work folder could not be deleted: " + TempDir, ex);
         }
     }
 }

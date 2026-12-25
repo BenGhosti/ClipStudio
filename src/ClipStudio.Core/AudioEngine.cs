@@ -116,7 +116,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Log.Warn("Mikrofon konnte nicht gelesen werden", ex);
+                    Log.Warn("Microphone could not be read", ex);
                 }
                 finally
                 {
@@ -126,7 +126,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn("Mikrofone konnten nicht aufgezählt werden", ex);
+            Log.Warn("Microphones could not be enumerated", ex);
         }
         return result;
     }
@@ -141,7 +141,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         {
             lock (_gate)
             {
-                if (_running) throw new InvalidOperationException("Es läuft bereits eine Aufnahme.");
+                if (_running) throw new InvalidOperationException("A recording is already running.");
             }
 
             ValidateOutputDirectory(output.OutputDirectory);
@@ -168,7 +168,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             {
                 string probeFfmpeg = outOpt.FfmpegPath ?? FfmpegLocator.Find() ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(probeFfmpeg) || !File.Exists(probeFfmpeg))
-                    throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird für die Videoaufnahme benötigt).");
+                    throw new InvalidOperationException("FFmpeg was not found (required for video recording).");
                 EncoderDetector.Resolve(probeFfmpeg, vset.Codec, vset.EncoderMode);
             }
 
@@ -190,8 +190,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    warnings.Add("Mikrofon konnte nicht gestartet werden: " + ex.Message);
-                    Log.Error("Mikrofon-Stream konnte nicht erstellt werden", ex);
+                    warnings.Add("Microphone could not be started: " + ex.Message);
+                    Log.Error("Microphone stream could not be created", ex);
                 }
             }
 
@@ -204,8 +204,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    warnings.Add("Discord-Audio konnte nicht erfasst werden: " + ex.Message);
-                    Log.Error("Discord-Stream konnte nicht erstellt werden", ex);
+                    warnings.Add("Discord audio could not be captured: " + ex.Message);
+                    Log.Error("Discord stream could not be created", ex);
                 }
             }
 
@@ -219,17 +219,17 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Log.Warn("PC-Prozess-Loopback fehlgeschlagen, Fallback auf Geräte-Loopback", ex);
+                    Log.Warn("PC process loopback failed, falling back to device loopback", ex);
                     try
                     {
                         pc = BuildRenderLoopbackStream();
                         built.Add(pc);
-                        warnings.Add("PC-Audio wird als Gesamt-Loopback erfasst; die Trennung von Discord ist dabei nicht möglich.");
+                        warnings.Add("PC Audio is captured as full device loopback; separating Discord is not possible in this mode.");
                     }
                     catch (Exception ex2)
                     {
-                        warnings.Add("PC-Audio konnte nicht gestartet werden: " + ex2.Message);
-                        Log.Error("PC-Loopback-Fallback fehlgeschlagen", ex2);
+                        warnings.Add("PC Audio could not be started: " + ex2.Message);
+                        Log.Error("PC loopback fallback failed", ex2);
                     }
                 }
             }
@@ -237,7 +237,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (built.Count == 0)
             {
                 TryDeleteDir(sessionWork);
-                string msg = "Keine Audioquelle konnte gestartet werden.";
+                string msg = "No audio source could be started.";
                 if (warnings.Count > 0) msg += " " + string.Join(" ", warnings);
                 throw new InvalidOperationException(msg);
             }
@@ -268,15 +268,15 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     }
                     catch (Exception ex)
                     {
-                        warnings.Add($"{AudioConst.TrackDisplayNames[(int)stream.Track]} konnte nicht gestartet werden: {ex.Message}");
-                        Log.Error("Stream-Start fehlgeschlagen: " + stream.Track, ex);
+                        warnings.Add($"{AudioConst.TrackDisplayNames[(int)stream.Track]} could not be started: {ex.Message}");
+                        Log.Error("Stream start failed: " + stream.Track, ex);
                         stream.Dispose();
                     }
                 }
 
                 if (started.Count == 0)
                 {
-                    string msg = "Keine Audioquelle konnte gestartet werden.";
+                    string msg = "No audio source could be started.";
                     if (warnings.Count > 0) msg += " " + string.Join(" ", warnings);
                     throw new InvalidOperationException(msg);
                 }
@@ -300,7 +300,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 throw;
             }
 
-            Log.Info($"Aufnahme gestartet: Modus={_captureMode}, Mikrofon={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, PC={(pc != null)}, Video={_videoTracks.Count} Spur(en), Cliplänge={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
+            Log.Info($"Recording started: mode={_captureMode}, microphone={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, PC={(pc != null)}, video={_videoTracks.Count} track(s), clip length={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
             foreach (var w in warnings) EmitNotice(EngineNoticeLevel.Warning, w);
         }
         finally
@@ -386,7 +386,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
             job.Mode = "replay";
             QueueFinalizeLocked(job, SaveDrainDelayMs);
-            Log.Info($"Replay-Clip angefordert: {(start / (double)AudioConst.SampleRate):F2}s bis {(end / (double)AudioConst.SampleRate):F2}s ({(end - start) / (double)AudioConst.SampleRate:F2}s), Video={job.VideoSnapshots.Count}, Titel='{job.Title}'");
+            Log.Info($"Replay clip requested: {(start / (double)AudioConst.SampleRate):F2}s to {(end / (double)AudioConst.SampleRate):F2}s ({(end - start) / (double)AudioConst.SampleRate:F2}s), video={job.VideoSnapshots.Count}, title='{job.Title}'");
             return true;
         }
     }
@@ -509,9 +509,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     _pcStream = null;
                     _discordPid = info?.Pid;
                 }
-                try { oldD?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Alter Discord-Stream konnte nicht gestoppt werden", ex); }
-                try { oldP?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Alter PC-Stream konnte nicht gestoppt werden", ex); }
-                Log.Info($"Discord-Ziel aktualisiert: {oldPid?.ToString() ?? "keiner"} -> {info?.Pid.ToString() ?? "keiner"}");
+                try { oldD?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old Discord stream could not be stopped", ex); }
+                try { oldP?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old PC stream could not be stopped", ex); }
+                Log.Info($"Discord target updated: {oldPid?.ToString() ?? "none"} -> {info?.Pid.ToString() ?? "none"}");
                 return true;
             }
 
@@ -526,8 +526,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    warnings.Add("Discord-Audio konnte nicht verbunden werden: " + ex.Message);
-                    Log.Error("Discord-Stream (Wechsel) fehlgeschlagen", ex);
+                    warnings.Add("Discord audio could not be connected: " + ex.Message);
+                    Log.Error("Discord stream (switch) failed", ex);
                 }
             }
 
@@ -540,16 +540,16 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    Log.Warn("PC-Prozess-Loopback (Wechsel) fehlgeschlagen, Fallback Loopback", ex);
+                    Log.Warn("PC process loopback (switch) failed, falling back to device loopback", ex);
                     try
                     {
                         newPc = BuildRenderLoopbackStream();
-                        warnings.Add("PC-Audio wird übergangsweise als Gesamt-Loopback erfasst.");
+                        warnings.Add("PC Audio is temporarily captured as full device loopback.");
                     }
                     catch (Exception ex2)
                     {
-                        warnings.Add("PC-Audio konnte nicht neu verbunden werden: " + ex2.Message);
-                        Log.Error("PC-Fallback (Wechsel) fehlgeschlagen", ex2);
+                        warnings.Add("PC Audio could not be reconnected: " + ex2.Message);
+                        Log.Error("PC fallback (switch) failed", ex2);
                     }
                 }
             }
@@ -558,12 +558,12 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (newDiscord != null)
             {
                 try { newDiscord.Start(); started.Add(newDiscord); }
-                catch (Exception ex) { warnings.Add("Discord-Audio konnte nicht gestartet werden: " + ex.Message); newDiscord.Dispose(); newDiscord = null; }
+                catch (Exception ex) { warnings.Add("Discord audio could not be started: " + ex.Message); newDiscord.Dispose(); newDiscord = null; }
             }
             if (newPc != null)
             {
                 try { newPc.Start(); started.Add(newPc); }
-                catch (Exception ex) { warnings.Add("PC-Audio konnte nicht gestartet werden: " + ex.Message); newPc.Dispose(); newPc = null; }
+                catch (Exception ex) { warnings.Add("PC Audio could not be started: " + ex.Message); newPc.Dispose(); newPc = null; }
             }
 
             if (started.Count == 0)
@@ -599,8 +599,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 return false;
             }
 
-            try { oldDiscord?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Alter Discord-Stream konnte nicht gestoppt werden", ex); }
-            try { oldPc?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Alter PC-Stream konnte nicht gestoppt werden", ex); }
+            try { oldDiscord?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old Discord stream could not be stopped", ex); }
+            try { oldPc?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old PC stream could not be stopped", ex); }
 
             Log.Info($"Prozessquellen umgestellt: DiscordPID {oldPid?.ToString() ?? "keiner"} -> {info?.Pid.ToString() ?? "keiner"}");
             foreach (var w in warnings) EmitNotice(EngineNoticeLevel.Warning, w);
@@ -632,7 +632,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             {
                 if (stream == null) continue;
                 try { stream.StopAndDispose(); }
-                catch (Exception ex) { Log.Warn("Stream konnte nicht sauber gestoppt werden", ex); }
+                catch (Exception ex) { Log.Warn("Stream could not be stopped cleanly", ex); }
             }
 
             // Letzte Audiopakete aus den Capture-Threads verarbeiten lassen.
@@ -647,7 +647,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             foreach (var vt in videoTracks)
             {
                 try { await vt.StopAsync().ConfigureAwait(false); }
-                catch (Exception ex) { Log.Warn("Video-Track konnte nicht sauber gestoppt werden", ex); }
+                catch (Exception ex) { Log.Warn("Video track could not be stopped cleanly", ex); }
             }
 
             Task[] pending;
@@ -664,7 +664,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                             var snap = vt.CreateSnapshot(stopFrame);
                             if (snap != null) snaps.Add(snap);
                         }
-                        catch (Exception ex) { Log.Warn("Video-Snapshot (Daueraufnahme) fehlgeschlagen", ex); }
+                        catch (Exception ex) { Log.Warn("Video snapshot (continuous recording) failed", ex); }
                     }
                     long start = 0, end = stopFrame;
                     if (snaps.Count > 0)
@@ -682,7 +682,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     }
                     else
                     {
-                        Log.Warn("Daueraufnahme war zu kurz – kein Clip gespeichert.");
+                        Log.Warn("Continuous recording was too short – no clip saved.");
                     }
                 }
 
@@ -694,7 +694,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (pending.Length > 0)
             {
                 try { await Task.WhenAll(pending).ConfigureAwait(false); }
-                catch (Exception ex) { Log.Error("Fehler beim Warten auf die Clip-Finalisierung", ex); }
+                catch (Exception ex) { Log.Error("Error while waiting for clip finalization", ex); }
             }
 
             foreach (var vt in videoTracks)
@@ -710,7 +710,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             string workDir = _sessionWorkDir;
             if (!string.IsNullOrWhiteSpace(workDir)) TryDeleteDir(workDir);
 
-            Log.Info(continuous ? $"Daueraufnahme beendet, gespeicherte Clips: {_completedClips}" : $"Clip-Puffer beendet, gespeicherte Clips: {_completedClips}");
+            Log.Info(continuous ? $"Continuous recording stopped, saved clips: {_completedClips}" : $"Clip buffer stopped, saved clips: {_completedClips}");
         }
         finally
         {
@@ -729,7 +729,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         {
             lock (_gate)
             {
-                if (_running) throw new InvalidOperationException("Es läuft bereits eine Aufnahme.");
+                if (_running) throw new InvalidOperationException("A recording is already running.");
             }
 
             ValidateOutputDirectory(output.OutputDirectory);
@@ -823,11 +823,11 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         string ffmpeg = _outputOptions.FfmpegPath ?? FfmpegLocator.Find() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg))
-            throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird für die Videoaufnahme benötigt).");
+            throw new InvalidOperationException("FFmpeg was not found (required for video recording).");
         var monitors = DxgiMonitorEnumerator.GetMonitors();
         var selected = monitors.Where(m => video.MonitorIndices.Contains(m.Index))
             .OrderBy(m => m.IsPrimary ? 0 : 1).ThenBy(m => m.Index).ToList();
-        if (selected.Count == 0) throw new InvalidOperationException("Video ist aktiviert, aber kein Monitor ausgewählt.");
+        if (selected.Count == 0) throw new InvalidOperationException("Video is enabled, but no monitor is selected.");
         bool continuous = mode == CaptureMode.Continuous;
         var tasks = selected.Select(mon => StartOneVideoTrackAsync(mon, video, ffmpeg, sessionWork, continuous)).ToList();
         try
@@ -855,12 +855,12 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             {
                 track.Start(ffmpeg);
                 await track.WaitUntilReadyAsync(15000).ConfigureAwait(false);
-                Log.Info($"Video-Track gestartet: {mon.Label} {w}x{h}@{video.Fps} {choice.Name} {mbps:0.0} Mbit/s (continuous={continuous})");
+                Log.Info($"Video track started: {mon.Label} {w}x{h}@{video.Fps} {choice.Name} {mbps:0.0} Mbit/s (continuous={continuous})");
                 return track;
             }
             catch (Exception ex) when (attempt == 0 && video.EncoderMode == EncoderMode.Auto && choice.Hardware)
             {
-                Log.Warn($"Hardware-Encoder {choice.Name} auf {mon.Label} fehlgeschlagen – Fallback auf Software: {ex.Message}");
+                Log.Warn($"Hardware encoder {choice.Name} failed on {mon.Label} – falling back to software: {ex.Message}");
                 track.Dispose();
                 choice = EncoderDetector.Resolve(ffmpeg, video.Codec, EncoderMode.Software);
             }
@@ -870,7 +870,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 throw;
             }
         }
-        throw new InvalidOperationException("Video konnte nicht gestartet werden.");
+        throw new InvalidOperationException("Video could not be started.");
     }
 
     private void OnVideoError(string message, Exception? ex)
@@ -994,9 +994,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _completedClips++;
             }
 
-            Log.Info($"Clip gespeichert: {result.FolderPath} ({result.DurationSeconds:F2}s, {result.SizeBytes / 1024.0 / 1024.0:F1} MB)" + (result.Warning != null ? " | Hinweis: " + result.Warning : string.Empty));
+            Log.Info($"Clip saved: {result.MkvPath} ({result.DurationSeconds:F2}s, {result.SizeBytes / 1024.0 / 1024.0:F1} MB)" + (result.Warning != null ? " | note: " + result.Warning : string.Empty));
             try { job.DiscardTemp(); } catch { /* egal */ }
-            try { ClipFinalized?.Invoke(result); } catch (Exception ex) { Log.Error("Fehler im ClipFinalized-Event", ex); }
+            try { ClipFinalized?.Invoke(result); } catch (Exception ex) { Log.Error("Error in ClipFinalized event", ex); }
         }
         catch (Exception ex)
         {
@@ -1004,9 +1004,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             {
                 _pendingFinalizations = Math.Max(0, _pendingFinalizations - 1);
             }
-            Log.Error($"Clip-Finalisierung fehlgeschlagen (Auftrag {job.Index})", ex);
+            Log.Error($"Clip finalization failed (job {job.Index})", ex);
             try { job.DiscardTemp(); } catch { /* egal */ }
-            try { ClipFailed?.Invoke($"Clip {job.Index}", ex); } catch (Exception eventEx) { Log.Error("Fehler im ClipFailed-Event", eventEx); }
+            try { ClipFailed?.Invoke($"Clip {job.Index}", ex); } catch (Exception eventEx) { Log.Error("Error in ClipFailed event", eventEx); }
         }
         finally
         {
@@ -1064,8 +1064,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         bool running;
         lock (_gate) running = _running;
         if (!running) return;
-        Log.Error("Capture-Stream wurde unerwartet beendet: " + stream.Track, ex);
-        EmitNotice(EngineNoticeLevel.Error, $"{AudioConst.TrackDisplayNames[(int)stream.Track]}: Aufnahme unterbrochen – {ex.Message}", ex);
+        Log.Error("Capture stream ended unexpectedly: " + stream.Track, ex);
+        EmitNotice(EngineNoticeLevel.Error, $"{AudioConst.TrackDisplayNames[(int)stream.Track]}: recording interrupted – {ex.Message}", ex);
     }
 
     private void RoutePacketLocked(SourceTimeline src, long qpc, ReadOnlySpan<float> samples, int frames)
@@ -1287,7 +1287,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         if (string.IsNullOrWhiteSpace(directory))
         {
-            throw new ArgumentException("Es wurde kein Speicherort ausgewählt.");
+            throw new ArgumentException("No output location was selected.");
         }
         try
         {
@@ -1298,7 +1298,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            throw new IOException("Der Speicherort ist nicht beschreibbar: " + ex.Message, ex);
+            throw new IOException("The output location is not writable: " + ex.Message, ex);
         }
     }
 
@@ -1310,7 +1310,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
         catch (Exception ex)
         {
-            Log.Warn("Ordner konnte nicht gelöscht werden: " + path, ex);
+            Log.Warn("Folder could not be deleted: " + path, ex);
         }
     }
 
@@ -1318,7 +1318,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try { await StopAsync().ConfigureAwait(false); }
-        catch (Exception ex) { Log.Warn("Fehler beim Beenden der AudioEngine", ex); }
+        catch (Exception ex) { Log.Warn("Error while disposing AudioEngine", ex); }
         _lifecycleGate.Dispose();
         _finalizeGate.Dispose();
     }
@@ -1378,7 +1378,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (_started)
             {
                 try { _recorder.StopRecording(); }
-                catch (Exception ex) { Log.Warn("StopRecording-Fehler: " + Track, ex); }
+                catch (Exception ex) { Log.Warn("StopRecording error: " + Track, ex); }
                 _started = false;
             }
             Dispose();
@@ -1395,7 +1395,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _recorder.RecordingStopped -= OnRecordingStopped;
             }
             catch { /* egal */ }
-            try { _recorder.Dispose(); } catch (Exception ex) { Log.Warn("Recorder-Dispose-Fehler: " + Track, ex); }
+            try { _recorder.Dispose(); } catch (Exception ex) { Log.Warn("Recorder dispose error: " + Track, ex); }
             foreach (var r in _resources)
             {
                 try { r.Dispose(); } catch { /* egal */ }

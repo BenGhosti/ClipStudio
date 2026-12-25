@@ -7,7 +7,7 @@ namespace ClipStudio.App.Controls;
 internal sealed class QualityCard : RoundedPanel
 {
     private static readonly int[] ClipSecondsList = [30, 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200];
-    private static readonly string[] ClipLabels = ["0:30 Min", "1 Min", "2 Min", "3 Min", "5 Min (Standard)", "10 Min", "15 Min", "20 Min", "30 Min", "45 Min", "1 Stunde", "1,5 Stunden", "2 Stunden"];
+    private static readonly string[] ClipLabels = ["0:30 min", "1 min", "2 min", "3 min", "5 min (default)", "10 min", "15 min", "20 min", "30 min", "45 min", "1 hour", "1.5 hours", "2 hours"];
     private static readonly int[] AudioKbpsList = [96, 128, 160, 192, 256];
 
     private readonly DropdownBox _codecBox, _encoderBox, _presetBox, _clipBox, _fpsBox, _audioCodecBox, _audioBitrateBox, _scaleBox;
@@ -17,7 +17,7 @@ internal sealed class QualityCard : RoundedPanel
     private bool _videoEnabled = true;
     private List<MonitorInfo> _monitors = [];
     private QualityAssessment _assessment = new() { Rating = QualityRating.Green, Text = "–" };
-    private string _encoderInfo = "Encoder: Auto (wird beim Start erkannt)";
+    private string _encoderInfo = "Encoder: Auto (detected at start)";
     private bool _encoderWarn;
 
     public event EventHandler? Changed;
@@ -48,13 +48,13 @@ internal sealed class QualityCard : RoundedPanel
         _customBitrate = new NumericStepper { BackColor = Theme.Card, Minimum = 1, Maximum = 100, Step = 0.5, Unit = "", Format = "0.#" };
 
         _codecBox.SetItems(["H.264", "H.265 / HEVC", "AV1"], 1);
-        _encoderBox.SetItems(["Automatisch", "Hardware", "Software"], 0);
-        _presetBox.SetItems(["Platzsparend", "Ausgewogen (Standard)", "Hohe Qualität", "Benutzerdefiniert"], 1);
+        _encoderBox.SetItems(["Automatic", "Hardware", "Software"], 0);
+        _presetBox.SetItems(["Space-saving", "Balanced (default)", "High quality", "Custom"], 1);
         _clipBox.SetItems(ClipLabels, 4);
         _fpsBox.SetItems(["30 fps", "60 fps"], 1);
-        _audioCodecBox.SetItems(["Opus (klein)", "AAC (kompatibel)", "FLAC (verlustfrei)"], 0);
+        _audioCodecBox.SetItems(["Opus (small)", "AAC (compatible)", "FLAC (lossless)"], 0);
         _audioBitrateBox.SetItems(["96 kbit/s", "128 kbit/s", "160 kbit/s", "192 kbit/s", "256 kbit/s"], 1);
-        _scaleBox.SetItems(["100 % (nativ)", "75 %", "50 %"], 0);
+        _scaleBox.SetItems(["100% (native)", "75%", "50%"], 0);
 
         Controls.AddRange([_codecBox, _encoderBox, _presetBox, _clipBox, _fpsBox, _audioCodecBox, _audioBitrateBox, _scaleBox, _customBitrate]);
 
@@ -167,7 +167,7 @@ internal sealed class QualityCard : RoundedPanel
         var v = new VideoSettings();
         ApplyTo(v);
         var mon = _monitors.OrderByDescending(m => (long)m.Width * m.Height).FirstOrDefault()
-                  ?? new MonitorInfo { Width = 1920, Height = 1080, Label = "Hauptmonitor" };
+                  ?? new MonitorInfo { Width = 1920, Height = 1080, Label = "Main Monitor" };
         var (w, h) = QualityAdvisor.GetOutputSize(mon, v.Scale);
         double bitrate = QualityAdvisor.GetBitrateMbps(v.Codec, v.Preset, v.CustomBitrateMbps, w, h, v.Fps);
         _assessment = QualityAdvisor.Evaluate(v.Codec, w, h, v.Fps, bitrate, v.AudioBitrateKbps, v.AudioCodec, SelectedClipSeconds, Math.Max(1, _monitors.Count));
@@ -209,7 +209,7 @@ internal sealed class QualityCard : RoundedPanel
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         int pad = Theme.S(this, 14);
-        TextRenderer.DrawText(g, "VIDEO, QUALITÄT & CLIP-LÄNGE", Theme.FontSection, new Rectangle(pad, Theme.S(this, 10), Width / 2, Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "VIDEO, QUALITY & CLIP LENGTH", Theme.FontSection, new Rectangle(pad, Theme.S(this, 10), Width / 2, Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
         var encRect = new Rectangle(Width / 2 - Theme.S(this, 40), Theme.S(this, 10), Width / 2 - pad + Theme.S(this, 40), Theme.S(this, 16));
         TextRenderer.DrawText(g, _encoderInfo, Theme.FontTiny, encRect, _encoderWarn ? Theme.Amber : Theme.TextMuted, Theme.RightCenter);
 
@@ -219,7 +219,7 @@ internal sealed class QualityCard : RoundedPanel
         x += Theme.S(this, 42) + Theme.S(this, 118) + Theme.S(this, 8);
         DrawLabel(g, "Encoder", x, y1, Theme.S(this, 58), h);
         x += Theme.S(this, 58) + Theme.S(this, 106) + Theme.S(this, 8);
-        DrawLabel(g, "Qualität", x, y1, Theme.S(this, 54), h);
+        DrawLabel(g, "Quality", x, y1, Theme.S(this, 54), h);
         // "Mbit/s" nach Custom-Stepper
         if (_presetBox.SelectedIndex == 3)
         {
@@ -228,13 +228,13 @@ internal sealed class QualityCard : RoundedPanel
         }
 
         x = pad;
-        DrawLabel(g, "Clip-Länge (F9)", x, y2, Theme.S(this, 90), h);
+        DrawLabel(g, "Clip length (F9)", x, y2, Theme.S(this, 112), h);
         x += Theme.S(this, 90) + Theme.S(this, 106) + Theme.S(this, 10);
         DrawLabel(g, "FPS", x, y2, Theme.S(this, 28), h);
         x += Theme.S(this, 28) + Theme.S(this, 66) + Theme.S(this, 10);
         DrawLabel(g, "Audio", x, y2, Theme.S(this, 40), h);
         x += Theme.S(this, 40) + Theme.S(this, 106) + Theme.S(this, 6) + Theme.S(this, 92) + Theme.S(this, 10);
-        DrawLabel(g, "Skalierung", x, y2, Theme.S(this, 62), h);
+        DrawLabel(g, "Scale", x, y2, Theme.S(this, 62), h);
 
         // Ampel
         int ty = Theme.S(this, 106);
@@ -243,17 +243,17 @@ internal sealed class QualityCard : RoundedPanel
         float dx = pad + Theme.S(this, 2), dy = ty + Theme.S(this, 4);
         using (var glow = new SolidBrush(Theme.Alpha(col, 46))) g.FillEllipse(glow, dx - Theme.S(this, 4), dy - Theme.S(this, 4), dot + Theme.S(this, 8), dot + Theme.S(this, 8));
         using (var db = new SolidBrush(col)) g.FillEllipse(db, dx, dy, dot, dot);
-        string ratingWord = _assessment.Rating switch { QualityRating.Green => "SINNVOLL", QualityRating.Yellow => "GRENZWERTIG", _ => "NICHT EMPFOHLEN" };
+        string ratingWord = _assessment.Rating switch { QualityRating.Green => "REASONABLE", QualityRating.Yellow => "BORDERLINE", _ => "NOT RECOMMENDED" };
         int tx = (int)(dx + dot + Theme.S(this, 12));
         TextRenderer.DrawText(g, ratingWord + " - " + _assessment.Text, Theme.FontLabel, new Rectangle(tx, ty, Width - tx - pad, Theme.S(this, 20)), col, Theme.LeftCenter);
         TextRenderer.DrawText(g, _assessment.Summary, Theme.FontSmall, new Rectangle(tx, ty + Theme.S(this, 20), Width - tx - pad, Theme.S(this, 18)), Theme.Text, Theme.LeftCenter);
 
         int hy = Theme.S(this, 154);
         string hint = _videoEnabled
-            ? "Master: 1 MKV · Video (Stream-Copy) + 4 Audiospuren (Mix, Mikrofon, Discord, PC-Audio) · Puffer im RAM"
-            : "Video ist deaktiviert (nur Audio): Master-MKV mit 4 Audiospuren · Puffer im RAM";
+            ? "Master: 1 MKV · video (stream copy) + 4 audio tracks (Mix, Microphone, Discord, PC Audio) · buffer in RAM"
+            : "Video is disabled (audio only): master MKV with 4 audio tracks · buffer in RAM";
         TextRenderer.DrawText(g, hint, Theme.FontTiny, new Rectangle(pad, hy, Width - pad * 2, Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Preset \"Ausgewogen\" ist Standard; Custom erlaubt eigene Bitrate. Die Ampel bewertet Bitrate pro Pixel/Frame.", Theme.FontTiny, new Rectangle(pad, hy + Theme.S(this, 18), Width - pad * 2, Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "“Balanced” is the default preset; Custom lets you set your own bitrate. The traffic light rates bitrate per pixel/frame.", Theme.FontTiny, new Rectangle(pad, hy + Theme.S(this, 18), Width - pad * 2, Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
     }
 
     private static void DrawLabel(Graphics g, string text, int x, int y, int w, int h) =>

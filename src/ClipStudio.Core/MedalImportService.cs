@@ -48,15 +48,15 @@ public static class MedalImportService
             var existing = library.GetByMedalSourceId(entry.SourceId);
             if (existing != null && File.Exists(existing.FilePath) && new FileInfo(existing.FilePath).Length > 0)
             {
-                return new MedalImportOutcome { Status = MedalImportStatus.Skipped, Clip = existing, Message = "bereits importiert" };
+                return new MedalImportOutcome { Status = MedalImportStatus.Skipped, Clip = existing, Message = "already imported" };
             }
-            if (!File.Exists(entry.FilePath)) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "Quelldatei fehlt" };
-            if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg wurde nicht gefunden.");
-            if (string.IsNullOrWhiteSpace(ffprobePath) || !File.Exists(ffprobePath)) throw new InvalidOperationException("ffprobe wurde nicht gefunden.");
+            if (!File.Exists(entry.FilePath)) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "source file is missing" };
+            if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
+            if (string.IsNullOrWhiteSpace(ffprobePath) || !File.Exists(ffprobePath)) throw new InvalidOperationException("ffprobe was not found.");
 
             var src = await MkvProbe.ProbeAsync(ffprobePath, entry.FilePath, ct).ConfigureAwait(false);
-            if (src == null) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "Quelldatei konnte nicht gelesen werden" };
-            if (src.VideoTracks <= 0) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "Quelldatei enthält keinen Videostream" };
+            if (src == null) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "source file could not be read" };
+            if (src.VideoTracks <= 0) return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = "source file contains no video stream" };
 
             string clipsDir = library.ClipsDir;
             string clipId = Guid.NewGuid().ToString("N");
@@ -96,28 +96,28 @@ public static class MedalImportService
                 var args = BuildFfmpegArgs(entry.FilePath, tempPath, title, options, encoder, audioCopy, outW, outH, outFps, bitrate, tags, outH, src.Height);
                 try
                 {
-                    await ClipFinalizer.RunFfmpegAsync(ffmpegPath, args, "Medal-Clip importieren").ConfigureAwait(false);
+                    await ClipFinalizer.RunFfmpegAsync(ffmpegPath, args, "Importing Medal clip").ConfigureAwait(false);
                     break;
                 }
                 catch (Exception ex) when (attempt == 0 && audioCopy)
                 {
-                    Log.Warn("Medal-Import mit Audio-Copy fehlgeschlagen – versuche AAC-Fallback: " + ex.Message);
+                    Log.Warn("Medal import with audio copy failed – trying AAC fallback: " + ex.Message);
                     audioCopy = false;
                     try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* egal */ }
                 }
             }
-            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Import hat keine Ausgabedatei erzeugt.");
+            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Import did not create an output file.");
             File.Move(tempPath, finalPath, overwrite: false);
 
             var imported = await MkvProbe.ProbeAsync(ffprobePath, finalPath, ct).ConfigureAwait(false);
-            if (imported == null) throw new InvalidOperationException("Importierte MKV konnte nicht gelesen werden.");
+            if (imported == null) throw new InvalidOperationException("Imported MKV could not be read.");
             imported.FilePath = finalPath;
             library.Upsert(imported);
-            return new MedalImportOutcome { Status = MedalImportStatus.Imported, Clip = imported, Message = "importiert" };
+            return new MedalImportOutcome { Status = MedalImportStatus.Imported, Clip = imported, Message = "imported" };
         }
         catch (Exception ex)
         {
-            Log.Error("Medal-Import fehlgeschlagen: " + entry.FileName, ex);
+            Log.Error("Medal import failed: " + entry.FileName, ex);
             return new MedalImportOutcome { Status = MedalImportStatus.Failed, Message = ex.Message };
         }
     }
@@ -139,7 +139,7 @@ public static class MedalImportService
         {
             ["title"] = title,
             ["date"] = utc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
-            ["comment"] = "Medal-Import" + (options.Compress ? " (komprimiert)" : " (Remux)"),
+            ["comment"] = "Medal import" + (options.Compress ? " (compressed)" : " (remux)"),
             ["CLIPSTUDIO_ID"] = clipId,
             ["CLIPSTUDIO_SCHEMA"] = "1",
             ["RECORDED_AT"] = utc.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
@@ -245,7 +245,7 @@ public static class MedalImportService
 
     public static async Task<MedalCheckReport> CheckAsync(MedalInventory inventory, LibraryService library, CancellationToken ct = default)
     {
-        try { await library.SyncAsync(null, ct).ConfigureAwait(false); } catch (Exception ex) { Log.Warn("Bibliotheks-Sync beim Medal-Checkup fehlgeschlagen", ex); }
+        try { await library.SyncAsync(null, ct).ConfigureAwait(false); } catch (Exception ex) { Log.Warn("Library sync during Medal checkup failed", ex); }
         var missing = new List<MedalClipEntry>();
         int found = 0;
         var byMedal = new Dictionary<string, LibraryClip>(StringComparer.OrdinalIgnoreCase);

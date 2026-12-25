@@ -85,7 +85,7 @@ internal sealed class TrackCard : RoundedPanel
         _devicesAvailable = list.Count > 0;
         if (!_devicesAvailable)
         {
-            _dropdown.SetItems(["Kein Mikrofon gefunden"], 0, raiseEvent: false);
+            _dropdown.SetItems(["No microphone found"], 0, raiseEvent: false);
         }
         else
         {

@@ -26,8 +26,8 @@ internal sealed class ImportPage : Panel
     private CancellationTokenSource? _importCts;
     private readonly ManualResetEventSlim _importPause = new(true);
 
-    private string _statsLine = "Noch kein Medal-Bestand eingelesen.";
-    private string _statusLine = "Bereit.";
+    private string _statsLine = "No Medal inventory loaded yet.";
+    private string _statusLine = "Ready.";
     private double _progress;
     private QualityAssessment _assessment = new() { Rating = QualityRating.Green, Text = "–" };
 
@@ -39,11 +39,11 @@ internal sealed class ImportPage : Panel
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
 
-        _detectButton = new FlatButton { Text = "Automatisch suchen", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _detectButton = new FlatButton { Text = "Detect automatically", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _detectButton.Click += async (_, _) => await DetectAndScanAsync(true);
-        _chooseFolderButton = new FlatButton { Text = "Ordner wählen…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _chooseFolderButton = new FlatButton { Text = "Choose folder…", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _chooseFolderButton.Click += async (_, _) => await ChooseFolderAsync();
-        _scanButton = new FlatButton { Text = "Bestand einlesen", Icon = AppIcon.Save, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _scanButton = new FlatButton { Text = "Scan inventory", Icon = AppIcon.Save, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _scanButton.Click += async (_, _) => await ScanCurrentAsync(true);
 
         _clipsToggle = new ToggleSwitch { BackColor = Theme.Card, Checked = true };
@@ -52,17 +52,17 @@ internal sealed class ImportPage : Panel
         _editsToggle.CheckedChanged += (_, _) => OnSourceToggleChanged();
 
         _modeBox = new DropdownBox { BackColor = Theme.Card };
-        _modeBox.SetItems(["Komprimieren (platzsparend)", "Original behalten (Remux)"], 0);
+        _modeBox.SetItems(["Compress (space-saving)", "Keep original (remux)"], 0);
         _presetBox = new DropdownBox { BackColor = Theme.Card };
-        _presetBox.SetItems(["Platzsparend", "Ausgewogen (Standard)", "Hohe Qualität", "Benutzerdefiniert"], 1);
+        _presetBox.SetItems(["Space-saving", "Balanced (default)", "High quality", "Custom"], 1);
         _codecBox = new DropdownBox { BackColor = Theme.Card };
-        _codecBox.SetItems(["H.264 (kompatibel)", "H.265 / HEVC", "AV1"], 1);
+        _codecBox.SetItems(["H.264 (compatible)", "H.265 / HEVC", "AV1"], 1);
         _encoderBox = new DropdownBox { BackColor = Theme.Card };
-        _encoderBox.SetItems(["Automatisch", "Hardware", "Software"], 0);
+        _encoderBox.SetItems(["Automatic", "Hardware", "Software"], 0);
         _fpsBox = new DropdownBox { BackColor = Theme.Card };
-        _fpsBox.SetItems(["Automatisch (30/60)", "30 fps", "60 fps"], 0);
+        _fpsBox.SetItems(["Auto (30/60)", "30 fps", "60 fps"], 0);
         _scaleBox = new DropdownBox { BackColor = Theme.Card };
-        _scaleBox.SetItems(["Original (z. B. 1080p)", "max. 1080p", "max. 720p"], 0);
+        _scaleBox.SetItems(["Original (e.g. 1080p)", "max. 1080p", "max. 720p"], 0);
         _customBitrate = new NumericStepper { BackColor = Theme.Card, Minimum = 1, Maximum = 100, Step = 0.5, Unit = "", Format = "0.#" };
         _customBitrate.SetValueSilent(6);
 
@@ -76,15 +76,15 @@ internal sealed class ImportPage : Panel
         _scaleBox.SelectedIndexChanged += (_, _) => OnOptionsChanged();
         _customBitrate.ValueChanged += (_, _) => OnOptionsChanged();
 
-        _startButton = new FlatButton { Text = "Import starten", Icon = AppIcon.Play, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
+        _startButton = new FlatButton { Text = "Start import", Icon = AppIcon.Play, IconSize = 13, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
         _startButton.Click += async (_, _) => await StartImportAsync();
         _pauseButton = new FlatButton { Text = "Pause", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
         _pauseButton.Click += (_, _) => PauseImport();
-        _resumeButton = new FlatButton { Text = "Weiter", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
+        _resumeButton = new FlatButton { Text = "Resume", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
         _resumeButton.Click += (_, _) => ResumeImport();
         _checkupButton = new FlatButton { Text = "Checkup", Icon = AppIcon.Check, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
         _checkupButton.Click += async (_, _) => await RunCheckupAsync(true);
-        _cancelButton = new FlatButton { Text = "Abbrechen", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
+        _cancelButton = new FlatButton { Text = "Cancel", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Card, Font = Theme.FontButtonSmall, Enabled = false };
         _cancelButton.Click += (_, _) => CancelImport();
 
         _logBox = new TextBox
@@ -171,7 +171,7 @@ internal sealed class ImportPage : Panel
         if (o.FpsMode == 0 && false) { }
         double bitrate = QualityAdvisor.GetBitrateMbps(o.Codec, o.Preset, o.CustomBitrateMbps, w, h, fps);
         _assessment = QualityAdvisor.Evaluate(o.Codec, w, h, fps, bitrate, 128, AudioCodecKind.Aac, 300, 1);
-        if (_modeBox.SelectedIndex == 1) _assessment = new QualityAssessment { Rating = QualityRating.Green, Text = "Original behalten – kein Qualitätsverlust, Größe bleibt gleich", VideoBitrateMbps = 0, TotalBitrateMbps = 0, GbPerMinute = 0, EstimatedRamMb = 0 };
+        if (_modeBox.SelectedIndex == 1) _assessment = new QualityAssessment { Rating = QualityRating.Green, Text = "Keep original – no quality loss, size stays the same", VideoBitrateMbps = 0, TotalBitrateMbps = 0, GbPerMinute = 0, EstimatedRamMb = 0 };
         Invalidate();
     }
 
@@ -179,7 +179,7 @@ internal sealed class ImportPage : Panel
     {
         using var dlg = new FolderBrowserDialog
         {
-            Description = "Medal-Ordner wählen (enthält Clips\\ und Edits\\)",
+            Description = "Choose the Medal folder (contains Clips\\ and Edits\\)",
             UseDescriptionForTitle = true,
             SelectedPath = _medalRoot ?? (Directory.Exists(@"D:\Medal") ? @"D:\Medal" : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile))
         };
@@ -194,7 +194,7 @@ internal sealed class ImportPage : Panel
     {
         if (_scanning || _importing) return;
         _scanning = true;
-        _statusLine = "Suche Medal-Installation …";
+        _statusLine = "Looking for Medal installation …";
         UpdateButtons();
         Invalidate();
         try
@@ -206,12 +206,12 @@ internal sealed class ImportPage : Panel
             if (string.IsNullOrWhiteSpace(_medalRoot) && !string.IsNullOrWhiteSpace(last) && Directory.Exists(last)) _medalRoot = last;
             if (string.IsNullOrWhiteSpace(_medalRoot))
             {
-                _statusLine = "Medal nicht gefunden – bitte „Ordner wählen…“ verwenden.";
+                _statusLine = "Medal not found – please use “Choose folder…”.";
                 _inventory = null;
                 _scanning = false;
                 UpdateButtons();
                 Invalidate();
-                if (manual) _host.SetToast("Medal wurde nicht gefunden. Bitte den Medal-Ordner wählen.", ToastKind.Warning, 5);
+                if (manual) _host.SetToast("Medal was not found. Please choose the Medal folder.", ToastKind.Warning, 5);
                 return;
             }
             _host.Settings.LastMedalFolder = _medalRoot;
@@ -219,7 +219,7 @@ internal sealed class ImportPage : Panel
         }
         catch (Exception ex)
         {
-            _statusLine = "Medal-Suche fehlgeschlagen: " + ex.Message;
+            _statusLine = "Medal detection failed: " + ex.Message;
             _scanning = false;
             UpdateButtons();
             Invalidate();
@@ -233,7 +233,7 @@ internal sealed class ImportPage : Panel
     {
         if (_scanning || _importing || string.IsNullOrWhiteSpace(_medalRoot)) return;
         _scanning = true;
-        _statusLine = "Lese Medal-Bestand (Clips/Edits + clips.json) …";
+        _statusLine = "Scanning Medal inventory (Clips/Edits + clips.json) …";
         UpdateButtons();
         Invalidate();
         try
@@ -243,18 +243,18 @@ internal sealed class ImportPage : Panel
             string? json = _clipsJson;
             var inv = await Task.Run(() => MedalInventoryScanner.Scan(root, clips, edits, json));
             _inventory = inv;
-            _statsLine = $"Bestand: {inv.ClipsCount} Clips ({UiFormat.FileSize(inv.ClipsBytes)}) · {inv.EditsCount} Edits ({UiFormat.FileSize(inv.EditsBytes)}) · {inv.Entries.Count} importierbar";
-            _statusLine = inv.ClipsJsonFound ? "Bestand eingelesen." : "Bestand eingelesen (ohne clips.json – Titel/Zeit aus Dateinamen).";
-            AppendLog($"Medal-Ordner: {inv.MedalRoot}");
-            AppendLog($"Bestand: {inv.ClipsCount} Clips, {inv.EditsCount} Edits, {inv.Entries.Count} Einträge ({inv.FileOnlyEntries} ohne Metadaten). Metadaten-Einträge ohne Clips/Edits-Datei: {inv.MetadataWithoutFile}.");
-            foreach (var w in inv.Warnings) AppendLog("Hinweis: " + w);
-            if (manual) _host.SetToast($"Medal-Bestand: {inv.Entries.Count} Clips ({UiFormat.FileSize(inv.ClipsBytes + inv.EditsBytes)}).", ToastKind.Info, 4);
+            _statsLine = $"Inventory: {inv.ClipsCount} clips ({UiFormat.FileSize(inv.ClipsBytes)}) · {inv.EditsCount} edits ({UiFormat.FileSize(inv.EditsBytes)}) · {inv.Entries.Count} importable";
+            _statusLine = inv.ClipsJsonFound ? "Inventory loaded." : "Inventory loaded (no clips.json – title/time from file names).";
+            AppendLog($"Medal folder: {inv.MedalRoot}");
+            AppendLog($"Inventory: {inv.ClipsCount} clips, {inv.EditsCount} edits, {inv.Entries.Count} entries ({inv.FileOnlyEntries} without metadata). Metadata entries without Clips/Edits file: {inv.MetadataWithoutFile}.");
+            foreach (var w in inv.Warnings) AppendLog("Note: " + w);
+            if (manual) _host.SetToast($"Medal inventory: {inv.Entries.Count} clips ({UiFormat.FileSize(inv.ClipsBytes + inv.EditsBytes)}).", ToastKind.Info, 4);
         }
         catch (Exception ex)
         {
-            Log.Error("Medal-Bestand konnte nicht gelesen werden", ex);
-            _statusLine = "Bestand konnte nicht gelesen werden: " + ex.Message;
-            AppendLog("FEHLER: " + ex.Message);
+            Log.Error("Medal inventory could not be read", ex);
+            _statusLine = "Inventory could not be read: " + ex.Message;
+            AppendLog("ERROR: " + ex.Message);
         }
         finally
         {
@@ -286,7 +286,7 @@ internal sealed class ImportPage : Panel
         if (!_importing || _paused) return;
         _paused = true;
         _importPause.Reset();
-        _statusLine = "Pausiert – „Weiter“ setzt den Import fort (laufender Clip wird noch fertig).";
+        _statusLine = "Paused – “Resume” continues the import (the current clip is finished first).";
         UpdateButtons();
         Invalidate();
     }
@@ -296,7 +296,7 @@ internal sealed class ImportPage : Panel
         if (!_importing || !_paused) return;
         _paused = false;
         _importPause.Set();
-        _statusLine = "Import läuft weiter …";
+        _statusLine = "Import continues …";
         UpdateButtons();
         Invalidate();
     }
@@ -306,7 +306,7 @@ internal sealed class ImportPage : Panel
         if (!_importing) return;
         _importCts?.Cancel();
         _importPause.Set();
-        _statusLine = "Import wird nach dem aktuellen Clip abgebrochen …";
+        _statusLine = "Import will be cancelled after the current clip …";
         Invalidate();
     }
 
@@ -316,17 +316,17 @@ internal sealed class ImportPage : Panel
         var inv = _inventory;
         if (inv == null || inv.Entries.Count == 0)
         {
-            _host.SetToast("Kein Medal-Bestand eingelesen.", ToastKind.Warning, 3);
+            _host.SetToast("No Medal inventory loaded.", ToastKind.Warning, 3);
             return;
         }
         if (_host.CapturePageControl != null && (_host.CapturePageControl.IsCapturing || _host.CapturePageControl.IsBusy))
         {
-            _host.SetToast("Bitte zuerst die Aufnahme beenden – Import (Re-Encode) braucht CPU/GPU.", ToastKind.Warning, 5);
+            _host.SetToast("Please stop the recording first – import (re-encode) needs CPU/GPU.", ToastKind.Warning, 5);
             return;
         }
         if (string.IsNullOrWhiteSpace(_host.FfmpegPath) || !File.Exists(_host.FfmpegPath) || string.IsNullOrWhiteSpace(_host.FfprobePath) || !File.Exists(_host.FfprobePath))
         {
-            _host.SetToast("FFmpeg/ffprobe wurde nicht gefunden – Import nicht möglich.", ToastKind.Error, 6);
+            _host.SetToast("FFmpeg/ffprobe was not found – import not possible.", ToastKind.Error, 6);
             return;
         }
         var options = BuildOptions();
@@ -339,8 +339,8 @@ internal sealed class ImportPage : Panel
         _progress = 0;
         RecomputeAssessment();
         AppendLog(options.Compress
-            ? $"Starte Import: {inv.Entries.Count} Einträge, Komprimieren ({QualityAdvisor.CodecDisplayName(options.Codec)}, {QualityAdvisor.PresetDisplayName(options.Preset)})."
-            : $"Starte Import: {inv.Entries.Count} Einträge, Original behalten (Remux).");
+            ? $"Starting import: {inv.Entries.Count} entries, compressing ({QualityAdvisor.CodecDisplayName(options.Codec)}, {QualityAdvisor.PresetDisplayName(options.Preset)})."
+            : $"Starting import: {inv.Entries.Count} entries, keeping original (remux).");
         int done = 0, imported = 0, skipped = 0, failed = 0;
         bool canceled = false;
         try
@@ -350,7 +350,7 @@ internal sealed class ImportPage : Panel
                 if (token.IsCancellationRequested) { canceled = true; break; }
                 try { _importPause.Wait(token); } catch (OperationCanceledException) { canceled = true; break; }
                 var entry = inv.Entries[idx];
-                _statusLine = $"Importiere {idx + 1}/{inv.Entries.Count}: {entry.Title} ({entry.FileName}){(options.Compress ? " – komprimiere …" : " – Remux …")}";
+                _statusLine = $"Importing {idx + 1}/{inv.Entries.Count}: {entry.Title} ({entry.FileName}){(options.Compress ? " – compressing …" : " – remuxing …")}";
                 Invalidate();
                 var outcome = await MedalImportService.ImportOneAsync(entry, options, _host.Library, _host.FfmpegPath, _host.FfprobePath, token);
                 done++;
@@ -361,7 +361,7 @@ internal sealed class ImportPage : Panel
                     if (n <= 8 || n % 10 == 0) AppendLog($"OK: {entry.RecordedAtLocal:yyyy-MM-dd HH:mm} | {entry.Title} -> {outcome.Clip!.FileName} ({UiFormat.FileSize(outcome.Clip.SizeBytes)})");
                 }
                 else if (outcome.Status == MedalImportStatus.Skipped) skipped++;
-                else { failed++; AppendLog($"FEHLER: {entry.FileName} – {outcome.Message}"); }
+                else { failed++; AppendLog($"ERROR: {entry.FileName} – {outcome.Message}"); }
                 _progress = done / (double)inv.Entries.Count;
                 if (done % 5 == 0)
                 {
@@ -374,8 +374,8 @@ internal sealed class ImportPage : Panel
         }
         catch (Exception ex)
         {
-            Log.Error("Import-Schleife abgebrochen", ex);
-            AppendLog("FEHLER: " + ex.Message);
+            Log.Error("Import loop aborted", ex);
+            AppendLog("ERROR: " + ex.Message);
         }
         finally
         {
@@ -388,8 +388,8 @@ internal sealed class ImportPage : Panel
             _host.UpdateFreeSpace();
         }
         _statusLine = canceled
-            ? $"Import abgebrochen: {imported} importiert, {skipped} übersprungen, {failed} Fehler."
-            : $"Import beendet: {imported} importiert, {skipped} übersprungen, {failed} Fehler.";
+            ? $"Import cancelled: {imported} imported, {skipped} skipped, {failed} failed."
+            : $"Import finished: {imported} imported, {skipped} skipped, {failed} failed.";
         AppendLog(_statusLine);
         UpdateButtons();
         Invalidate();
@@ -405,30 +405,30 @@ internal sealed class ImportPage : Panel
         var inv = _inventory;
         if (inv == null || inv.Entries.Count == 0) return;
         if (_importing && manual) return;
-        _statusLine = "Checkup: Vergleiche Medal-Bestand mit Bibliothek …";
+        _statusLine = "Checkup: comparing Medal inventory with the library …";
         _checkupButton.Enabled = false;
         Invalidate();
         try
         {
             var report = await Task.Run(() => MedalImportService.CheckAsync(inv, _host.Library, token));
-            AppendLog($"CHECKUP: {report.Found} von {report.Expected} Clips im neuen Format vorhanden, {report.Missing} fehlen.");
+            AppendLog($"CHECKUP: {report.Found} of {report.Expected} clips present in the new format, {report.Missing} missing.");
             if (report.MissingEntries.Count > 0)
             {
-                foreach (var m in report.MissingEntries.Take(15)) AppendLog("   fehlt: " + m.RelativePath + " (" + m.Title + ")");
-                if (report.MissingEntries.Count > 15) AppendLog($"   … und {report.MissingEntries.Count - 15} weitere fehlende Clips.");
+                foreach (var m in report.MissingEntries.Take(15)) AppendLog("   missing: " + m.RelativePath + " (" + m.Title + ")");
+                if (report.MissingEntries.Count > 15) AppendLog($"   … and {report.MissingEntries.Count - 15} more missing clips.");
             }
             else
             {
-                AppendLog("   Alle erwarteten Medal-Clips sind als gültige Master-MKV in der Bibliothek vorhanden.");
+                AppendLog("   All expected Medal clips are present as valid master MKVs in the library.");
             }
-            _statusLine = $"Checkup: {report.Found}/{report.Expected} übernommen, {report.Missing} fehlend.";
+            _statusLine = $"Checkup: {report.Found}/{report.Expected} imported, {report.Missing} missing.";
             if (manual) _host.SetToast(_statusLine, report.Missing > 0 ? ToastKind.Warning : ToastKind.Info, 5);
         }
         catch (Exception ex)
         {
-            Log.Error("Medal-Checkup fehlgeschlagen", ex);
-            _statusLine = "Checkup fehlgeschlagen: " + ex.Message;
-            AppendLog("FEHLER Checkup: " + ex.Message);
+            Log.Error("Medal checkup failed", ex);
+            _statusLine = "Checkup failed: " + ex.Message;
+            AppendLog("ERROR checkup: " + ex.Message);
         }
         finally
         {
@@ -479,37 +479,37 @@ internal sealed class ImportPage : Panel
         g.SmoothingMode = SmoothingMode.AntiAlias;
         if (_rSource.Width == 0) return;
 
-        DrawCard(g, _rSource, "MEDAL-IMPORT (NUR CLIPS\\ + EDITS\\)");
-        DrawCard(g, _rOptions, "ÜBERNAHME");
-        DrawCard(g, _rRight, "FORTSCHRITT & CHECKUP");
+        DrawCard(g, _rSource, "MEDAL IMPORT (CLIPS\\ + EDITS\\ ONLY)");
+        DrawCard(g, _rOptions, "IMPORT MODE");
+        DrawCard(g, _rRight, "PROGRESS & CHECKUP");
 
         // Quellenkarte
-        string rootText = string.IsNullOrWhiteSpace(_medalRoot) ? "Kein Medal-Ordner erkannt – automatisch suchen oder Ordner wählen." : _medalRoot + (_inventory?.ClipsJsonFound == true ? "  ·  clips.json gefunden" : "  ·  ohne clips.json");
+        string rootText = string.IsNullOrWhiteSpace(_medalRoot) ? "No Medal folder detected – detect automatically or choose a folder." : _medalRoot + (_inventory?.ClipsJsonFound == true ? "  ·  clips.json found" : "  ·  without clips.json");
         TextRenderer.DrawText(g, rootText, Theme.FontSmall, new Rectangle(_rSource.X + Theme.S(this, 14), _rSource.Y + Theme.S(this, 31), _rSource.Width - Theme.S(this, 28), Theme.S(this, 18)), Theme.TextMuted, Theme.LeftCenter);
-        DrawCheckLabel(g, _rSource, 14, 93, _clipsToggle.Checked, "Clips\\  (Roh-Clips, z. B. Valorant, Minecraft, Screen Recording)");
-        DrawCheckLabel(g, _rSource, 14, 121, _editsToggle.Checked, "Edits\\  (fertige bearbeitete Exporte)");
+        DrawCheckLabel(g, _rSource, 14, 93, _clipsToggle.Checked, "Clips\\  (raw clips, e.g. Valorant, Minecraft, Screen Recording)");
+        DrawCheckLabel(g, _rSource, 14, 121, _editsToggle.Checked, "Edits\\  (finished edited exports)");
         TextRenderer.DrawText(g, _statsLine, Theme.FontTiny, new Rectangle(_rSource.X + Theme.S(this, 14), _rSource.Y + Theme.S(this, 150), _rSource.Width - Theme.S(this, 28), Theme.S(this, 18)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, _scanning ? "Lese Bestand …" : (_medalRoot == null ? "" : "Top Clips (Kopien), editor\\ (Drafts) und Imported werden ignoriert."), Theme.FontTiny, new Rectangle(_rSource.X + Theme.S(this, 192), _rSource.Y + Theme.S(this, 174), _rSource.Width - Theme.S(this, 206), Theme.S(this, 34)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, _scanning ? "Reading inventory …" : (_medalRoot == null ? "" : "Top Clips (copies), editor\\ (drafts) and Imported are ignored."), Theme.FontTiny, new Rectangle(_rSource.X + Theme.S(this, 192), _rSource.Y + Theme.S(this, 174), _rSource.Width - Theme.S(this, 206), Theme.S(this, 34)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
 
         // Optionskarte
         int ox = _rOptions.X, oy = _rOptions.Y;
         void L(string t, int x, int y, int w, int h = 27) => TextRenderer.DrawText(g, t, Theme.FontSmall, new Rectangle(ox + Theme.S(this, x), oy + Theme.S(this, y), Theme.S(this, w), Theme.S(this, h)), Theme.TextMuted, Theme.LeftCenter);
-        L("Übernahme", 14, 36, 62);
+        L("Mode", 14, 36, 62);
         L("Preset", 288, 36, 40);
         L("Codec", 14, 70, 40);
         L("Encoder", 168, 70, 52);
         L("FPS", 358, 70, 26);
         L("Bitrate", 14, 104, 46);
         L("Mbit/s", 188, 104, 46);
-        L("Auflösung", 240, 104, 66);
+        L("Resolution", 240, 104, 66);
 
         Color col = _assessment.Rating switch { QualityRating.Green => Theme.Green, QualityRating.Yellow => Theme.Amber, _ => Theme.Red };
         bool compress = _modeBox.SelectedIndex == 0;
         int ty = 146;
         if (_modeBox.SelectedIndex == 1)
         {
-            TextRenderer.DrawText(g, "ORIGINAL BEHALTEN (REMUX) – schnell, verlustfrei, gleiche Dateigröße", Theme.FontLabel, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 20)), Theme.Green, Theme.LeftCenter);
-            TextRenderer.DrawText(g, "MP4 → MKV ohne Neuencodierung; Medal-Titel, Datum und Originalname werden als MKV-Tags übernommen.", Theme.FontSmall, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty + 20), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 18)), Theme.TextMuted, Theme.LeftCenter);
+            TextRenderer.DrawText(g, "KEEP ORIGINAL (REMUX) – fast, lossless, same file size", Theme.FontLabel, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 20)), Theme.Green, Theme.LeftCenter);
+            TextRenderer.DrawText(g, "MP4 → MKV without re-encoding; Medal title, date and original file name are stored as MKV tags.", Theme.FontSmall, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty + 20), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 18)), Theme.TextMuted, Theme.LeftCenter);
         }
         else
         {
@@ -517,12 +517,12 @@ internal sealed class ImportPage : Panel
             float dx = ox + Theme.S(this, 17), dy = oy + Theme.S(this, ty + 3);
             using (var glow = new SolidBrush(Theme.Alpha(col, 46))) g.FillEllipse(glow, dx - Theme.S(this, 4), dy - Theme.S(this, 4), dot + Theme.S(this, 8), dot + Theme.S(this, 8));
             using (var db = new SolidBrush(col)) g.FillEllipse(db, dx, dy, dot, dot);
-            string word = _assessment.Rating switch { QualityRating.Green => "SINNVOLL", QualityRating.Yellow => "GRENZWERTIG", _ => "NICHT EMPFOHLEN" };
+            string word = _assessment.Rating switch { QualityRating.Green => "REASONABLE", QualityRating.Yellow => "BORDERLINE", _ => "NOT RECOMMENDED" };
             TextRenderer.DrawText(g, $"{word} – {_assessment.Text}", Theme.FontLabel, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 20)), col, Theme.LeftCenter);
-            TextRenderer.DrawText(g, _assessment.Summary + "  (Richtwert 1080p; Quell-FPS werden automatisch auf 30/60 erhalten)", Theme.FontSmall, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty + 20), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 18)), Theme.Text, Theme.LeftCenter);
+            TextRenderer.DrawText(g, _assessment.Summary + "  (reference 1080p; source FPS are preserved as 30/60)", Theme.FontSmall, new Rectangle(ox + Theme.S(this, 40), oy + Theme.S(this, ty + 20), _rOptions.Width - Theme.S(this, 54), Theme.S(this, 18)), Theme.Text, Theme.LeftCenter);
         }
-        TextRenderer.DrawText(g, "Titel, Aufnahmezeit, Medal-UUID und Originalname werden als Tags in die Master-MKV geschrieben.", Theme.FontTiny, new Rectangle(ox + Theme.S(this, 14), oy + Theme.S(this, 190), _rOptions.Width - Theme.S(this, 28), Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Bereits importierte Clips werden übersprungen (MEDAL_SOURCE_ID). Originale bleiben unangetastet – Löschen nur in Medal.", Theme.FontTiny, new Rectangle(ox + Theme.S(this, 14), oy + Theme.S(this, 208), _rOptions.Width - Theme.S(this, 28), Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Title, recording time, Medal UUID and original file name are written as tags into the master MKV.", Theme.FontTiny, new Rectangle(ox + Theme.S(this, 14), oy + Theme.S(this, 190), _rOptions.Width - Theme.S(this, 28), Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Already imported clips are skipped (MEDAL_SOURCE_ID). Originals stay untouched – delete only in Medal.", Theme.FontTiny, new Rectangle(ox + Theme.S(this, 14), oy + Theme.S(this, 208), _rOptions.Width - Theme.S(this, 28), Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
 
         // Rechte Karte
         int rx = _rRight.X, ry = _rRight.Y, rw = _rRight.Width;

@@ -18,8 +18,8 @@ public static class AudioConst
     /// <summary>Kürzeste Länge, die als eigener Clip gespeichert wird (0,5 Sekunden).</summary>
     public const long MinClipFrames = 24000;
 
-    public static readonly string[] TrackDisplayNames = ["Mikrofon", "Discord", "PC-Audio"];
-    public static readonly string[] AudioTrackTitles = ["Mix", "Mikrofon", "Discord", "PC-Audio"];
+    public static readonly string[] TrackDisplayNames = ["Microphone", "Discord", "PC Audio"];
+    public static readonly string[] AudioTrackTitles = ["Mix", "Microphone", "Discord", "PC Audio"];
     public static readonly string[] StemFileNames = ["mikrofon.wav", "discord.wav", "pc-audio.wav"];
 }
 

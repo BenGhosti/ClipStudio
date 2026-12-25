@@ -33,7 +33,7 @@ internal sealed class VideoSourceCard : RoundedPanel
         };
         Controls.Add(_master);
         _tips = new ToolTip { AutoPopDelay = 8000, InitialDelay = 350, ShowAlways = true };
-        _tips.SetToolTip(_master, "Videoaufnahme aktivieren/deaktivieren. Audio allein funktioniert immer.");
+        _tips.SetToolTip(_master, "Enable or disable video recording. Audio alone always works.");
     }
 
     public void SetMonitors(IEnumerable<MonitorInfo> monitors, VideoSettings video)
@@ -46,7 +46,7 @@ internal sealed class VideoSourceCard : RoundedPanel
             var t = new ToggleSwitch { BackColor = Theme.Card, Checked = video.MonitorIndices.Contains(m.Index) };
             int idx = m.Index;
             t.CheckedChanged += (_, _) => { if (!_loading) { UpdateEnabledStates(); Changed?.Invoke(this, EventArgs.Empty); } };
-            _tips.SetToolTip(t, $"{m.Label}: {m.Width}×{m.Height} – eigene Videospur in der Master-MKV");
+            _tips.SetToolTip(t, $"{m.Label}: {m.Width}×{m.Height} – separate video track in the master MKV");
             _rows.Add((m, t));
             Controls.Add(t);
         }
@@ -139,9 +139,9 @@ internal sealed class VideoSourceCard : RoundedPanel
         }
 
         var titleRect = new Rectangle(Theme.S(this, 52), Theme.S(this, 11), Width - Theme.S(this, 52) - pad - _master.Width - Theme.S(this, 6), Theme.S(this, 22));
-        TextRenderer.DrawText(g, "Video & Monitore", Theme.FontTitle, titleRect, en ? Theme.Text : Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Video & Monitors", Theme.FontTitle, titleRect, en ? Theme.Text : Theme.TextMuted, Theme.LeftCenter);
         var subRect = new Rectangle(Theme.S(this, 52), Theme.S(this, 31), Width - Theme.S(this, 52) - pad, Theme.S(this, 16));
-        TextRenderer.DrawText(g, _rows.Count == 0 ? "Keine Monitore gefunden" : "Mehrere Monitore = getrennte Videospuren", Theme.FontTiny, subRect, Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, _rows.Count == 0 ? "No monitors found" : "Multiple monitors = separate video tracks", Theme.FontTiny, subRect, Theme.TextMuted, Theme.LeftCenter);
 
         int y = Theme.S(this, 52);
         int rowH = Theme.S(this, 27);

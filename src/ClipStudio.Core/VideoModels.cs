@@ -121,5 +121,5 @@ public sealed class QualityAssessment
     public double TotalBitrateMbps { get; init; }
     public double GbPerMinute { get; init; }
     public double EstimatedRamMb { get; init; }
-    public string Summary => $"{TotalBitrateMbps:0.0} Mbit/s · ca. {GbPerMinute:0.00} GB/Min · Puffer ca. {EstimatedRamMb:0} MB";
+    public string Summary => string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0} Mbit/s · approx. {1:0.00} GB/min · buffer approx. {2:0} MB", TotalBitrateMbps, GbPerMinute, EstimatedRamMb);
 }
