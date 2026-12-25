@@ -19,9 +19,11 @@ internal sealed class LibraryPage : Panel
         private readonly FlatButton _renameButton;
         private readonly FlatButton _folderButton;
         private readonly FlatButton _pinButton;
+        private readonly ToolTip? _tips;
         private Image? _thumb;
         private bool _hoverCard;
         private bool _opening;
+        private bool _previewSoundOn;
 
         public LibraryClip Clip { get; }
         public VideoSurface Surface { get; }
@@ -34,6 +36,7 @@ internal sealed class LibraryPage : Panel
         public ClipCard(LibraryClip clip, ToolTip? tips)
         {
             Clip = clip;
+            _tips = tips;
             BackColor = Theme.Bg;
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
@@ -84,9 +87,19 @@ internal sealed class LibraryPage : Panel
 
         public void SetPreviewSoundState(bool on)
         {
+            _previewSoundOn = on;
             if (_noteButton.IsDisposed) return;
-            _noteButton.ForegroundOverride = on ? Theme.Accent : Theme.TextDim;
+            // Klar sichtbarer Zustand: gefüllte Akzent-Schaltfläche mit Note = Ton AN, dunkle Schaltfläche mit
+            // durchgestrichener Note = Ton AUS.
+            _noteButton.Style = on ? ButtonStyle.Primary : ButtonStyle.Dark;
+            _noteButton.AccentOverride = on ? Theme.Accent : null;
+            _noteButton.ForegroundOverride = on ? Theme.OnAccent : Theme.TextMuted;
+            _noteButton.Icon = on ? AppIcon.MusicNote : AppIcon.MusicNoteOff;
             _noteButton.Invalidate();
+            _tips?.SetToolTip(_noteButton, on
+                ? "Preview sound is ON – hover previews play audio (click to mute)"
+                : "Preview sound is OFF – hover previews are muted (click to turn sound on)");
+            Invalidate();
         }
 
         public void SetThumbnail(string? path)
@@ -240,9 +253,11 @@ internal sealed class LibraryPage : Panel
             parts.Add(UiFormat.FileSize(Clip.SizeBytes));
             TextRenderer.DrawText(g, string.Join("  ·  ", parts), Theme.FontTiny, new Rectangle(tx, y, tw, Theme.S(this, 17)), Theme.TextDim, Theme.LeftCenter);
 
-            // Fußzeile
+            // Fußzeile: Hover-Hinweis bzw. dauerhaft sichtbarer Vorschau-Ton-Zustand (AN/AUS)
             int fy = Height - Theme.S(this, 8) - Theme.S(this, 28);
-            TextRenderer.DrawText(g, hot ? "Click to open" : "", Theme.FontTiny, new Rectangle(tx, fy, _noteButton.Left - tx - Theme.S(this, 6), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
+            string footText = hot ? "Click to open" : (_previewSoundOn ? "Sound on" : "Sound off");
+            Color footColor = hot || _previewSoundOn ? Theme.Accent : Theme.TextDim;
+            TextRenderer.DrawText(g, footText, Theme.FontTiny, new Rectangle(tx, fy, Math.Max(10, _noteButton.Left - tx - Theme.S(this, 6)), Theme.S(this, 28)), footColor, Theme.LeftCenter);
         }
 
         private void DrawPresenceBadges(Graphics g, Rectangle img)
@@ -315,6 +330,7 @@ internal sealed class LibraryPage : Panel
     private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _sortBox;
     private readonly FlatButton _refreshButton;
     private readonly FlatButton _rebuildButton;
+    private readonly FlatButton _soundButton;
     private readonly Label _countLabel;
     private readonly FlowLayoutPanel _grid;
     private readonly Label _emptyLabel;
@@ -370,6 +386,11 @@ internal sealed class LibraryPage : Panel
         _rebuildButton = new FlatButton { Text = "Rebuild index from MKVs", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _rebuildButton.Click += async (_, _) => await RebuildIndexAsync();
         Controls.Add(_rebuildButton);
+
+        _soundButton = new FlatButton { Text = "Preview sound: off", Icon = AppIcon.MusicNoteOff, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _soundButton.Click += (_, _) => TogglePreviewSound();
+        Controls.Add(_soundButton);
+        UpdateSoundButton();
 
         _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleRight };
         Controls.Add(_countLabel);
@@ -485,9 +506,23 @@ internal sealed class LibraryPage : Panel
         StopPreview();
         try { _allClips = _host.GetMergedLibraryClips(); }
         catch (Exception ex) { Log.Warn("Library could not be read", ex); _allClips = []; }
+        UpdateSoundButton();
         UpdateMonitorOptions();
         UpdateDeviceOptions();
         ApplyFilter();
+    }
+
+    /// <summary>Zeigt den Vorschau-Ton-Zustand deutlich sichtbar in der Toolbar (gefüllt = AN, dunkel + durchgestrichene Note = AUS).</summary>
+    private void UpdateSoundButton()
+    {
+        if (_soundButton is null || _soundButton.IsDisposed) return;
+        bool on = _host.Settings.PreviewSoundEnabled;
+        _soundButton.Text = on ? "Preview sound: on" : "Preview sound: off";
+        _soundButton.Icon = on ? AppIcon.MusicNote : AppIcon.MusicNoteOff;
+        _soundButton.Style = on ? ButtonStyle.Primary : ButtonStyle.Dark;
+        _soundButton.AccentOverride = on ? Theme.Accent : null;
+        _soundButton.ForegroundOverride = on ? Theme.OnAccent : Theme.TextMuted;
+        _soundButton.Invalidate();
     }
 
     private void UpdateDeviceOptions()
@@ -735,7 +770,7 @@ internal sealed class LibraryPage : Panel
         {
             bool sound = _host.Settings.PreviewSoundEnabled;
             // Mit Ton: ClipStudio-Master spielen ihren Mix (Spur 0), Medal-Multi-Track-Clips werden komplett gemischt.
-            List<AudioMixStem>? stems = sound ? MediaCommands.BuildPreviewStems(card.Clip, 0.8) : null;
+            List<AudioMixStem>? stems = sound ? MediaCommands.BuildPreviewStems(card.Clip, 1.0) : null;
             var p = new FfmpegMediaPlayer(ff, source.Input, 0, 384, 216, 24, loop: true, audioEnabled: sound && stems is { Count: > 0 }, card.Clip.DurationSeconds, stems, source.Headers);
             card.Surface.Player = p;
             card.Surface.Visible = true;
@@ -781,7 +816,8 @@ internal sealed class LibraryPage : Panel
         _host.MarkSettingsDirty();
         bool on = _host.Settings.PreviewSoundEnabled;
         foreach (Control c in _grid.Controls) if (c is ClipCard card) card.SetPreviewSoundState(on);
-        _host.SetToast(on ? "Preview sound on – hover previews play audio." : "Preview sound off – hover previews are muted.", ToastKind.Info, 2.5);
+        UpdateSoundButton();
+        _host.SetToast(on ? "Preview sound ON – hover previews now play audio." : "Preview sound OFF – hover previews are muted.", on ? ToastKind.Info : ToastKind.Warning, 3);
         if (_previewCard != null && _previewPlayer != null)
         {
             var card = _previewCard;
@@ -871,17 +907,20 @@ internal sealed class LibraryPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
+        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _soundButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
             _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
         int h = Theme.S(this, 28);
-        int searchW = Math.Min(Theme.S(this, 320), Math.Max(Theme.S(this, 180), Width / 3));
+        int searchW = Math.Min(Theme.S(this, 230), Math.Max(Theme.S(this, 150), Width / 4));
         _searchBox.Bounds = new Rectangle(pad, top + 1, searchW, h);
+        int soundW = Theme.S(this, 172);
+        _soundButton.Bounds = new Rectangle(pad + searchW + Theme.S(this, 8), top, soundW, h);
+        int countX = _soundButton.Right + Theme.S(this, 10);
         int rx = Width - pad;
         _rebuildButton.Bounds = new Rectangle(rx - Theme.S(this, 196), top, Theme.S(this, 196), h); rx -= Theme.S(this, 202);
         _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 108), top, Theme.S(this, 108), h); rx -= Theme.S(this, 114);
-        _countLabel.Bounds = new Rectangle(pad + searchW + Theme.S(this, 12), top, Math.Max(Theme.S(this, 60), rx - (pad + searchW + Theme.S(this, 12))), h);
+        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), rx - countX), h);
 
         int fy = top + h + Theme.S(this, 8);
         int labelH = Theme.S(this, 14);

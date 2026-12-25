@@ -318,7 +318,7 @@ internal sealed class SettingsPage : Panel
         int pad = Theme.S(c, 14), w = c.Width - pad * 2;
         TextRenderer.DrawText(g, "Review data folder, sources, quality, hotkey, sound & overlay once more.", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 30), w, Theme.S(c, 20)), Theme.TextMuted, Theme.LeftCenter);
         int nx = Theme.S(c, 254);
-        TextRenderer.DrawText(g, "ClipStudio 2.1 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, "ClipStudio 2.1.1 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 
     // ---------- Daten / Aktionen ----------

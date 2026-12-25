@@ -22,7 +22,8 @@ internal enum AppIcon
     ChevronDown,
     Clock,
     Pencil,
-    MusicNote
+    MusicNote,
+    MusicNoteOff
 }
 
 internal static class Theme
@@ -330,6 +331,16 @@ internal static class Theme
                 g.DrawLine(pen, X(0.60f), Y(0.78f), X(0.60f), Y(0.16f));
                 g.DrawLines(pen, [new PointF(X(0.60f), Y(0.16f)), new PointF(X(0.84f), Y(0.24f))]);
                 g.FillEllipse(brush, X(0.26f), Y(0.62f), U(0.38f), U(0.28f));
+                break;
+            }
+            case AppIcon.MusicNoteOff:
+            {
+                // Durchgestrichene Musiknote = Vorschau-Ton aus
+                g.DrawLine(pen, X(0.60f), Y(0.78f), X(0.60f), Y(0.16f));
+                g.DrawLines(pen, [new PointF(X(0.60f), Y(0.16f)), new PointF(X(0.84f), Y(0.24f))]);
+                g.FillEllipse(brush, X(0.26f), Y(0.62f), U(0.38f), U(0.28f));
+                using var slash = new Pen(color, stroke * 1.15f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(slash, X(0.12f), Y(0.12f), X(0.88f), Y(0.88f));
                 break;
             }
             case AppIcon.Pencil:

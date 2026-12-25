@@ -102,13 +102,14 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         IsPlaying = true;
         _clock.Restart();
         lock (_frameLock) { _frameSeq++; }
+        // Audio zuerst starten: FFmpeg-Start + Vorpuffern laufen parallel zum Video-Decoder an.
+        if (_audioEnabled) StartAudio(start);
         if (HasVideo)
         {
             // Eigener Token pro Wiedergabe: ein alter Thread kann nie eine neue Wiedergabe stoppen.
             _videoThread = new Thread(() => VideoLoop(start, ct)) { IsBackground = true, Name = "ClipStudio preview video" };
             _videoThread.Start();
         }
-        if (_audioEnabled) StartAudio(start);
     }
 
     public void Pause()
@@ -279,12 +280,9 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         if (!_audioEnabled || _ffmpegPath.Length == 0) return;
         var active = _stems.Where(s => s.Enabled && s.Gain > 0.0001 && s.StreamIndex >= 0).ToList();
         if (active.Count == 0) return;
-        List<string> args;
-        try { args = MediaCommands.AudioMixArgs(_filePath, active, startPos, _httpHeaders); }
-        catch { return; }
         var cts = new CancellationTokenSource();
         _audioCts = cts;
-        _audioThread = new Thread(() => AudioLoop(args, cts.Token)) { IsBackground = true, Name = "ClipStudio preview audio" };
+        _audioThread = new Thread(() => AudioLoop(active, startPos, cts.Token)) { IsBackground = true, Name = "ClipStudio preview audio" };
         _audioThread.Start();
     }
 
@@ -303,63 +301,86 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         cts?.Dispose();
     }
 
-    private void AudioLoop(List<string> args, CancellationToken token)
+    private void AudioLoop(List<AudioMixStem> active, double startPos, CancellationToken token)
     {
         Process? proc = null;
         WaveOut? output = null;
         BufferedWaveProvider? buffer = null;
         try
         {
-            var psi = new ProcessStartInfo(_ffmpegPath)
-            {
-                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
-                RedirectStandardInput = true, CreateNoWindow = true
-            };
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            proc = Process.Start(psi);
-            if (proc == null) return;
-            _audioProc = proc;
-            try { proc.StandardInput.Close(); } catch { /* ignore */ }
-            _ = proc.StandardError.ReadToEndAsync();
             buffer = new BufferedWaveProvider(new WaveFormat(AudioConst.SampleRate, 16, 2))
             {
                 DiscardOnBufferOverflow = true,
                 ReadFully = false
             };
-            var stream = proc.StandardOutput.BaseStream;
             var chunk = new byte[BytesPerAudioBlock * 2];
-            // Vorpuffern (~0,4 s): NAudio beendet die Wiedergabe, wenn der Puffer beim Start leer ist.
-            // FFmpeg dekodiert schneller als Echtzeit, danach läuft der Puffer nie leer.
-            const int prebufferTarget = 48000 * 4 * 4 / 10; // 0,4 s s16le stereo 48 kHz
-            while (buffer.BufferedBytes < prebufferTarget && !token.IsCancellationRequested)
-            {
-                int pn = stream.Read(chunk, 0, chunk.Length);
-                if (pn <= 0) break;
-                buffer.AddSamples(chunk, 0, pn);
-            }
-            if (token.IsCancellationRequested) return;
-            if (buffer.BufferedBytes == 0) return;
-            output = new WaveOut();
-            output.Init(buffer);
-            try { output.Volume = Math.Clamp(_volumePercent / 100f, 0f, 1f); } catch { /* some devices do not support volume */ }
-            lock (_audioLock) { _waveOut = output; }
-            output.Play();
+            // Kurz vorpuffern: NAudio beendet die Wiedergabe, wenn der Puffer beim Start leer ist, zu viel Vorpuffer
+            // verzögert aber den ersten Ton beim Hover. 0,2 s reichen; danach läuft der Puffer nie leer.
+            const int prebufferTarget = 48000 * 4 / 5; // 0,2 s s16le stereo 48 kHz
+            const int highWater = 48000 * 4;           // 0,25 s – darüber wird auf die Wiedergabe gewartet
+            double nextStart = Math.Max(0, startPos);
             while (!token.IsCancellationRequested)
             {
-                try
+                List<string> args;
+                try { args = MediaCommands.AudioMixArgs(_filePath, active, nextStart, _httpHeaders); }
+                catch { break; }
+                var psi = new ProcessStartInfo(_ffmpegPath)
                 {
-                    while (buffer.BufferedBytes > 48000 * 4 && !token.IsCancellationRequested) Thread.Sleep(15);
+                    UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+                    RedirectStandardInput = true, CreateNoWindow = true
+                };
+                foreach (var a in args) psi.ArgumentList.Add(a);
+                proc = Process.Start(psi);
+                if (proc == null) break;
+                _audioProc = proc;
+                try { proc.StandardInput.Close(); } catch { /* ignore */ }
+                _ = proc.StandardError.ReadToEndAsync();
+                var stream = proc.StandardOutput.BaseStream;
+
+                while (buffer.BufferedBytes < prebufferTarget && !token.IsCancellationRequested)
+                {
+                    int pn = stream.Read(chunk, 0, chunk.Length);
+                    if (pn <= 0) break;
+                    buffer.AddSamples(chunk, 0, pn);
                 }
-                catch { /* ignore */ }
                 if (token.IsCancellationRequested) break;
-                // Sicherheitsnetz: sollte NAudio die Wiedergabe je beenden (z. B. kurzer Unterlauf), wieder starten.
-                if (output.PlaybackState == PlaybackState.Stopped && buffer.BufferedBytes > 0)
+                if (buffer.BufferedBytes == 0) break;
+
+                if (output == null)
                 {
-                    try { output.Play(); } catch { /* ignore */ }
+                    output = new WaveOut();
+                    output.Init(buffer);
+                    try { output.Volume = Math.Clamp(_volumePercent / 100f, 0f, 1f); } catch { /* some devices do not support volume */ }
+                    lock (_audioLock) { _waveOut = output; }
+                    output.Play();
                 }
-                int n = stream.Read(chunk, 0, chunk.Length);
-                if (n <= 0) break;
-                buffer.AddSamples(chunk, 0, n);
+
+                bool ended = false;
+                while (!token.IsCancellationRequested)
+                {
+                    try
+                    {
+                        while (buffer.BufferedBytes > highWater && !token.IsCancellationRequested) Thread.Sleep(10);
+                    }
+                    catch { /* ignore */ }
+                    if (token.IsCancellationRequested) break;
+                    // Sicherheitsnetz: sollte NAudio die Wiedergabe je beenden (z. B. kurzer Unterlauf), wieder starten.
+                    if (output.PlaybackState == PlaybackState.Stopped && buffer.BufferedBytes > 0)
+                    {
+                        try { output.Play(); } catch { /* ignore */ }
+                    }
+                    int n = stream.Read(chunk, 0, chunk.Length);
+                    if (n <= 0) { ended = true; break; }
+                    buffer.AddSamples(chunk, 0, n);
+                }
+
+                try { if (proc != null && !proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
+                try { proc?.Dispose(); } catch { /* ignore */ }
+                if (ReferenceEquals(_audioProc, proc)) _audioProc = null;
+                proc = null;
+
+                if (token.IsCancellationRequested || !ended || !_loop) break;
+                nextStart = 0; // Hover-Vorschau: Ton läuft wie das Video in einer Schleife weiter
             }
         }
         catch (Exception ex)
