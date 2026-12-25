@@ -1,8 +1,14 @@
 <Solution>
+  <Folder Name="/shared/">
+    <Project Path="shared/ClipStudio.Library/ClipStudio.Library.csproj" />
+  </Folder>
   <Folder Name="/client/">
     <Project Path="client/src/ClipStudio.App/ClipStudio.App.csproj" />
     <Project Path="client/src/ClipStudio.Core/ClipStudio.Core.csproj" />
     <Project Path="client/src/ClipStudio.Tests/ClipStudio.Tests.csproj" />
   </Folder>
-  <!-- Server projects (server/) are added here once the ClipStudio Cloud implementation starts (see docs/cloud-plan.md). -->
+  <Folder Name="/server/">
+    <Project Path="server/ClipStudio.Cloud/ClipStudio.Cloud.csproj" />
+    <Project Path="server/ClipStudio.Cloud.Tests/ClipStudio.Cloud.Tests.csproj" />
+  </Folder>
 </Solution>

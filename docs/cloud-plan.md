@@ -4,7 +4,9 @@ Companion to [`cloud-sync.md`](cloud-sync.md) (concept & two-medium model). This
 frozen decisions, detailed specs (data model, API, web UI, container, client work packages), milestones and test
 checklists – precise enough to start implementation at any time.
 
-Status: **planning complete, implementation not started.**
+Status: **M0–M3 implemented** – shared library (`shared/ClipStudio.Library`), server foundation + data/API/jobs
+(`server/ClipStudio.Cloud`), web UI incl. mobile layout, shares, proxies, Docker Compose + Unraid notes
+(`server/deploy`). **Next: M4** (desktop app two-medium mode).
 
 ---
 

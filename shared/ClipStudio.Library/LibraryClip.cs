@@ -229,7 +229,7 @@ public static class MkvProbe
         }
         catch (Exception ex)
         {
-            Log.Warn("MKV could not be read: " + filePath + " (" + ex.Message + ")");
+            System.Diagnostics.Trace.TraceWarning("MKV could not be read: " + filePath + " (" + ex.Message + ")");
             return null;
         }
     }
@@ -285,7 +285,7 @@ public static class MkvProbe
             }
         }
         catch (OperationCanceledException) { /* ignore */ }
-        catch (Exception ex) { Log.Warn("Audio stream titles could not be probed: " + filePath, ex); }
+        catch (Exception ex) { System.Diagnostics.Trace.TraceWarning("Audio stream titles could not be probed: " + filePath + " (" + ex.Message + ")"); }
         return titles;
     }
 

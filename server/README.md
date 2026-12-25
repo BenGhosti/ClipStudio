@@ -1,47 +1,101 @@
 # ClipStudio Cloud (server)
 
-Status: **planned - not implemented yet.** This folder is the home of the self-hosted ClipStudio Cloud server.
-The frozen decisions are in [`../docs/cloud-sync.md`](../docs/cloud-sync.md); the detailed implementation plan
-(schema, API, web UI, container setup, milestones M0-M5) is in [`../docs/cloud-plan.md`](../docs/cloud-plan.md).
+Self-hosted ClipStudio Cloud server: ASP.NET Core (.NET 10) + SQLite + FFmpeg, with a responsive (phone-friendly)
+admin web UI, a device/upload API, browser preview proxies, view-only share links and a Docker Compose deployment for
+Unraid or any Docker host.
 
-## What will live here
+- Concept & frozen decisions: [`../docs/cloud-sync.md`](../docs/cloud-sync.md)
+- Implementation plan (data model, API spec, work packages): [`../docs/cloud-plan.md`](../docs/cloud-plan.md)
+- Deployment (Unraid, reverse proxy, NVIDIA/CPU, backups): [`deploy/unraid-notes.md`](deploy/unraid-notes.md)
+
+## Layout
 
 ```
 server/
-  ClipStudio.Cloud/          ASP.NET Core (.NET 10) minimal API + web UI (wwwroot/) + background workers
-                             - auth: admin login, cookie sessions, device tokens, share links
-                             - API: upload, list, stream (Range), thumbnails, browser proxy, retag, delete (tombstone)
-                             - media: FFmpeg with NVENC when available, CPU fallback
-                             - storage: SQLite + clips on a configurable data folder
-  ClipStudio.Cloud.Tests/    xunit + WebApplicationFactory integration tests
-  deploy/                    Dockerfile, docker-compose.yml, .env.example, deployment notes
+  ClipStudio.Cloud/          ASP.NET Core minimal API + web UI (wwwroot/) + background worker
+    Auth/                    PBKDF2 password/PIN hashing, tokens, attempt limiter, cookie/CSRF helpers
+    Data/                    SQLite schema, clip/device/share/session/job repositories
+    Endpoints/               Auth, clips, shares, devices, admin, media endpoints
+    Jobs/                    SQLite job queue + CloudWorker (thumbnail, proxy, retag, cleanup)
+    Media/                   FFmpeg locator, NVENC detection, thumbnail/proxy/retagger builders
+    Storage/                 ClipStore (clips on HDD medium, appdata on fast medium)
+    wwwroot/                 app.css, app.js (admin SPA), share.html, share.js (public share page)
+  ClipStudio.Cloud.Tests/    Silent integration tests (starts the real server on a loopback port + temp dirs)
+  deploy/                    Dockerfile, docker-compose.yml, .env.example, unraid-notes.md
+shared/ClipStudio.Library/   Platform-neutral MKV probing/tagging, naming, query, media commands, FFmpeg runner
 ```
 
-The container is meant to sit behind an existing reverse proxy on the Docker host (no proxy bundled in the
-default stack). Everything deployment-specific stays in untracked `.env` files; tracked files use placeholders only.
+## Features (implemented)
 
-## Shared code
+- **Auth**: single admin account bootstrapped from `CLIPSTUDIO__ADMIN_PASSWORD` on first start (min. 12 chars, env
+  ignored afterwards), cookie sessions (30 days, HttpOnly/Secure behind HTTPS, SameSite=Lax), CSRF header `X-CSRF`
+  for cookie-authenticated mutations, login rate limiting, password change + logout-all in Settings.
+- **Devices**: per-device bearer tokens (`csd_…`, shown once, stored as SHA-256 hash + prefix), rename, revoke.
+- **Clips**: streamed upload with SHA-256 verification and size cap, ffprobe/tag validation, idempotent re-uploads,
+  versioning on changed bytes, list with cursor + tombstones + ETag, Range streaming of the original MKV, thumbnail
+  generation, browser proxy MP4s (stream-copy for H.264/AAC, NVENC GPU path, CPU decode + NVENC, `libx264` fallback,
+  LRU cache), rename via MKV tag retag (stream copy), delete to `.trash` (tombstone, share revocation), restore, and
+  rebuild from MKV tags.
+- **Share links**: per-clip list with **X (revoke)**; expiry (1/7/30/custom days or never), optional 4-8 char PIN
+  (rate-limited unlock, 12 h cookie), view-only (no download/original-stream route for shares), moving watermark,
+  no context menu/drag/selection/print, `controlslist="nodownload noplaybackrate"`, disabled PiP/remote playback.
+  Share tokens are stored hashed for lookup and encrypted for the admin list so links can be copied again.
+- **Web UI** (dark, generic branding via `CLIPSTUDIO__INSTANCE_NAME`, `CLIPSTUDIO__BRAND_COLOR`, optional
+  `/data/app/branding/logo.svg`): login, gallery with search + filters (device, source, titles, monitor, sort),
+  detail page with player, audio/video track selector, inline rename, metadata, tags, share panel, download, delete;
+  devices, storage maintenance, settings. Mobile layout with bottom navigation, 2-column card grid, no horizontal
+  overflow, 16 px inputs.
+- **Storage**: clips under `/data/clips/<id>/<id>.mkv` (HDD array), SQLite + thumbs + proxies + tmp under `/data/app`
+  (fast medium); cleanup worker purges trash after `TRASH_DAYS`, old share links/sessions/jobs, stale tmp files and
+  proxy cache (LRU by size and idle days).
+- **Config**: `CLIPSTUDIO__BASEURL`, `INSTANCE_NAME`, `BRAND_COLOR`, `ADMIN_USER`, `ADMIN_PASSWORD`, `DATA_CLIPS`,
+  `DATA_APP`, `MAX_UPLOAD_MB`, `TRASH_DAYS`, `PROXY_CACHE_GB`, `PROXY_IDLE_DAYS`, `TRANSCODE` (`auto|nvenc|cpu`),
+  `PROXY_MAX_HEIGHT`, `FFMPEG`, `FFPROBE`.
 
-The server and the desktop client (`../client/`) will compile against `../shared/ClipStudio.Library`
-(platform-neutral MKV probing/tagging, clip naming, library query, time parsing, FFmpeg helpers). Extracting it
-from `client/src/ClipStudio.Core` is milestone **M0** in the plan.
-
-## Roadmap
-
-| Milestone | Content |
-|---|---|
-| M0 | Extract `shared/ClipStudio.Library`; client switches to it; existing silent tests stay green |
-| M1 | Server foundation: project, config/env, SQLite schema + migrations, admin login/sessions, device tokens, health, Dockerfile/compose |
-| M2 | Clip pipeline: upload with SHA-256 verification, ffprobe/tag validation, thumbnail + browser proxy jobs, stream with Range |
-| M3 | Web UI: gallery, filters, clip detail/player, download, devices/tokens, storage page |
-| M4 | Client two-medium mode: cloud settings + token, upload queue, merged library with presence badges, streaming/cache playback, retention/pins |
-| M5 | Sharing: per-clip share links, list/revoke, expiry, optional PIN, watermark/screen-record deterrents (best effort) |
-
-## Building (later)
-
-Once the projects exist, they will be added to the root `ClipStudio.slnx`:
+## Build, test and run
 
 ```powershell
 dotnet build ClipStudio.slnx -c Debug
-dotnet run --project server\ClipStudio.Cloud.Tests\ClipStudio.Cloud.Tests.csproj -c Debug
+dotnet run --project server\ClipStudio.Cloud.Tests\ClipStudio.Cloud.Tests.csproj -c Debug   # silent integration tests
 ```
+
+The tests locate `ffmpeg`/`ffprobe` via `CLIPSTUDIO_TEST_FFMPEG`, the WinGet links or `PATH`. They start real server
+processes on loopback ports with temporary data folders; no audio is ever played.
+
+Local development run (PowerShell, temporary folders):
+
+```powershell
+$env:CLIPSTUDIO__DATA_CLIPS = "$env:TEMP\cs-cloud\clips"
+$env:CLIPSTUDIO__DATA_APP   = "$env:TEMP\cs-cloud\app"
+$env:CLIPSTUDIO__ADMIN_PASSWORD = "local-dev-password-123"
+$env:CLIPSTUDIO__TRANSCODE = "cpu"
+dotnet run --project server\ClipStudio.Cloud\ClipStudio.Cloud.csproj -c Debug
+# open http://localhost:5000 (or set ASPNETCORE_URLS=http://localhost:8080)
+```
+
+## Docker Compose (Unraid or any Docker host)
+
+```bash
+cp server/deploy/.env.example server/deploy/.env   # fill in real values; .env is git-ignored
+docker compose -f server/deploy/docker-compose.yml --env-file server/deploy/.env up -d --build
+```
+
+See [`deploy/unraid-notes.md`](deploy/unraid-notes.md) for shares, permissions (99:100), NVIDIA runtime, the existing
+reverse proxy (body size/ranges/timeouts), backups, updates and troubleshooting.
+
+## API overview
+
+- Public: `GET /api/v1/health`; share pages `GET /s/{token}`, `/s/{token}/meta`, `POST /s/{token}/unlock`,
+  `/s/{token}/thumb`, `/s/{token}/proxy`.
+- Web session (`cs_session` cookie + `X-CSRF` for mutations): `POST /api/auth/login`, `POST /api/auth/logout`,
+  `GET /api/v1/me`, clip list/get/thumb/proxy/PATCH/DELETE/restore, shares CRUD, devices CRUD,
+  admin storage/reindex/cache/trash/password/sessions.
+- Device (`Authorization: Bearer csd_…`): `POST /api/v1/clips`, `GET /api/v1/clips`, `GET /api/v1/clips/{id}`,
+  `HEAD/GET /api/v1/clips/{id}/stream`, `GET /api/v1/clips/{id}/thumb`, `GET /api/v1/clips/{id}/proxy`,
+  `PATCH /api/v1/clips/{id}`, `DELETE /api/v1/clips/{id}`.
+
+## Not included yet
+
+The desktop app's two-medium cloud mode (plan milestone M4: cloud settings, upload queue, merged library with
+presence badges, retention/pins, streaming playback) is not implemented; the server API and device tokens are ready
+for it.

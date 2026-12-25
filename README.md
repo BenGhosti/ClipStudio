@@ -10,14 +10,14 @@ client\        Windows desktop app (WinForms, .NET 10)
   installer\   Inno Setup script (ClipStudio.iss)
   scripts\     icon generator (make-icon.ps1)
   dist\        publish output - not tracked in Git (self-contained EXE + installer)
-server\        ClipStudio Cloud server (planned - see server\README.md and docs\cloud-plan.md)
-shared\        platform-neutral library used by client and server (planned: ClipStudio.Library)
+server\        ClipStudio Cloud server (ASP.NET Core .NET 10, web UI, tests, Docker Compose/Unraid deploy)
+shared\        platform-neutral library used by client and server (ClipStudio.Library)
 docs\          architecture and cloud plans (cloud-sync.md, cloud-plan.md)
 scripts\       repository tooling (private-data guard)
 .githooks\     optional Git hooks (pre-commit private-data guard)
 ```
 
-`ClipStudio.slnx` at the repository root builds the client projects today and will include the server projects once the cloud implementation starts.
+`ClipStudio.slnx` at the repository root builds the client, server and shared projects.
 
 ## Features
 
@@ -103,6 +103,21 @@ dotnet publish client\src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win
 
 `dist\`, `bin\` and `obj\` are not tracked in Git (the self-contained EXE is about 129 MB, above GitHub's file size limit).
 
+### Cloud server
+
+The self-hosted ClipStudio Cloud server (upload/sync API, phone-friendly admin web UI, share links with PIN/expiry and
+watermark, browser preview proxies via NVENC or CPU, Docker Compose for Unraid) lives in `server\`. Build and test it
+with the same solution:
+
+```powershell
+dotnet build ClipStudio.slnx -c Debug
+dotnet run --project server\ClipStudio.Cloud.Tests\ClipStudio.Cloud.Tests.csproj -c Debug   # silent integration tests
+```
+
+See [`server/README.md`](server/README.md) for the API/features and [`server/deploy/unraid-notes.md`](server/deploy/unraid-notes.md)
+for Docker Compose, Unraid shares/permissions, the existing reverse proxy and NVIDIA/CPU setup. Real deployment values
+(domain, admin password) live only in the git-ignored `server/deploy/.env`; `.env.example` holds placeholders.
+
 ### Private data & Git hygiene
 
 Deployment-specific details (real domains, hosts, hardware, local paths) never belong in tracked files, commits or
@@ -132,7 +147,7 @@ python scripts/check_private_data.py --history          # scan every commit
 
 ## Ideas / future
 
-- **ClipStudio Cloud – two-medium library (PC + self-hosted cloud)** – a Docker stack (`clipstudio-cloud`, reverse proxy optional) for a Docker host (e.g. Unraid/NAS): clips live on two media as replicas of the same immutable MKVs – the local library of each PC and the cloud library on the server's storage share. The app shows the merged view with presence badges ("This PC", "Cloud", "Only on this PC", "Cloud only"), filters by presence/device, streams from local, cache or LAN/cloud and keeps whatever the device's retention policy allows locally ("keep everything", "last N days", "up to N GB", or strict "cloud-only" = evict after verified upload). The web interface with login shows all cloud clips of all devices bundled (gallery, filters, browser player via on-demand H.264/AAC proxy, download, device tokens, share links). Architecture plan, Unraid shares, clip lifecycle with deletion/tombstone rules, API sketch, credentials/security model, app work packages, risks and roadmap: [`docs/cloud-sync.md`](docs/cloud-sync.md). The frozen decisions and the detailed implementation plan (data model, API spec, web UI, container/NVENC setup, client work packages, milestones, acceptance checklist) are in [`docs/cloud-plan.md`](docs/cloud-plan.md).
+- **ClipStudio Cloud - two-medium library (PC + self-hosted cloud)** - the server side is implemented (`server/`, ASP.NET Core .NET 10 + SQLite + FFmpeg, Docker Compose/Unraid): device tokens, streamed uploads with SHA-256 verification, library API with cursor/tombstones, browser preview proxies (NVENC or CPU fallback), a responsive admin web UI (gallery, detail/player, devices, storage, settings) and view-only share links with expiry, optional PIN, **X** revoke and a moving watermark. Planned next (milestone M4): the desktop app's two-medium mode - merged local+cloud library with presence badges ("This PC", "Cloud", "Only on this PC", "Cloud only"), upload queue, streaming/cache playback, per-device retention policies ("keep everything", "last N days", "up to N GB", "cloud-only") and pins. Concept and frozen decisions: [`docs/cloud-sync.md`](docs/cloud-sync.md); detailed plan and API spec: [`docs/cloud-plan.md`](docs/cloud-plan.md); deployment: [`server/README.md`](server/README.md) and [`server/deploy/unraid-notes.md`](server/deploy/unraid-notes.md).
 
 ## Safety notes
 

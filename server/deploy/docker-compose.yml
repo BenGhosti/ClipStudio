@@ -1,0 +1,44 @@
+# ClipStudio Cloud - Docker Compose stack (generic; deployment values live in .env).
+#
+# Run from the repository root:
+#   docker compose -f server/deploy/docker-compose.yml --env-file server/deploy/.env up -d --build
+#
+# The image is built from the repository root (context: ../..). See unraid-notes.md for Unraid,
+# reverse proxy, permissions, GPU and backup details.
+
+services:
+  clipstudio-cloud:
+    build:
+      context: ../..
+      dockerfile: server/deploy/Dockerfile
+    image: clipstudio-cloud:0.1.0
+    container_name: clipstudio-cloud
+    # Unraid nobody:users. The mounted folders must be writable by this UID/GID.
+    user: "99:100"
+    # NVIDIA runtime is optional: remove this line and the two NVIDIA_* variables on CPU-only hosts.
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=video,utility,compute
+      - CLIPSTUDIO__BASEURL=${CLIPSTUDIO_BASEURL:-https://clips.example.org}
+      - CLIPSTUDIO__INSTANCE_NAME=${CLIPSTUDIO_INSTANCE_NAME:-ClipStudio Cloud}
+      - "CLIPSTUDIO__BRAND_COLOR=${CLIPSTUDIO_BRAND_COLOR:-#2dd4bf}"
+      - CLIPSTUDIO__ADMIN_USER=${CLIPSTUDIO_ADMIN_USER:-admin}
+      - CLIPSTUDIO__ADMIN_PASSWORD=${CLIPSTUDIO_ADMIN_PASSWORD:?set CLIPSTUDIO_ADMIN_PASSWORD in server/deploy/.env}
+      - CLIPSTUDIO__MAX_UPLOAD_MB=${CLIPSTUDIO_MAX_UPLOAD_MB:-8192}
+      - CLIPSTUDIO__TRASH_DAYS=${CLIPSTUDIO_TRASH_DAYS:-14}
+      - CLIPSTUDIO__PROXY_CACHE_GB=${CLIPSTUDIO_PROXY_CACHE_GB:-20}
+      - CLIPSTUDIO__PROXY_IDLE_DAYS=${CLIPSTUDIO_PROXY_IDLE_DAYS:-30}
+      - CLIPSTUDIO__TRANSCODE=${CLIPSTUDIO_TRANSCODE:-auto}
+      - CLIPSTUDIO__PROXY_MAX_HEIGHT=${CLIPSTUDIO_PROXY_MAX_HEIGHT:-1080}
+      - TZ=${TZ:-Europe/Berlin}
+    volumes:
+      # Clips on the HDD array (share "clipstudio", no cache).
+      - ${CLIPSTUDIO_CLIPS_PATH:-/mnt/user/clipstudio/clips}:/data/clips
+      # Appdata on a fast SSD/NVMe share: SQLite, thumbnails, proxies, tmp, logs, branding.
+      - ${CLIPSTUDIO_APP_PATH:-/mnt/user/appdata/clipstudio}:/data/app
+    ports:
+      # HTTP for LAN clients and the existing reverse proxy. Do not expose this port directly to the internet.
+      - "${CLIPSTUDIO_PORT:-8080}:8080"
+    restart: unless-stopped
+    stop_grace_period: 30s

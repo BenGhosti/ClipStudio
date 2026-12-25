@@ -1,0 +1,13 @@
+# Keep the Docker build context small and free of local/private data.
+.git
+.githooks
+client/dist
+**/bin
+**/obj
+**/.vs
+docs/local
+**/*.private.*
+**/.env
+server/deploy/.env
+scripts/private_terms.local.txt
+*.log
