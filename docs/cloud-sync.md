@@ -1,6 +1,8 @@
-# ClipStudio Cloud – architecture plan for a cloud-only library on Unraid
+# ClipStudio Cloud – architecture plan: two-medium library (PC + Unraid cloud)
 
 Status: **planning / proposal** (nothing implemented yet). Supersedes the earlier "sync companion" sketch.
+Refined concept: clips live on **two media** – the local PC library and the Unraid cloud library – as replicas of the
+same immutable clips; the app shows their union, and "cloud-only" is simply one retention policy among several.
 
 ## 0. Starting point and goal
 
@@ -11,20 +13,95 @@ Windows/.NET 10 + FFmpeg.
 **Hardware:** an **Unraid server** (HDD array, Docker host, own domain / reverse proxy possible), plus several Windows
 gaming PCs that record.
 
-**Target (v3, cloud-only):**
+**Target (v3, two-medium model – recommended refinement):**
 
-1. Every PC clips (Clip Buffer / Continuous Recording / Medal import as today) → the master MKV is uploaded to the
-   Unraid server. **Long-term storage is cloud-only**; PCs do not keep a permanent library, only a small upload /
-   playback cache.
-2. PCs retrieve clips **primarily from the LAN** (fast, no WAN detour) – metadata, thumbnails, streaming, export.
-3. A **web interface with login** shows **all clips from all devices bundled** (gallery, filters, search, player,
-   download, admin).
-4. **Sharing via link** (like Medal's "Create Link"), domain + HTTPS.
-5. Own credentials/accounts: web login for people, device tokens for PCs.
+1. Every PC clips (Clip Buffer / Continuous Recording / Medal import as today) → the finished master MKV is stored
+   locally as before **and** replicated to the Unraid server. Clips on the PC and clips in the cloud are **two media
+   holding replicas of the same clips** (same `CLIPSTUDIO_ID`) – neither replaces the other.
+2. The library in the app is the **union (merged view) of all media** it knows: local clips of this PC + the cloud
+   library of all devices. Every clip can be "on this PC", "in the cloud", or both (or only on another device).
+3. **Cloud-only is not a separate architecture but one retention policy** (evict local after verified upload). Other
+   policies: keep everything locally, keep the last N days, keep up to N GB (LRU, pinned clips excluded).
+4. PCs retrieve clips directly when local and **from the LAN/cloud otherwise** (streaming, cache-on-play).
+5. A **web interface with login** shows **all cloud clips from all devices bundled** (gallery, filters, search,
+   player, download, admin); **sharing via link**; own credentials (web login for people, device tokens for PCs).
 
-**Why this changes the design:** in "cloud-only" the local `clips\` folder is no longer the library – it is a
-*staging area*. The library list, thumbnails and playback must come from the server. So the app needs a **cloud
-library mode**; a pure sidecar that only copies files is not enough.
+The earlier "strict cloud-only" idea is the extreme end of this model (policy `KeepLocalDays = 0`). The two-medium
+model is the recommended target because it keeps everything that is good about local clips (instant access, offline
+recording, no upload dependency) while adding bundled remote access as a second medium – and it can be rolled out
+without a risky cutover.
+
+---
+
+## 0b. Two-medium model: PC = medium 1, cloud = medium 2
+
+**Core idea.** A clip is immutable content identified by `CLIPSTUDIO_ID` (GUID); the only mutable attribute is its
+title. Replicating immutable content between media is conflict-free by construction. So a "library" is simply the set
+of clips a device knows plus, per clip, the set of media that currently hold it:
+
+```text
+                    clip 3f9a…  [Local: yes] [Cloud: yes]   <- fully replicated
+                    clip 8c21…  [Local: yes] [Cloud: no ]   <- recorded offline / upload pending -> "Only on this PC"
+                    clip b07e…  [Local: no ] [Cloud: yes]   <- recorded on another PC, or evicted here -> "Cloud only"
+   device view  =   union of Local(this PC) + Cloud(all devices) + pending uploads
+```
+
+**Media / replicas**
+
+| Medium | Holder | Source of metadata | Notes |
+|---|---|---|---|
+| **Local** | every ClipStudio PC (`clips\` in its data folder) | MKV tags, `library.db` as today | fast, offline, the natural "home" of freshly recorded clips; size governed by the device's retention policy |
+| **Cloud** | Unraid `clipstudio` share + `clipstudio-cloud` DB | MKV tags (probed at upload) + server fields (device, sha256, updatedAt) | bundled across devices, web UI, sharing, streaming; protected by NAS snapshots / Unraid parity |
+| (later, optional) | external drive / second NAS share | MKV tags | any folder of MKVs can act as a medium – the same presence logic applies |
+
+**Presence in the app.** Every card / row shows where the clip lives: `This PC` badge and/or `Cloud` badge
+(+ `Uploading…`, `Pending`, `Only on this PC`, `Cloud only`). Filters gain a **Presence** dropdown:
+*All · On this PC · Cloud only · Not in cloud yet · In both*, next to the existing search/source/title/monitor/sort
+filters. The library header summarizes: e.g. "412 clips · 380 in cloud · 9 only on this PC · 41 cloud only (cached 6)".
+
+**Retention policies (per device, in Settings → Cloud)**
+
+| Policy | Behaviour | Typical use |
+|---|---|---|
+| **Keep everything locally** | never evict automatically; cloud is backup + remote access | main PC / "home archive" with plenty of disk |
+| **Keep last N days** | evict local copies older than N days once verified in cloud | gaming PC that only needs recent clips |
+| **Keep up to N GB (LRU)** | evict oldest *verified-in-cloud, non-pinned* clips when the local library exceeds N GB | laptop / small SSD |
+| **Cloud-only (evict after upload)** | delete the local MKV right after the server confirmed SHA-256 | minimal local footprint |
+
+Rules that make eviction safe: evict **only** clips the cloud has confirmed with the same SHA-256 and that have no
+pending local change (rename) – never the only copy. **Pins** ("Keep on this PC", per clip) exclude clips from
+eviction. A manual **"Free up local space…"** action shows how much can be freed and evicts on request. Cache-on-play
+(a separate LRU cache of e.g. 10 GB for cloud-only clips) is independent of the local library and can be cleared any
+time.
+
+**Deletion semantics (the only tricky part in a multi-medium world)**
+
+- **Remove from this PC** = evict the local replica. The clip stays in the cloud and stays visible ("Cloud only").
+- **Delete from cloud** (web UI or app) = server removes the MKV/thumb/proxies and stores a **tombstone**
+  (`deleted_at`) for that clip ID. Other devices keep their local replica (it is *their* copy) but mark it as
+  "Removed from cloud" and the uploader does **not** re-upload it automatically (only via an explicit "Upload again").
+  Snapshots on the NAS can restore the file on the server side if needed.
+- **Delete everywhere** = app calls the cloud delete and also removes the local replica (confirmation dialog,
+  irreversible without snapshots).
+- Deleting a clip that exists *only* locally needs no server involvement.
+
+**Rename with two media.** Title changes go to every medium that holds the clip. With cloud access: `PATCH` the server
+(which retags its MKV copy) and retag the local copy (if present). Offline: retag locally and queue the `PATCH`; the
+cloud record gets the new title when the queue runs. Because the file name on the server is the clip ID, the server
+never renames files – only tags/DB change. Conflict rule: newest update wins (a `CLIPSTUDIO_UPDATED_AT` tag can make
+this deterministic).
+
+**Why this fits the existing app so well**
+- The local library, RAM buffer, Medal import and offline recording keep working exactly as today.
+- Nothing is "moved" or "migrated": upload is a replication; eviction is optional clean-up.
+- The merged library is one list in the UI; `LibraryClip` just gains `IsLocal`, `IsCloud`, `DeviceName`, `CloudUpdatedAt`.
+- Playback/export pick the best replica automatically: local file → cache → LAN/cloud stream.
+- The web UI is simply the view of the cloud medium.
+
+**Backup.** The Unraid `clipstudio` share holds the cloud replicas and is covered by the NAS snapshots / parity
+already planned. That protects the cloud medium against accidental deletion and disk failure; appdata (users, device
+tokens, share links, tombstones) belongs in the appdata backup. Local replicas are a natural second copy for people who
+keep them, but the system does not depend on it – a clip that is verified in the cloud may be evicted at any time.
 
 ---
 
@@ -34,7 +111,7 @@ library mode**; a pure sidecar that only copies files is not enough.
  PC 1 (gaming)                                   UNRAID SERVER (Docker host)                        devices / internet
  +--------------------------------+   upload     +------------------------------------------+    +-----------------------+
  | ClipStudio (cloud mode)        |  HTTPS/LAN   |  caddy (TLS, clips.domain.tld)            |    | Browser (web UI)      |
- |  F9 -> staging clips\*.mkv     | -----------> |        |                                  |    |  login, gallery,      |
+ |  F9 -> clips\*.mkv (local)      | -----------> |        |                                  |    |  login, gallery,      |
  |  upload queue (background)     |              |        v                                  |    |  filters, player,     |
  |  after verify: keep 0..N days  |              |  clipstudio-cloud (ASP.NET Core, .NET 10) |<---|  devices, users       |
  |  local cache (LRU, max GB)     | <----------- |   /api/v1/clips        (list, upload)    |    |                       |
@@ -131,21 +208,22 @@ services:
 
 ---
 
-## 3. Clip lifecycle (cloud-only)
+## 3. Clip lifecycle (two-medium)
 
 1. **Record / import on PC.** ClipStudio works as today (RAM buffer, F9, master MKV, Medal import with multi-track
-   audio). The finished MKV is written to the local data folder `clips\` – now the **staging area**.
+   audio). The finished MKV is written to the local data folder `clips\` – the **local medium** and upload source.
 2. **Upload.** The app's upload queue sends the MKV to `POST /api/v1/clips` (streamed body, `Authorization: Bearer
    <device token>`, headers `X-Clip-Id`, `X-File-Name`, `X-Client-Sha256`). The server hashes while writing to
    `tmp/`, probes it (`ffprobe`), checks the `CLIPSTUDIO_ID` tag (falls back to the `X-Clip-Id` header), and commits it
    to `clips/<id>/<id>.mkv` (idempotent: re-upload of the same ID replaces the file/version). It generates the
    thumbnail and returns the clip record incl. `sha256`.
-3. **Verify & clean up local.** The app compares the SHA-256; only then the clip counts as uploaded. **Never delete
-   the local file before the server confirmed it.** Then, depending on device settings:
-   - `KeepLocalDays = 0` (default, **cloud-only**): delete the local MKV right after verification.
-   - `KeepLocalDays = N`: keep it up to N days (fast local replay / offline), then remove it.
-   - Failure/offline: file stays on the PC, queue retries with backoff (visible in the footer; e.g. "2 clips waiting
-     for upload, retrying in 30 s").
+3. **Verify & apply the retention policy.** The app compares the SHA-256; only then the clip counts as **in cloud**.
+   **Never evict the local file before the server confirmed it** (and never if the local copy has unsent changes).
+   The local replica then follows the device's retention policy (§0b): *keep everything* (default on the main PC),
+   *keep last N days*, *keep up to N GB (LRU)*, or *cloud-only* (evict right after verification). Pinned clips are
+   never evicted automatically.
+   - Failure/offline: file stays on the PC as "Only on this PC", queue retries with backoff (visible in the footer;
+     e.g. "2 clips waiting for upload, retrying in 30 s").
 4. **Browse.** The Library page loads the clip list from the server (`GET /api/v1/clips`, ETag/cursor incremental) and
    merges it with local clips that are still pending upload. Thumbnails come from
    `GET /api/v1/clips/{id}/thumb`, cached locally in `cache\thumbs\cloud\…`.
@@ -159,9 +237,11 @@ services:
 7. **Rename.** `PATCH /api/v1/clips/{id}` → the server retags the MKV (FFmpeg stream-copy remux, temp file, atomic
    replace; the clip ID and the storage path stay the same) and updates the DB. The file name on disk never changes;
    downloaded copies are named from the tags.
-8. **Delete.** `DELETE /api/v1/clips/{id}` (app or web UI, with confirmation) → DB marks it deleted, a background
-   worker removes the MKV, thumbnail and proxies. Deletion is explicit on the server only; other devices never delete
-   anything on their own.
+8. **Delete.** Three explicit actions (see §0b): **remove from this PC** (local evict only – the cloud replica stays),
+   **delete from cloud** (`DELETE /api/v1/clips/{id}` → tombstone, background worker removes MKV, thumbnail and
+   proxies; other devices keep their local replica, mark it "Removed from cloud" and do not re-upload it unless asked)
+   and **delete everywhere** (cloud + local, with confirmation). NAS snapshots protect the cloud medium against
+   mistakes. No device deletes anything on its own.
 
 **Why the server needs no "sync" between PCs at all:** every PC uploads to the same server; every PC reads the same
 server list. There is no peer-to-peer sync, no conflict handling between PCs – the ID (GUID) + server-side verification
@@ -239,23 +319,34 @@ in the web UI too.
 ## 7. What has to change in ClipStudio (v3 work packages)
 
 1. **Settings → Cloud**: enable, server URL (+ optional LAN URL), device name, device token, "Test connection";
-   local retention (`Keep local copies: 0 days = cloud-only / N days`), local cache limit (GB, LRU), automatic upload
-   on/off. Token protected with DPAPI where available.
+   **local retention policy** (keep everything / last N days / up to N GB LRU / cloud-only), playback cache limit (GB,
+   LRU), automatic upload on/off. Token protected with DPAPI where available.
 2. **CloudClient** (shared library code, `HttpClient`): upload with progress/stream, list (ETag/cursor), stream URL +
    auth header, thumbnail download, retag, delete, health/test.
 3. **Upload queue service**: enqueue on `ClipFinalized` (after F9 / continuous stop / Medal import), sequential
    background upload with retry/backoff, SHA-256 verify, then local delete/retention; state visible in the footer and
    in a small "Uploads" popover; survives restarts (queue in `config\uploads.json`); resume by re-uploading (idempotent).
-4. **Library as cloud list**: `LibraryPage` gets a source abstraction (local / cloud / merged). In cloud mode the list
-   comes from the server; local pending-upload clips are merged in ("Uploading…" badge). Extend `LibraryClip` with
-   `DeviceName`, `IsCloud`, `IsCached`. Search/filter/sort (`LibraryQuery`) stay; add a device filter.
-5. **Playback/Export from cloud**: `ClipSourceResolver` returns a local path (cache) or an authenticated URL; FFmpeg
-   args get `-headers` for URLs; cache-on-play with LRU; hover preview from thumbnail + stream if cached; export works
-   from cache or URL directly.
-6. **Rename/Delete**: in cloud mode via API (rename triggers server-side retag; delete with confirmation).
-7. **Offline/fallback**: server unreachable → cached clips + pending uploads stay usable; clear status message.
-8. Existing local libraries can be migrated once: "Upload all local clips" button (streams through the queue) and
-   delete local files after verification.
+4. **Merged two-medium library**: `LibraryPage` gets a source abstraction (local / cloud) that returns a **merged list
+   keyed by `CLIPSTUDIO_ID`**. Extend `LibraryClip` with `DeviceName`, `IsLocal`, `IsCloud`, `IsCached`, `CloudUpdatedAt`,
+   `PendingUpload`, `CloudTombstone`. Cards show presence badges (`This PC`, `Cloud`, `Uploading…`, `Only on this PC`,
+   `Cloud only`, `Removed from cloud`); header shows the summary (e.g. "412 clips · 380 in cloud · 9 only on this PC ·
+   41 cloud only"); `LibraryQuery` gets a **Presence** filter (All / On this PC / Cloud only / Not in cloud yet / In
+   both) and a device filter. The cloud list is cached locally so the page still lists cloud clips when offline.
+5. **Retention worker & pins**: after verified upload apply the device policy (age / size LRU eviction, never pinned or
+   unsynced clips), "Keep on this PC" pin toggle per clip (card menu + viewer), "Free up local space…" dialog listing
+   what could be freed and evicting on request, low-disk notice in the footer.
+6. **Two-medium metadata sync**: rename retags the local replica (if present) and `PATCH`es the cloud record (offline:
+   queue the PATCH; newest update wins, optional `CLIPSTUDIO_UPDATED_AT` tag); server **tombstones** are respected by
+   the uploader; "Upload again" re-creates a deleted cloud copy on request.
+7. **Playback/Export from either medium**: `ClipSourceResolver` prefers the local replica, then the playback cache
+   (`cache\cloud\<id>.mkv`, LRU), then an authenticated stream URL; FFmpeg args get `-headers` for URLs; cache-on-play;
+   hover preview from thumbnail (+ stream if cached); export/soundboard works from local file, cache or URL directly.
+8. **Delete actions**: "Remove from this PC" / "Delete from cloud" / "Delete everywhere" exactly as in §0b, each with
+   confirmation where needed.
+9. **Offline/fallback**: the whole local medium works offline; cloud clips come from the cached index; pending uploads
+   and PATCHes stay queued; clear status message when the server is unreachable.
+10. **Migration of existing local libraries**: "Upload all local clips" streams every local MKV through the upload
+    queue (idempotent, resumable). Nothing is deleted – the retention policy decides about local copies afterwards.
 
 The cloud server reuses the platform-neutral parts of `ClipStudio.Core` (MKV probing/tags, naming, `LibraryQuery`,
 `ClipTitles`, `ExportService`/`MediaCommands` for proxies and soundboard exports) – best extracted into a
@@ -266,11 +357,16 @@ implementation of the tag format. The web UI is plain server-rendered/static HTM
 
 ## 8. Risks & things to keep in mind
 
-- **Single point of truth:** with cloud-only, the Unraid array holds the only copy. Parity is not a backup → keep an
-  appdata backup and consider a second copy of the `clipstudio` share (second array/cloud/offline USB) for important
-  clips. The app must **never** delete a local clip before the server confirmed the upload (SHA-256 match).
-- **Upload reliability:** Wi-Fi drops / server reboots during a 1–2 GB upload → files stay in staging and are retried;
-  idempotent by clip ID. Chunked/resumable upload can be added if large files over WAN/Wi-Fi become a nuisance.
+- **Replica safety (two-medium model):** the cloud medium on the Unraid share is protected by the NAS snapshots /
+  parity already in place (enable snapshots or the recycle bin for the `clipstudio` share; appdata with users, device
+  tokens, share links and tombstones still needs its own backup – the clip metadata itself is rebuildable from the MKV
+  tags). Local replicas are a natural second copy wherever the retention policy keeps them. Invariant: the app must
+  **never** evict a local clip before the server confirmed the same SHA-256, and never a clip with unsent changes.
+- **Two-medium edge cases:** cloud delete → tombstone so the uploader does not resurrect the clip; eviction only on
+  verified, non-pinned clips; rename offline → queued `PATCH`; a clip that exists only on one PC is shown as "Only on
+  this PC" and can be uploaded (or shared after upload). These rules are small and covered by the presence model.
+- **Upload reliability:** Wi-Fi drops / server reboots during a 1–2 GB upload → files stay in the local medium and are
+  retried; idempotent by clip ID. Chunked/resumable upload can be added if large files over WAN/Wi-Fi become a nuisance.
 - **HDD latency:** browsing metadata/thumbnails/proxies lives on the SSD cache; only original MKV streaming touches HDDs
   (sequential reads are fine; spinning-up disks adds a short delay on first access).
 - **Browser playback** needs proxies (HEVC/AV1/Opus); proxies cost CPU time on first view and cache space.
@@ -290,11 +386,12 @@ implementation of the tag format. The web UI is plain server-rendered/static HTM
 | Phase | Scope | Result |
 |---|---|---|
 | **1. Server + web UI** (Unraid) | `clipstudio-cloud` container: storage layout, SQLite, tag probing, upload/list/stream/thumb/proxy API, login + users, gallery with filters, clip detail + player, sharing, devices/tokens, storage page; Caddy + compose; upload smoke test via script | clips can be uploaded and viewed/shared in the browser; credentials work |
-| **2. App cloud mode** | settings + token, upload queue with verify/retention, cloud library list merged with pending uploads, thumbnails from server, streaming playback, cache-on-play, export from cloud, rename/delete, "Upload all local clips" migration | **cloud-only operation**: each PC clips → clip lands on Unraid → all devices see it in ClipStudio; local disk only holds staging/cache |
-| **3. Polish** | 2FA, soundboard export on the web, device filter, share analytics, mobile-friendly PWA, optional chunked uploads, optional per-clip encryption | comfortable day-to-day use and sharing |
+| **2. App two-medium library** | settings + token, upload queue with verification, **merged local+cloud list with presence badges and Presence/device filters**, thumbnails from server, streaming playback, cache-on-play, export from either medium, retention policies + pins + "Free up local space…", two-medium rename and delete actions (tombstones), "Upload all local clips" | **hybrid operation**: each PC clips → local replica stays per policy → cloud replica appears on every device; strict cloud-only is just "evict after upload" |
+| **3. Polish** | 2FA, soundboard export on the web, share analytics, mobile-friendly PWA, optional chunked uploads, optional per-clip encryption, replica/presence reporting from devices to the web UI | comfortable day-to-day use and sharing |
 
 Phase 1 can be built and tested independently of the desktop app; phase 2 is the bigger app change (library source
-abstraction + upload queue). Nothing in the current local-first app breaks while this is developed.
+abstraction, merged view, upload queue, retention worker). Nothing in the current local-first app breaks while this is
+developed, and no existing clip has to be moved or deleted.
 
 ---
 
@@ -305,8 +402,8 @@ abstraction + upload queue). Nothing in the current local-first app breaks while
    Is `clipstudio`/`appdata` share naming OK (array share with cache: yes)?
 2. **LAN URL:** should PCs use `http://<unraid-ip>:8080` directly for uploads/streaming (fastest, no hairpin NAT) and
    the domain only for the web/external access?
-3. **Local retention default:** 0 days (pure cloud-only: delete right after verified upload) – or a few days on the
-   recording PC? Cache-on-play limit (e.g. 10 GB)?
+3. **Local retention default per device:** "keep everything" on the main gaming PC / archive, and what for the other
+   PCs (last N days, N GB LRU, or cloud-only)? Cache-on-play limit (e.g. 10 GB)? (Can be changed per device at any time.)
 4. **Users:** just one admin account, or logins for friends/family? (affects registration UI / roles)
 5. **Backup of the clip share:** Unraid parity only, or an additional copy/offsite target for the clip share?
 6. **Proxy transcoding:** is CPU transcoding in the container fine (previews cached), or is there a GPU/iGPU in the

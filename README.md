@@ -96,7 +96,7 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 ## Ideas / future
 
-- **ClipStudio Cloud (cloud-only library on Unraid)** – a Docker stack (`clipstudio-cloud` + Caddy) for the Unraid server: every PC uploads its finished master MKVs, clips live cloud-only on the array, all devices browse one bundled library and stream from the LAN, and a web interface with login offers gallery, filters, browser player, device tokens and share links. The architecture plan (components, Unraid shares, clip lifecycle, API sketch, credentials/security model, app work packages, risks, roadmap) is in [`docs/cloud-sync.md`](docs/cloud-sync.md).
+- **ClipStudio Cloud – two-medium library (PC + Unraid)** – a Docker stack (`clipstudio-cloud` + Caddy) for the Unraid server: clips live on two media as replicas of the same immutable MKVs – the local library of each PC and the cloud library on the Unraid array. The app shows the merged view with presence badges ("This PC", "Cloud", "Only on this PC", "Cloud only"), filters by presence/device, streams from local, cache or LAN/cloud and keeps whatever the device's retention policy allows locally ("keep everything", "last N days", "up to N GB", or strict "cloud-only" = evict after verified upload). The web interface with login shows all cloud clips of all devices bundled (gallery, filters, browser player via on-demand H.264/AAC proxy, download, device tokens, share links). Architecture plan, Unraid shares, clip lifecycle with deletion/tombstone rules, API sketch, credentials/security model, app work packages, risks and roadmap: [`docs/cloud-sync.md`](docs/cloud-sync.md).
 
 ## Safety notes
 
