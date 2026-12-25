@@ -418,7 +418,7 @@ internal sealed class SetupAssistantForm : Form
         AddCardLabel(soundCard, "CLIP SOUND (WHEN CLIPPING)", 18, 12, 500, 18, Theme.FontSection, Theme.TextMuted);
         _soundToggle = new ToggleSwitch { BackColor = Theme.Card, Checked = _settings.ClipSoundEnabled, Bounds = new Rectangle(Theme.S(soundCard, 18), Theme.S(soundCard, 48), Theme.S(soundCard, 36), Theme.S(soundCard, 20)) };
         soundCard.Controls.Add(_soundToggle);
-        AddCardLabel(soundCard, "Play a short confirmation sound when saving (built-in pop or custom file – selectable later in Settings)", 64, 44, 630, 26, Theme.FontSmall, Theme.Text);
+        AddCardLabel(soundCard, "Play a short confirmation sound when saving (built-in pop or custom file)", 64, 44, 630, 26, Theme.FontSmall, Theme.Text);
         AddCardLabel(soundCard, "Volume", 18, 86, 84, 22, Theme.FontSmall, Theme.TextMuted);
         _soundVolume = new GainSlider { BackColor = Theme.Card, AccentColor = Theme.Accent, Minimum = 0, Maximum = 100, Bounds = new Rectangle(Theme.S(soundCard, 108), Theme.S(soundCard, 86), Theme.S(soundCard, 280), Theme.S(soundCard, 22)) };
         _soundVolume.SetValueSilent(_settings.ClipSoundVolume);
