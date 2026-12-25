@@ -94,6 +94,10 @@ dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --
 
 `installer\ClipStudio.iss` is an Inno Setup script that installs the published `dist\ClipStudio\*` files into the program folder (default `C:\Program Files\ClipStudio`), creates Start Menu/desktop shortcuts and optionally launches ClipStudio after installation. The data folder is chosen on first start (setup assistant), not by the installer. Uninstalling removes only the program files.
 
+## Ideas / future
+
+- **Cloud sync companion container** – a small Docker service that syncs the `clips\` folder with your own cloud (S3-compatible storage, NAS volume, Nextcloud/WebDAV), keeps a tag-derived index, serves a web gallery with the same filters plus share links, and can later sync clips two-way between PCs or act as a streaming source. The idea, options (plain file sync vs. tag-aware container vs. built-in upload vs. cloud-first library), architecture sketch and a phased roadmap are described in [`docs/cloud-sync.md`](docs/cloud-sync.md).
+
 ## Safety notes
 
 - The Clip Buffer and Continuous Recording are fully passive capture: ClipStudio never plays audio itself, except the optional short clip sound, which is muted out of the PC Audio track.
