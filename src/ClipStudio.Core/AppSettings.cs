@@ -3,10 +3,16 @@ using System.Text.Json.Serialization;
 
 namespace ClipStudio.Core;
 
+/// <summary>
+/// Programmeinstellungen. Liegen im Datenordner (config\settings.json), nicht im Installationsordner.
+/// Clip-Metadaten liegen ausschließlich in den MKVs; die Bibliothek wird daraus neu aufgebaut.
+/// </summary>
 public sealed class AppSettings
 {
-    public string OutputDirectory { get; set; } = string.Empty;
-    public int ClipLengthSeconds { get; set; } = 300;
+    public int SchemaVersion { get; set; } = 2;
+    public bool SetupCompleted { get; set; }
+
+    // Audioquellen
     public string? MicDeviceId { get; set; }
     public bool MicEnabled { get; set; } = true;
     public bool DiscordEnabled { get; set; } = true;
@@ -14,9 +20,42 @@ public sealed class AppSettings
     public int MicGain { get; set; } = 100;
     public int DiscordGain { get; set; } = 100;
     public int PcGain { get; set; } = 100;
-    public bool CreateMultitrackMkv { get; set; } = true;
-    public bool SaveStemWavs { get; set; }
-    public List<ClipHistoryEntry> RecentClips { get; set; } = [];
+
+    // Video / Qualität / Puffer
+    public VideoSettings Video { get; set; } = new();
+    public int ClipLengthSeconds { get; set; } = 300;
+
+    // Hotkey (Win32: MOD_ALT=1, MOD_CONTROL=2, MOD_SHIFT=4, MOD_WIN=8; Key = virtueller Tastencode)
+    public uint HotkeyModifiers { get; set; } = 0;
+    public uint HotkeyKey { get; set; } = 0x78; // F9
+
+    // Clip-Sound
+    public bool ClipSoundEnabled { get; set; } = true;
+    public string ClipSoundPath { get; set; } = string.Empty; // leer = eingebauter Sound
+    public int ClipSoundVolume { get; set; } = 35;
+
+    // Overlay
+    public bool OverlayEnabled { get; set; } = false;
+    public string OverlayText { get; set; } = "Clipped!";
+
+    public bool AutostartWithWindows { get; set; } = false;
+
+    // Zuletzt verwendeter Medal-Ordner (Import)
+    public string? LastMedalFolder { get; set; }
+
+    [JsonIgnore]
+    public AudioCodecKind AudioCodec
+    {
+        get => Video.AudioCodec;
+        set => Video.AudioCodec = value;
+    }
+
+    [JsonIgnore]
+    public int AudioBitrateKbps
+    {
+        get => Video.AudioBitrateKbps;
+        set => Video.AudioBitrateKbps = value;
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -27,10 +66,9 @@ public sealed class AppSettings
 
     public static AppSettings CreateDefault()
     {
-        return new AppSettings
-        {
-            OutputDirectory = AppPaths.DefaultOutputDir
-        };
+        var s = new AppSettings();
+        s.Normalize();
+        return s;
     }
 
     public static AppSettings Load()
@@ -50,9 +88,7 @@ public sealed class AppSettings
             try
             {
                 if (File.Exists(AppPaths.SettingsFile))
-                {
                     File.Copy(AppPaths.SettingsFile, AppPaths.SettingsFile + ".defekt", overwrite: true);
-                }
             }
             catch { /* egal */ }
             return CreateDefault();
@@ -61,21 +97,21 @@ public sealed class AppSettings
 
     public void Normalize()
     {
-        if (string.IsNullOrWhiteSpace(OutputDirectory))
-        {
-            OutputDirectory = AppPaths.DefaultOutputDir;
-        }
-        if (ClipLengthSeconds <= 0) ClipLengthSeconds = 300;
-        ClipLengthSeconds = Math.Clamp(ClipLengthSeconds, 1, 7200);
         MicGain = Math.Clamp(MicGain, 0, 200);
         DiscordGain = Math.Clamp(DiscordGain, 0, 200);
         PcGain = Math.Clamp(PcGain, 0, 200);
-        RecentClips ??= [];
-        if (RecentClips.Count > 40) RecentClips = RecentClips.Take(40).ToList();
-        foreach (var c in RecentClips)
-        {
-            c.StemWavPaths ??= [];
-        }
+
+        ClipLengthSeconds = Math.Clamp(ClipLengthSeconds, 1, 7200);
+        Video ??= new VideoSettings();
+        Video.Normalize();
+        Video.ClipLengthSeconds = ClipLengthSeconds;
+
+        if (HotkeyKey == 0) HotkeyKey = 0x78;
+        HotkeyModifiers &= 0x000F;
+        ClipSoundVolume = Math.Clamp(ClipSoundVolume, 0, 100);
+        ClipSoundPath ??= string.Empty;
+        if (string.IsNullOrWhiteSpace(OverlayText)) OverlayText = "Clipped!";
+        if (OverlayText.Length > 40) OverlayText = OverlayText[..40];
     }
 
     public void Save()
@@ -93,53 +129,5 @@ public sealed class AppSettings
         {
             Log.Warn("Einstellungen konnten nicht gespeichert werden.", ex);
         }
-    }
-}
-
-public sealed class ClipHistoryEntry
-{
-    public string FolderPath { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
-    public DateTimeOffset StartedAt { get; set; }
-    public double DurationSeconds { get; set; }
-    public string? MixWavPath { get; set; }
-    public string? MultiTrackMkvPath { get; set; }
-    public string[] StemWavPaths { get; set; } = [];
-    public long SizeBytes { get; set; }
-    public bool MultiTrackAvailable { get; set; }
-    public string? Warning { get; set; }
-
-    public static ClipHistoryEntry FromResult(ClipResult r)
-    {
-        return new ClipHistoryEntry
-        {
-            FolderPath = r.FolderPath,
-            Title = r.Title,
-            StartedAt = r.StartedAt,
-            DurationSeconds = r.DurationSeconds,
-            MixWavPath = r.MixWavPath,
-            MultiTrackMkvPath = r.MultiTrackMkvPath,
-            StemWavPaths = r.StemWavPaths.ToArray(),
-            SizeBytes = r.SizeBytes,
-            MultiTrackAvailable = r.MultiTrackAvailable,
-            Warning = r.Warning
-        };
-    }
-
-    public ClipResult ToResult()
-    {
-        return new ClipResult
-        {
-            FolderPath = FolderPath,
-            Title = Title,
-            StartedAt = StartedAt,
-            DurationSeconds = DurationSeconds,
-            MixWavPath = MixWavPath,
-            MultiTrackMkvPath = MultiTrackMkvPath,
-            StemWavPaths = StemWavPaths,
-            SizeBytes = SizeBytes,
-            MultiTrackAvailable = MultiTrackAvailable,
-            Warning = Warning
-        };
     }
 }

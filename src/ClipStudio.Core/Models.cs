@@ -19,8 +19,8 @@ public static class AudioConst
     public const long MinClipFrames = 24000;
 
     public static readonly string[] TrackDisplayNames = ["Mikrofon", "Discord", "PC-Audio"];
+    public static readonly string[] AudioTrackTitles = ["Mix", "Mikrofon", "Discord", "PC-Audio"];
     public static readonly string[] StemFileNames = ["mikrofon.wav", "discord.wav", "pc-audio.wav"];
-    public static readonly string[] MkvTrackTitles = ["Mix", "Mikrofon", "Discord", "PC-Audio"];
 }
 
 public sealed class CaptureOptions
@@ -40,10 +40,14 @@ public sealed class CaptureOptions
 
 public sealed class OutputOptions
 {
+    /// <summary>Zielordner für die fertigen Master-MKVs (Bibliotheks-Clips-Ordner).</summary>
     public string OutputDirectory { get; set; } = string.Empty;
-    public bool CreateMultitrackMkv { get; set; } = true;
-    public bool SaveStemWavs { get; set; }
     public string? FfmpegPath { get; set; }
+    public string? FfprobePath { get; set; }
+    public AudioCodecKind AudioCodec { get; set; } = AudioCodecKind.Opus;
+    public int AudioBitrateKbps { get; set; } = 128;
+    public bool CreateMultitrackMkv { get; set; } = true; // Kompatibilität/ignoriert
+    public bool SaveStemWavs { get; set; } // Kompatibilität/ignoriert
 }
 
 public sealed record DiscordProcessInfo(int Pid, string ProcessName, string DisplayName, DateTime? StartTime);
@@ -51,14 +55,17 @@ public sealed record DiscordProcessInfo(int Pid, string ProcessName, string Disp
 public sealed class ClipResult
 {
     public required string FolderPath { get; init; }
+    public required string MkvPath { get; init; }
     public required string Title { get; init; }
+    public required string Id { get; init; }
     public required DateTimeOffset StartedAt { get; init; }
     public double DurationSeconds { get; init; }
-    public string? MixWavPath { get; init; }
-    public string? MultiTrackMkvPath { get; init; }
-    public string[] StemWavPaths { get; init; } = [];
     public long SizeBytes { get; init; }
-    public bool MultiTrackAvailable { get; init; }
+    public int VideoTrackCount { get; init; }
+    public int AudioTrackCount { get; init; }
+    public string Mode { get; init; } = "replay";
+    public string Source { get; init; } = "clipstudio";
+    public string Monitors { get; init; } = string.Empty;
     public string? Warning { get; init; }
     public float MixScale { get; init; } = 1f;
 }
@@ -66,6 +73,7 @@ public sealed class ClipResult
 public sealed class LiveStatus
 {
     public bool IsRunning { get; init; }
+    public bool IsContinuous { get; init; }
     public long RecordedFrames { get; init; }
     public long CurrentClipElapsedFrames { get; init; }
     public long CurrentClipLengthFrames { get; init; }
@@ -74,6 +82,8 @@ public sealed class LiveStatus
     public int CompletedClips { get; init; }
     public int PendingFinalizations { get; init; }
     public int? DiscordPid { get; init; }
+    public long RamBytes { get; init; }
+    public int VideoTrackCount { get; init; }
 }
 
 public enum EngineNoticeLevel

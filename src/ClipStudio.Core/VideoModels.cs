@@ -74,6 +74,24 @@ public sealed class VideoSettings
     public int AudioBitrateKbps { get; set; } = 128;
     public int ClipLengthSeconds { get; set; } = 300;
 
+    public void Normalize()
+    {
+        MonitorIndices ??= [];
+        MonitorIndices = MonitorIndices.Distinct().OrderBy(i => i).ToList();
+        Fps = Math.Clamp(Fps, 15, 120);
+        GopSeconds = Math.Clamp(GopSeconds, 1, 10);
+        CustomBitrateMbps = Math.Clamp(CustomBitrateMbps, 1, 100);
+        VideoRamBudgetMb = Math.Clamp(VideoRamBudgetMb, 256, 32768);
+        AudioBitrateKbps = Math.Clamp(AudioBitrateKbps, 48, 512);
+        ClipLengthSeconds = Math.Clamp(ClipLengthSeconds, 1, 7200);
+        Scale = Scale switch
+        {
+            >= 0.875 => 1.0,
+            >= 0.625 => 0.75,
+            _ => 0.5
+        };
+    }
+
     public VideoSettings Clone()
     {
         return new VideoSettings

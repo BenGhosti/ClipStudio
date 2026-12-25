@@ -4,152 +4,222 @@ using System.Globalization;
 namespace ClipStudio.Core;
 
 /// <summary>
-/// Erzeugt aus den Rohspuren eines Clips die fertigen Dateien:
-/// Mix-WAV (48 kHz, 16 Bit, Stereo), optional Mehrspur-MKV (FLAC) und optionale Einzelspuren (WAV).
+/// Erzeugt aus Audio-Chunks + optionalen Video-Snapshots genau eine Master-MKV:
+/// n Videospuren (Stream-Copy) + 4 Audiospuren (Mix, Mikrofon, Discord, PC-Audio) + Metadaten-Tags.
+/// Es werden keine WAV-Dateien oder Sidecar-JSONs in der Bibliothek abgelegt.
 /// </summary>
 internal static class ClipFinalizer
 {
     private const int BlockFrames = 32768;
     private const float PeakLimit = 0.985f;
 
-    public static async Task<ClipResult> FinalizeAsync(ClipSaveJob job, OutputOptions options, float[] gains, string? ffmpegPath)
+    public static async Task<ClipResult> FinalizeAsync(ClipSaveJob job, string clipsDirectory, float[] gains, OutputOptions options, string ffmpegPath)
     {
         long clipFrames = job.TotalFrames;
         if (clipFrames <= 0) throw new InvalidOperationException("Clip ist leer.");
+        if (string.IsNullOrWhiteSpace(ffmpegPath) || !File.Exists(ffmpegPath))
+            throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird zum Schreiben der Master-MKV benötigt).");
 
-        string outputRoot = options.OutputDirectory;
-        Directory.CreateDirectory(outputRoot);
-
-        string baseName = "Clip_" + job.ClipStartLocal.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
-        string folder = GetUniqueFolderPath(outputRoot, baseName);
-        string folderName = Path.GetFileName(folder);
-        Directory.CreateDirectory(folder);
-
-        bool wantMkvOption = options.CreateMultitrackMkv;
-        string? ffmpeg = null;
-        if (wantMkvOption)
-        {
-            ffmpeg = !string.IsNullOrWhiteSpace(ffmpegPath) && File.Exists(ffmpegPath)
-                ? ffmpegPath
-                : FfmpegLocator.Find();
-        }
-        bool wantMkv = wantMkvOption && !string.IsNullOrWhiteSpace(ffmpeg) && File.Exists(ffmpeg);
-        bool saveStems = options.SaveStemWavs;
-        bool deliverStems = saveStems || !wantMkv;
-
-        string finalStemDir = Path.Combine(folder, "spuren");
-        string tmpStemDir = Path.Combine(job.TempDir, "mkv_stems");
-        string stemDir = deliverStems ? finalStemDir : tmpStemDir;
-        string[] stemPaths = new string[3];
-        for (int i = 0; i < 3; i++)
-        {
-            stemPaths[i] = Path.Combine(stemDir, AudioConst.StemFileNames[i]);
-        }
-
-        string mixPath = Path.Combine(folder, folderName + "_mix.wav");
-        string mkvPath = Path.Combine(folder, folderName + "_mehrspur.mkv");
+        Directory.CreateDirectory(clipsDirectory);
+        string tempDir = job.TempDir;
+        Directory.CreateDirectory(tempDir);
+        string? tempOutput = null;
+        string? finalPath = null;
 
         try
         {
+            // 1. Audio: Mix + 3 Rohspuren als temporäre WAVs im Arbeitsordner.
             float peak = ComputeMixPeak(job, gains);
             float scale = peak > PeakLimit ? PeakLimit / peak : 1f;
+            string mixWav = Path.Combine(tempDir, "mix.wav");
+            string[] stemWavs =
+            [
+                Path.Combine(tempDir, "mic.wav"),
+                Path.Combine(tempDir, "discord.wav"),
+                Path.Combine(tempDir, "pc.wav")
+            ];
+            WriteAudioWavs(job, gains, scale, mixWav, stemWavs);
 
-            WriteWavFiles(job, gains, scale, mixPath, stemPaths);
+            // 2. Video: TS-Dateien aus den Snapshots schreiben (Daueraufnahme nutzt vorhandene Temp-TS).
+            var videoSnapshots = job.VideoSnapshots.Where(v => v.EndFrame > v.StartFrame).ToList();
+            var videoPaths = new List<string>();
+            var videoSnapshotsUsed = new List<VideoClipSnapshot>();
+            for (int i = 0; i < videoSnapshots.Count; i++)
+            {
+                var snap = videoSnapshots[i];
+                string? tsPath = null;
+                if (!string.IsNullOrWhiteSpace(snap.TempTsFilePath) && File.Exists(snap.TempTsFilePath) && new FileInfo(snap.TempTsFilePath).Length > 0)
+                {
+                    tsPath = snap.TempTsFilePath;
+                }
+                else if (snap.GopData.Count > 0)
+                {
+                    tsPath = Path.Combine(tempDir, $"video_{i}.ts");
+                    using var fs = new FileStream(tsPath, FileMode.Create, FileAccess.Write, FileShare.Read, 256 * 1024);
+                    if (snap.PatPmt.Length > 0) fs.Write(snap.PatPmt);
+                    foreach (var g in snap.GopData) fs.Write(g);
+                }
+                if (tsPath != null && new FileInfo(tsPath).Length > 0)
+                {
+                    videoPaths.Add(tsPath);
+                    videoSnapshotsUsed.Add(snap);
+                }
+            }
 
+            bool hadVideoRequested = videoSnapshots.Count > 0;
             string? warning = null;
-            bool mkvOk = false;
-
-            if (wantMkvOption && !wantMkv)
+            if (hadVideoRequested && videoPaths.Count == 0)
             {
-                warning = "FFmpeg nicht gefunden – Mehrspur-MKV übersprungen. Die Spuren wurden als WAV gespeichert.";
+                warning = "Video-Spuren waren leer – Clip wurde nur mit Audio gespeichert.";
             }
 
-            if (wantMkv)
+            // 3. Dateiname + Zielpfad.
+            DateTimeOffset recordedLocal = job.ClipStartOffset;
+            string fileName = ClipNaming.BuildFileName(recordedLocal, job.Title, job.ClipId);
+            finalPath = ClipNaming.GetUniqueFilePath(clipsDirectory, fileName);
+            tempOutput = Path.Combine(clipsDirectory, "." + Path.GetFileName(finalPath) + ".tmp.mkv");
+
+            // 4. FFmpeg-Argumente bauen.
+            var args = new List<string> { "-y", "-hide_banner", "-loglevel", "error", "-nostdin" };
+            int nV = videoPaths.Count;
+            for (int i = 0; i < nV; i++)
             {
-                string tmpMkv = Path.Combine(folder, folderName + ".tmp.mkv");
-                try
+                double deltaSec = (videoSnapshotsUsed[i].StartFrame - job.StartFrame) / (double)AudioConst.SampleRate;
+                if (deltaSec > 0.0005)
                 {
-                    await RunFfmpegAsync(ffmpeg!, mixPath, stemPaths, tmpMkv, folderName).ConfigureAwait(false);
-                    File.Move(tmpMkv, mkvPath);
-                    mkvOk = true;
-                    if (!saveStems) TryDeleteDirectory(tmpStemDir);
+                    args.Add("-itsoffset");
+                    args.Add(deltaSec.ToString("0.###", CultureInfo.InvariantCulture));
                 }
-                catch (Exception ex)
-                {
-                    Log.Error("FFmpeg-Muxing fehlgeschlagen", ex);
-                    TryDeleteFile(tmpMkv);
-                    warning = "Mehrspur-MKV fehlgeschlagen (" + FirstLine(ex.Message) + "). Die Spuren liegen als WAV-Dateien vor.";
-                    if (!saveStems)
-                    {
-                        try
-                        {
-                            Directory.CreateDirectory(finalStemDir);
-                            foreach (var stem in stemPaths)
-                            {
-                                string dest = Path.Combine(finalStemDir, Path.GetFileName(stem));
-                                if (File.Exists(stem)) File.Move(stem, dest, overwrite: true);
-                            }
-                            deliverStems = true;
-                        }
-                        catch (Exception moveEx)
-                        {
-                            Log.Error("Spuren konnten nach MKV-Fehler nicht verschoben werden", moveEx);
-                        }
-                        TryDeleteDirectory(tmpStemDir);
-                    }
-                }
+                args.AddRange(["-i", videoPaths[i]]);
+            }
+            string[] audioPaths = [mixWav, stemWavs[0], stemWavs[1], stemWavs[2]];
+            foreach (var p in audioPaths) args.AddRange(["-i", p]);
+
+            for (int i = 0; i < nV; i++) args.AddRange(["-map", $"{i}:v:0"]);
+            for (int a = 0; a < 4; a++) args.AddRange(["-map", $"{nV + a}:a:0"]);
+
+            if (nV > 0) args.AddRange(["-c:v", "copy"]);
+
+            switch (options.AudioCodec)
+            {
+                case AudioCodecKind.Aac:
+                    args.AddRange(["-c:a", "aac", "-b:a", $"{Math.Clamp(options.AudioBitrateKbps, 64, 512)}k"]);
+                    break;
+                case AudioCodecKind.Flac:
+                    args.AddRange(["-c:a", "flac", "-compression_level", "5"]);
+                    break;
+                default:
+                    args.AddRange(["-c:a", "libopus", "-b:a", $"{Math.Clamp(options.AudioBitrateKbps, 48, 512)}k", "-vbr", "on"]);
+                    break;
             }
 
-            List<string> deliveredStems = [];
-            if (deliverStems && Directory.Exists(finalStemDir))
+            args.AddRange(["-map_metadata", "-1", "-map_chapters", "-1", "-max_muxing_queue_size", "4096"]);
+
+            // Stream-Titel
+            for (int i = 0; i < nV; i++)
             {
-                foreach (var name in AudioConst.StemFileNames)
-                {
-                    string p = Path.Combine(finalStemDir, name);
-                    if (File.Exists(p)) deliveredStems.Add(p);
-                }
+                string label = string.IsNullOrWhiteSpace(videoSnapshotsUsed[i].MonitorLabel) ? $"Video {i + 1}" : videoSnapshotsUsed[i].MonitorLabel;
+                args.AddRange([$"-metadata:s:v:{i}", $"title={SanitizeTag(label)}", $"-metadata:s:v:{i}", $"handler_name={SanitizeTag(label)}", $"-metadata:s:v:{i}", "language=deu"]);
+            }
+            for (int a = 0; a < 4; a++)
+            {
+                string label = AudioConst.AudioTrackTitles[a];
+                args.AddRange([$"-metadata:s:a:{a}", $"title={label}", $"-metadata:s:a:{a}", $"handler_name={label}", $"-metadata:s:a:{a}", "language=deu"]);
             }
 
-            long size = GetFolderSize(folder);
+            // Globale Metadaten (Matroska-Tags)
+            string id = string.IsNullOrWhiteSpace(job.ClipId) ? Guid.NewGuid().ToString("N") : job.ClipId;
+            string title = string.IsNullOrWhiteSpace(job.Title) ? "Clip" : job.Title.Trim();
+            DateTimeOffset recordedUtc = recordedLocal.ToUniversalTime();
+            var tags = new Dictionary<string, string>
+            {
+                ["title"] = title,
+                ["date"] = recordedUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+                ["comment"] = $"ClipStudio · {job.Mode} · {(nV == 0 ? "Audio" : string.Join(" + ", videoSnapshotsUsed.Select(v => v.MonitorLabel)))}",
+                ["CLIPSTUDIO_ID"] = id,
+                ["CLIPSTUDIO_SCHEMA"] = "1",
+                ["RECORDED_AT"] = recordedUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture),
+                ["RECORDED_AT_LOCAL"] = recordedLocal.ToString("yyyy-MM-ddTHH:mm:ss.fffzzz", CultureInfo.InvariantCulture),
+                ["TIMEZONE_OFFSET_MIN"] = ((int)recordedLocal.Offset.TotalMinutes).ToString(CultureInfo.InvariantCulture),
+                ["CLIPSTUDIO_DURATION"] = (clipFrames / (double)AudioConst.SampleRate).ToString("0.000", CultureInfo.InvariantCulture),
+                ["CLIPSTUDIO_MODE"] = job.Mode,
+                ["CLIPSTUDIO_SOURCE"] = job.Source,
+                ["CLIPSTUDIO_VIDEO_TRACKS"] = nV.ToString(CultureInfo.InvariantCulture),
+                ["CLIPSTUDIO_MONITORS"] = string.Join("; ", videoSnapshotsUsed.Select(v => v.MonitorLabel)),
+                ["CLIPSTUDIO_VIDEO"] = nV == 0 ? "none" : string.Join("; ", videoSnapshotsUsed.Select(v => $"{v.CodecTag} {v.Width}x{v.Height}@{v.Fps}")),
+                ["CLIPSTUDIO_ENCODER"] = nV == 0 ? "none" : string.Join("; ", videoSnapshotsUsed.Select(v => v.EncoderName)),
+                ["CLIPSTUDIO_AUDIO"] = options.AudioCodec.ToString().ToLowerInvariant(),
+                ["CLIPSTUDIO_AUDIO_TRACKS"] = "4",
+                ["CLIPSTUDIO_AUDIO_BITRATE"] = options.AudioCodec == AudioCodecKind.Flac ? "lossless" : options.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture)
+            };
+            if (videoSnapshotsUsed.Count > 0)
+            {
+                tags["CLIPSTUDIO_VIDEO_RES"] = string.Join("; ", videoSnapshotsUsed.Select(v => $"{v.Width}x{v.Height}"));
+                tags["CLIPSTUDIO_FPS"] = string.Join("; ", videoSnapshotsUsed.Select(v => v.Fps.ToString(CultureInfo.InvariantCulture)));
+                tags["CLIPSTUDIO_VIDEO_BITRATE"] = string.Join("; ", videoSnapshotsUsed.Select(v => v.TargetBitrateMbps.ToString("0.0", CultureInfo.InvariantCulture)));
+            }
+            foreach (var kv in job.ExtraTags)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null) tags[kv.Key] = kv.Value;
+            }
+            foreach (var kv in tags)
+            {
+                args.AddRange(["-metadata", $"{kv.Key}={SanitizeTag(kv.Value)}"]);
+            }
+
+            args.AddRange(["-f", "matroska", tempOutput]);
+            await RunFfmpegAsync(ffmpegPath, args, "Muxen der Master-MKV").ConfigureAwait(false);
+            if (!File.Exists(tempOutput) || new FileInfo(tempOutput).Length == 0) throw new InvalidOperationException("FFmpeg hat keine Ausgabedatei erzeugt.");
+            File.Move(tempOutput, finalPath);
+            tempOutput = null;
+
+            long size = new FileInfo(finalPath).Length;
+            DateTimeOffset started = recordedLocal;
+            string monitors = string.Join(" + ", videoSnapshotsUsed.Select(v => v.MonitorLabel).Where(s => !string.IsNullOrWhiteSpace(s)));
+            int videoTracks = videoSnapshotsUsed.Count;
 
             return new ClipResult
             {
-                FolderPath = folder,
-                Title = folderName,
-                StartedAt = job.ClipStartOffset,
+                FolderPath = clipsDirectory,
+                MkvPath = finalPath,
+                Title = title,
+                Id = id,
+                StartedAt = started,
                 DurationSeconds = clipFrames / (double)AudioConst.SampleRate,
-                MixWavPath = File.Exists(mixPath) ? mixPath : null,
-                MultiTrackMkvPath = mkvOk ? mkvPath : null,
-                StemWavPaths = deliveredStems.ToArray(),
                 SizeBytes = size,
-                MultiTrackAvailable = mkvOk,
+                VideoTrackCount = videoTracks,
+                AudioTrackCount = 4,
+                Mode = job.Mode,
+                Source = job.Source,
+                Monitors = monitors,
                 Warning = warning,
                 MixScale = scale
             };
         }
         catch
         {
-            TryDeleteDirectory(folder);
+            try { if (tempOutput != null && File.Exists(tempOutput)) File.Delete(tempOutput); } catch { /* egal */ }
+            try { if (finalPath != null && File.Exists(finalPath)) File.Delete(finalPath); } catch { /* egal */ }
             throw;
         }
+    }
+
+    private static string SanitizeTag(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value.Replace("\r", " ").Replace("\n", " ").Trim();
     }
 
     private static float ComputeMixPeak(ClipSaveJob job, float[] gains)
     {
         float g0 = Gain(gains, 0), g1 = Gain(gains, 1), g2 = Gain(gains, 2);
         long clipFrames = job.TotalFrames;
-        ChunkedRawReader[] readers =
-        [
-            new(job, 0),
-            new(job, 1),
-            new(job, 2)
-        ];
+        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2)];
         try
         {
             float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
             float[] b0 = buffers[0], b1 = buffers[1], b2 = buffers[2];
             float peak = 0f;
-
             for (long pos = 0; pos < clipFrames; pos += BlockFrames)
             {
                 int n = (int)Math.Min(BlockFrames, clipFrames - pos);
@@ -157,7 +227,6 @@ internal static class ClipFinalizer
                 readers[0].ReadFrames(b0, n);
                 readers[1].ReadFrames(b1, n);
                 readers[2].ReadFrames(b2, n);
-
                 for (int i = 0; i < samples; i++)
                 {
                     float m = b0[i] * g0 + b1[i] * g1 + b2[i] * g2;
@@ -173,28 +242,19 @@ internal static class ClipFinalizer
         }
     }
 
-    private static void WriteWavFiles(ClipSaveJob job, float[] gains, float mixScale, string mixPath, string[] stemPaths)
+    private static void WriteAudioWavs(ClipSaveJob job, float[] gains, float mixScale, string mixPath, string[] stemPaths)
     {
         float g0 = Math.Clamp(Gain(gains, 0) * mixScale, 0f, 4f);
         float g1 = Math.Clamp(Gain(gains, 1) * mixScale, 0f, 4f);
         float g2 = Math.Clamp(Gain(gains, 2) * mixScale, 0f, 4f);
         long clipFrames = job.TotalFrames;
 
-        ChunkedRawReader[] readers =
-        [
-            new(job, 0),
-            new(job, 1),
-            new(job, 2)
-        ];
+        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2)];
         Pcm16WavWriter?[] stemWriters = new Pcm16WavWriter?[3];
         Pcm16WavWriter? mixWriter = null;
-
         try
         {
-            for (int t = 0; t < 3; t++)
-            {
-                stemWriters[t] = new Pcm16WavWriter(stemPaths[t]);
-            }
+            for (int t = 0; t < 3; t++) stemWriters[t] = new Pcm16WavWriter(stemPaths[t]);
             mixWriter = new Pcm16WavWriter(mixPath);
 
             float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
@@ -213,31 +273,18 @@ internal static class ClipFinalizer
                 stemWriters[1]!.WriteFloats(b1.AsSpan(0, samples));
                 stemWriters[2]!.WriteFloats(b2.AsSpan(0, samples));
 
-                for (int i = 0; i < samples; i++)
-                {
-                    mix[i] = b0[i] * g0 + b1[i] * g1 + b2[i] * g2;
-                }
+                for (int i = 0; i < samples; i++) mix[i] = b0[i] * g0 + b1[i] * g1 + b2[i] * g2;
                 mixWriter.WriteFloats(mix.AsSpan(0, samples));
             }
 
-            for (int t = 0; t < 3; t++)
-            {
-                stemWriters[t]!.Dispose();
-                stemWriters[t] = null;
-            }
+            for (int t = 0; t < 3; t++) { stemWriters[t]!.Dispose(); stemWriters[t] = null; }
             mixWriter.Dispose();
             mixWriter = null;
         }
         finally
         {
-            foreach (var r in readers)
-            {
-                try { r.Dispose(); } catch { /* egal */ }
-            }
-            for (int t = 0; t < 3; t++)
-            {
-                try { stemWriters[t]?.Dispose(); } catch { /* egal */ }
-            }
+            foreach (var r in readers) { try { r.Dispose(); } catch { /* egal */ } }
+            for (int t = 0; t < 3; t++) { try { stemWriters[t]?.Dispose(); } catch { /* egal */ } }
             try { mixWriter?.Dispose(); } catch { /* egal */ }
         }
     }
@@ -250,39 +297,20 @@ internal static class ClipFinalizer
         return Math.Min(g, 4f);
     }
 
-    private static async Task RunFfmpegAsync(string ffmpegPath, string mixPath, string[] stemPaths, string outputPath, string title)
+    internal static async Task RunFfmpegAsync(string ffmpegPath, List<string> args, string purpose)
     {
         var psi = new ProcessStartInfo(ffmpegPath)
         {
             UseShellExecute = false,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
-            CreateNoWindow = true,
-            WorkingDirectory = Path.GetDirectoryName(outputPath) ?? Path.GetTempPath()
+            CreateNoWindow = true
         };
-
-        void Add(params string[] args)
-        {
-            foreach (var a in args) psi.ArgumentList.Add(a);
-        }
-
-        Add("-y", "-hide_banner", "-loglevel", "error", "-nostdin");
-        Add("-i", mixPath);
-        foreach (var stem in stemPaths) Add("-i", stem);
-        Add("-map", "0:a:0", "-map", "1:a:0", "-map", "2:a:0", "-map", "3:a:0", "-map_metadata", "-1");
-        Add("-c:a", "flac", "-compression_level", "5");
-        for (int i = 0; i < AudioConst.MkvTrackTitles.Length; i++)
-        {
-            Add($"-metadata:s:a:{i}", $"title={AudioConst.MkvTrackTitles[i]}");
-            Add($"-metadata:s:a:{i}", $"handler_name={AudioConst.MkvTrackTitles[i]}");
-        }
-        Add("-metadata", $"title={title}");
-        Add(outputPath);
-
+        foreach (var a in args) psi.ArgumentList.Add(a);
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException("FFmpeg konnte nicht gestartet werden.");
         var errTask = proc.StandardError.ReadToEndAsync();
         var outTask = proc.StandardOutput.ReadToEndAsync();
-        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
         try
         {
             await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
@@ -290,81 +318,14 @@ internal static class ClipFinalizer
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* egal */ }
-            throw new TimeoutException("FFmpeg hat zu lange gebraucht.");
+            throw new TimeoutException("FFmpeg hat zu lange gebraucht (" + purpose + ").");
         }
-
         string err = (await errTask.ConfigureAwait(false)).Trim();
         _ = await outTask.ConfigureAwait(false);
         if (proc.ExitCode != 0)
         {
-            if (err.Length > 600) err = err[^600..];
-            throw new InvalidOperationException($"FFmpeg Exitcode {proc.ExitCode}: {err}");
-        }
-        var info = new FileInfo(outputPath);
-        if (!info.Exists || info.Length == 0)
-        {
-            throw new InvalidOperationException("FFmpeg hat keine Ausgabedatei erzeugt.");
-        }
-    }
-
-    private static string FirstLine(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return "unbekannter Fehler";
-        int idx = text.IndexOfAny(['\r', '\n']);
-        string line = idx >= 0 ? text[..idx] : text;
-        return line.Length > 180 ? line[..180] + "…" : line;
-    }
-
-    private static string GetUniqueFolderPath(string root, string baseName)
-    {
-        string candidate = Path.Combine(root, baseName);
-        if (!Directory.Exists(candidate) && !File.Exists(candidate)) return candidate;
-        for (int i = 2; i < 10000; i++)
-        {
-            candidate = Path.Combine(root, $"{baseName}_{i}");
-            if (!Directory.Exists(candidate) && !File.Exists(candidate)) return candidate;
-        }
-        return Path.Combine(root, baseName + "_" + Guid.NewGuid().ToString("N")[..6]);
-    }
-
-    private static long GetFolderSize(string folder)
-    {
-        long total = 0;
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
-            {
-                try { total += new FileInfo(file).Length; } catch { /* egal */ }
-            }
-        }
-        catch
-        {
-            // egal
-        }
-        return total;
-    }
-
-    private static void TryDeleteDirectory(string path)
-    {
-        try
-        {
-            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("Ordner konnte nicht gelöscht werden: " + path, ex);
-        }
-    }
-
-    private static void TryDeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path)) File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            Log.Warn("Datei konnte nicht gelöscht werden: " + path, ex);
+            if (err.Length > 1200) err = err[^1200..];
+            throw new InvalidOperationException($"FFmpeg-Fehler ({purpose}, Exit {proc.ExitCode}): {err}");
         }
     }
 }

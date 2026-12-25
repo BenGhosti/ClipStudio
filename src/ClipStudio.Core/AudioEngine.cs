@@ -37,6 +37,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     private string _sessionWorkDir = string.Empty;
     private OutputOptions _outputOptions = new();
     private CaptureOptions _captureOptions = new();
+    private CaptureMode _captureMode = CaptureMode.Replay;
+    private readonly List<VideoCaptureTrack> _videoTracks = [];
+    private long _pcSuppressUntilQpc;
 
     private int _chunkCounter;
     private int _saveCounter;
@@ -128,7 +131,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         return result;
     }
 
-    public async Task StartAsync(CaptureOptions capture, OutputOptions output, CancellationToken ct = default)
+    public Task StartAsync(CaptureOptions capture, OutputOptions output, CancellationToken ct = default)
+        => StartAsync(capture, output, null, CaptureMode.Replay, ct);
+
+    public async Task StartAsync(CaptureOptions capture, OutputOptions output, VideoSettings? video, CaptureMode mode, CancellationToken ct = default)
     {
         await _lifecycleGate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -145,10 +151,26 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             var outOpt = new OutputOptions
             {
                 OutputDirectory = Path.GetFullPath(output.OutputDirectory),
-                CreateMultitrackMkv = output.CreateMultitrackMkv,
-                SaveStemWavs = output.SaveStemWavs,
-                FfmpegPath = output.FfmpegPath
+                FfmpegPath = output.FfmpegPath,
+                FfprobePath = output.FfprobePath,
+                AudioCodec = output.AudioCodec,
+                AudioBitrateKbps = output.AudioBitrateKbps
             };
+            VideoSettings? vset = null;
+            if (video != null)
+            {
+                vset = video.Clone();
+                vset.ClipLengthSeconds = Math.Max(1, (int)Math.Round(cap.ClipLengthFrames / (double)AudioConst.SampleRate));
+            }
+
+            // Encoder-Erkennung VOR dem Start der Timeline erledigen (kann beim ersten Mal einige Sekunden dauern).
+            if (vset is { Enabled: true })
+            {
+                string probeFfmpeg = outOpt.FfmpegPath ?? FfmpegLocator.Find() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(probeFfmpeg) || !File.Exists(probeFfmpeg))
+                    throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird für die Videoaufnahme benötigt).");
+                EncoderDetector.Resolve(probeFfmpeg, vset.Codec, vset.EncoderMode);
+            }
 
             string sessionWork = Path.Combine(AppPaths.WorkRoot, "session_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(sessionWork);
@@ -229,6 +251,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _sessionStartLocal = DateTime.Now;
                 _t0 = Stopwatch.GetTimestamp();
                 _discordPid = discordInfo?.Pid;
+                _captureMode = mode == CaptureMode.Continuous ? CaptureMode.Continuous : CaptureMode.Replay;
                 ResetRollingStateLocked();
                 _running = true;
             }
@@ -261,6 +284,13 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _micStream = started.FirstOrDefault(s => s.Track == TrackKind.Mic);
                 _discordStream = started.FirstOrDefault(s => s.Track == TrackKind.Discord);
                 _pcStream = started.FirstOrDefault(s => s.Track == TrackKind.Pc);
+
+                if (vset is { Enabled: true })
+                {
+                    var startedVideo = await StartVideoTracksAsync(vset, _captureMode, sessionWork).ConfigureAwait(false);
+                    _videoTracks.Clear();
+                    _videoTracks.AddRange(startedVideo);
+                }
             }
             catch
             {
@@ -270,7 +300,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 throw;
             }
 
-            Log.Info($"Aufnahme gestartet: Mikrofon={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, PC={(pc != null)}, Cliplänge={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
+            Log.Info($"Aufnahme gestartet: Modus={_captureMode}, Mikrofon={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, PC={(pc != null)}, Video={_videoTracks.Count} Spur(en), Cliplänge={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
             foreach (var w in warnings) EmitNotice(EngineNoticeLevel.Warning, w);
         }
         finally
@@ -284,6 +314,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         lock (_gate)
         {
             _running = false;
+            _videoTracks.Clear();
+            _pcSuppressUntilQpc = 0;
             DiscardAllChunksLocked();
         }
         TryDeleteDir(sessionWork);
@@ -297,6 +329,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         _pendingFinalizations = 0;
         _completedClips = 0;
         _finalizeTasks.Clear();
+        _videoTracks.Clear();
+        _pcSuppressUntilQpc = 0;
         Array.Clear(_meterPeak);
         Array.Clear(_wavePeak);
     }
@@ -320,23 +354,61 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         lock (_gate)
         {
-            if (!_running) return false;
+            if (!_running || _captureMode != CaptureMode.Replay) return false;
 
-            long end = CurrentTimelineFrameLocked();
-            long start = Math.Max(0, end - _clipLengthFrames);
-            if (end - start < AudioConst.MinClipFrames) return false;
+            long press = CurrentTimelineFrameLocked();
+            ClipSaveJob job;
+            long start, end;
+            if (_videoTracks.Count == 0)
+            {
+                end = press;
+                start = Math.Max(0, end - _clipLengthFrames);
+                if (end - start < AudioConst.MinClipFrames) return false;
+                job = CreateSaveJobLocked(start, end);
+                job.Title = "Audio";
+            }
+            else
+            {
+                var snaps = new List<VideoClipSnapshot>();
+                foreach (var track in _videoTracks)
+                {
+                    var snap = track.CreateSnapshot(press);
+                    if (snap == null) return false; // Video noch nicht bereit
+                    snaps.Add(snap);
+                }
+                start = Math.Max(0, snaps.Min(s => s.StartFrame));
+                end = Math.Min(press, snaps.Min(s => s.EndFrame));
+                if (end - start < AudioConst.MinClipFrames) return false;
+                job = CreateSaveJobLocked(start, end);
+                job.VideoSnapshots = snaps;
+                job.Title = ClipNaming.BuildMonitorTitle(snaps.Select(s => s.MonitorLabel));
+            }
 
-            var job = CreateSaveJobLocked(start, end);
+            job.Mode = "replay";
             QueueFinalizeLocked(job, SaveDrainDelayMs);
-            Log.Info($"Replay-Clip angefordert: {(start / (double)AudioConst.SampleRate):F2}s bis {(end / (double)AudioConst.SampleRate):F2}s ({(end - start) / (double)AudioConst.SampleRate:F2}s)");
+            Log.Info($"Replay-Clip angefordert: {(start / (double)AudioConst.SampleRate):F2}s bis {(end / (double)AudioConst.SampleRate):F2}s ({(end - start) / (double)AudioConst.SampleRate:F2}s), Video={job.VideoSnapshots.Count}, Titel='{job.Title}'");
             return true;
         }
+    }
+
+    /// <summary>Blendet die PC-Audio-Aufnahme kurz aus (damit der Clip-Sound nicht in der PC-Spur landet).</summary>
+    public void SuppressPcCapture(double seconds)
+    {
+        long until = Stopwatch.GetTimestamp() + (long)(Math.Clamp(seconds, 0.0, 3.0) * Stopwatch.Frequency);
+        lock (_gate) { _pcSuppressUntilQpc = Math.Max(_pcSuppressUntilQpc, until); }
     }
 
     public LiveStatus GetLiveStatus()
     {
         lock (_gate)
         {
+            long ramBytes = 0;
+            foreach (var chunk in _chunks) ramBytes += chunk.GetMemoryAllocatedBytes();
+            foreach (var vt in _videoTracks)
+            {
+                try { ramBytes += vt.GetStats().Bytes; } catch { /* egal */ }
+            }
+
             if (!_running)
             {
                 return new LiveStatus
@@ -344,7 +416,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     IsRunning = false,
                     CompletedClips = _completedClips,
                     PendingFinalizations = _pendingFinalizations,
-                    DiscordPid = _discordPid
+                    DiscordPid = _discordPid,
+                    RamBytes = ramBytes
                 };
             }
 
@@ -355,15 +428,17 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             return new LiveStatus
             {
                 IsRunning = true,
+                IsContinuous = _captureMode == CaptureMode.Continuous,
                 RecordedFrames = now,
-                // CurrentClipElapsedFrames = aktuell gefüllter Rollpuffer, CurrentClipLengthFrames = Puffergröße.
                 CurrentClipElapsedFrames = buffered,
                 CurrentClipLengthFrames = _clipLengthFrames,
                 NextClipInFrames = Math.Max(0, _clipLengthFrames - buffered),
                 ActiveClipNumber = 0,
                 CompletedClips = _completedClips,
                 PendingFinalizations = _pendingFinalizations,
-                DiscordPid = _discordPid
+                DiscordPid = _discordPid,
+                RamBytes = ramBytes,
+                VideoTrackCount = _videoTracks.Count
             };
         }
     }
@@ -542,16 +617,17 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         await _lifecycleGate.WaitAsync().ConfigureAwait(false);
         try
         {
+            bool continuous;
             lock (_gate)
             {
                 if (!_running) return;
+                continuous = _captureMode == CaptureMode.Continuous;
             }
 
             var streams = new List<CaptureStream?> { _micStream, _discordStream, _pcStream };
             _micStream = null;
             _discordStream = null;
             _pcStream = null;
-
             foreach (var stream in streams)
             {
                 if (stream == null) continue;
@@ -559,22 +635,71 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 catch (Exception ex) { Log.Warn("Stream konnte nicht sauber gestoppt werden", ex); }
             }
 
-            // Letzte Pakete aus den Capture-Threads verarbeiten lassen.
+            // Letzte Audiopakete aus den Capture-Threads verarbeiten lassen.
             await Task.Delay(40).ConfigureAwait(false);
+
+            List<VideoCaptureTrack> videoTracks;
+            lock (_gate)
+            {
+                videoTracks = [.. _videoTracks];
+                _videoTracks.Clear();
+            }
+            foreach (var vt in videoTracks)
+            {
+                try { await vt.StopAsync().ConfigureAwait(false); }
+                catch (Exception ex) { Log.Warn("Video-Track konnte nicht sauber gestoppt werden", ex); }
+            }
 
             Task[] pending;
             lock (_gate)
             {
+                if (continuous)
+                {
+                    long stopFrame = CurrentTimelineFrameLocked();
+                    var snaps = new List<VideoClipSnapshot>();
+                    foreach (var vt in videoTracks)
+                    {
+                        try
+                        {
+                            var snap = vt.CreateSnapshot(stopFrame);
+                            if (snap != null) snaps.Add(snap);
+                        }
+                        catch (Exception ex) { Log.Warn("Video-Snapshot (Daueraufnahme) fehlgeschlagen", ex); }
+                    }
+                    long start = 0, end = stopFrame;
+                    if (snaps.Count > 0)
+                    {
+                        start = Math.Max(0, snaps.Min(s => s.StartFrame));
+                        end = Math.Min(stopFrame, snaps.Min(s => s.EndFrame));
+                    }
+                    if (end - start >= AudioConst.MinClipFrames)
+                    {
+                        var job = CreateSaveJobLocked(start, end);
+                        job.VideoSnapshots = snaps;
+                        job.Mode = "continuous";
+                        job.Title = snaps.Count > 0 ? ClipNaming.BuildMonitorTitle(snaps.Select(s => s.MonitorLabel)) : "Audio";
+                        QueueFinalizeLocked(job, 0);
+                    }
+                    else
+                    {
+                        Log.Warn("Daueraufnahme war zu kurz – kein Clip gespeichert.");
+                    }
+                }
+
                 _running = false;
                 pending = _finalizeTasks.Where(t => !t.IsCompleted).ToArray();
                 _finalizeTasks.Clear();
             }
 
-            // Noch laufende Speicheraufträge (F9) fertigstellen, bevor der Rollpuffer gelöscht wird.
             if (pending.Length > 0)
             {
                 try { await Task.WhenAll(pending).ConfigureAwait(false); }
                 catch (Exception ex) { Log.Error("Fehler beim Warten auf die Clip-Finalisierung", ex); }
+            }
+
+            foreach (var vt in videoTracks)
+            {
+                try { vt.Dispose(); } catch { /* egal */ }
             }
 
             lock (_gate)
@@ -583,12 +708,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             }
 
             string workDir = _sessionWorkDir;
-            if (!string.IsNullOrWhiteSpace(workDir))
-            {
-                TryDeleteDir(workDir);
-            }
+            if (!string.IsNullOrWhiteSpace(workDir)) TryDeleteDir(workDir);
 
-            Log.Info($"Daueraufnahme beendet, gespeicherte Clips: {_completedClips}");
+            Log.Info(continuous ? $"Daueraufnahme beendet, gespeicherte Clips: {_completedClips}" : $"Clip-Puffer beendet, gespeicherte Clips: {_completedClips}");
         }
         finally
         {
@@ -617,9 +739,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             var outOpt = new OutputOptions
             {
                 OutputDirectory = Path.GetFullPath(output.OutputDirectory),
-                CreateMultitrackMkv = output.CreateMultitrackMkv,
-                SaveStemWavs = output.SaveStemWavs,
-                FfmpegPath = output.FfmpegPath
+                FfmpegPath = output.FfmpegPath,
+                FfprobePath = output.FfprobePath,
+                AudioCodec = output.AudioCodec,
+                AudioBitrateKbps = output.AudioBitrateKbps
             };
             string sessionWork = Path.Combine(AppPaths.WorkRoot, "session_synthetic_" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(sessionWork);
@@ -633,6 +756,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _sessionStartLocal = DateTime.Now;
                 _t0 = Stopwatch.GetTimestamp();
                 _discordPid = null;
+                _captureMode = CaptureMode.Replay;
                 ResetRollingStateLocked();
                 _running = true;
             }
@@ -655,13 +779,17 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             foreach (var chunk in _chunks)
             {
                 if (chunk.PinCount > 0) pinned++;
-                foreach (var raw in chunk.RawPaths)
+                if (chunk.MemoryBacked)
                 {
-                    try
+                    bytes += chunk.GetMemoryAllocatedBytes();
+                }
+                else
+                {
+                    foreach (var raw in chunk.RawPaths)
                     {
-                        if (File.Exists(raw)) bytes += new FileInfo(raw).Length;
+                        try { if (File.Exists(raw)) bytes += new FileInfo(raw).Length; }
+                        catch { /* egal */ }
                     }
-                    catch { /* egal */ }
                 }
             }
             return new BufferDebugStats(_chunks.Count, pinned, bytes);
@@ -691,10 +819,74 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
     }
 
+    private async Task<List<VideoCaptureTrack>> StartVideoTracksAsync(VideoSettings video, CaptureMode mode, string sessionWork)
+    {
+        string ffmpeg = _outputOptions.FfmpegPath ?? FfmpegLocator.Find() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(ffmpeg) || !File.Exists(ffmpeg))
+            throw new InvalidOperationException("FFmpeg wurde nicht gefunden (wird für die Videoaufnahme benötigt).");
+        var monitors = DxgiMonitorEnumerator.GetMonitors();
+        var selected = monitors.Where(m => video.MonitorIndices.Contains(m.Index))
+            .OrderBy(m => m.IsPrimary ? 0 : 1).ThenBy(m => m.Index).ToList();
+        if (selected.Count == 0) throw new InvalidOperationException("Video ist aktiviert, aber kein Monitor ausgewählt.");
+        bool continuous = mode == CaptureMode.Continuous;
+        var tasks = selected.Select(mon => StartOneVideoTrackAsync(mon, video, ffmpeg, sessionWork, continuous)).ToList();
+        try
+        {
+            var arr = await Task.WhenAll(tasks).ConfigureAwait(false);
+            return [.. arr];
+        }
+        catch
+        {
+            try { await Task.WhenAll(tasks).ConfigureAwait(false); } catch { /* Fehler bereits behandelt */ }
+            foreach (var t in tasks) if (t.Status == TaskStatus.RanToCompletion) { try { t.Result.Dispose(); } catch { /* egal */ } }
+            throw;
+        }
+    }
+
+    private async Task<VideoCaptureTrack> StartOneVideoTrackAsync(MonitorInfo mon, VideoSettings video, string ffmpeg, string sessionWork, bool continuous)
+    {
+        var (w, h) = QualityAdvisor.GetOutputSize(mon, video.Scale);
+        double mbps = QualityAdvisor.GetBitrateMbps(video.Codec, video.Preset, video.CustomBitrateMbps, w, h, video.Fps);
+        EncoderChoice choice = EncoderDetector.Resolve(ffmpeg, video.Codec, video.EncoderMode);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var track = new VideoCaptureTrack(_t0, mon, video, choice, w, h, mbps, sessionWork, continuous, OnVideoError);
+            try
+            {
+                track.Start(ffmpeg);
+                await track.WaitUntilReadyAsync(15000).ConfigureAwait(false);
+                Log.Info($"Video-Track gestartet: {mon.Label} {w}x{h}@{video.Fps} {choice.Name} {mbps:0.0} Mbit/s (continuous={continuous})");
+                return track;
+            }
+            catch (Exception ex) when (attempt == 0 && video.EncoderMode == EncoderMode.Auto && choice.Hardware)
+            {
+                Log.Warn($"Hardware-Encoder {choice.Name} auf {mon.Label} fehlgeschlagen – Fallback auf Software: {ex.Message}");
+                track.Dispose();
+                choice = EncoderDetector.Resolve(ffmpeg, video.Codec, EncoderMode.Software);
+            }
+            catch
+            {
+                track.Dispose();
+                throw;
+            }
+        }
+        throw new InvalidOperationException("Video konnte nicht gestartet werden.");
+    }
+
+    private void OnVideoError(string message, Exception? ex)
+    {
+        bool running;
+        lock (_gate) running = _running;
+        if (!running) return;
+        Log.Error("Videoaufnahme: " + message, ex);
+        EmitNotice(EngineNoticeLevel.Error, message, ex);
+    }
+
     private void CleanupChunksLocked(long? nowFrame = null)
     {
+        if (_captureMode == CaptureMode.Continuous) return; // Daueraufnahme behält alle Chunks bis zum Stopp
         long now = nowFrame ?? CurrentTimelineFrameLocked();
-        long cutoff = now - _clipLengthFrames;
+        long cutoff = now - (_clipLengthFrames + 15L * AudioConst.SampleRate); // Puffer + Reserve für Video-GOPs
         if (cutoff <= 0) return;
 
         for (int i = _chunks.Count - 1; i >= 0; i--)
@@ -716,7 +908,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         if (_chunkByIndex.TryGetValue(chunkIndex, out var existing)) return existing;
         long start = chunkIndex * ChunkFrames;
-        var chunk = new ClipSegment(++_chunkCounter, start, _sessionStartLocal, _sessionWorkDir)
+        bool memoryBacked = _captureMode != CaptureMode.Continuous;
+        var chunk = new ClipSegment(++_chunkCounter, start, _sessionStartLocal, _sessionWorkDir, memoryBacked, memoryBacked ? ChunkFrames : 0)
         {
             EndFrame = start + ChunkFrames,
             Accepting = true
@@ -792,7 +985,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 ffmpegPath = _outputOptions.FfmpegPath;
             }
 
-            var result = await ClipFinalizer.FinalizeAsync(job, outOpt, gains, ffmpegPath).ConfigureAwait(false);
+            ffmpegPath ??= FfmpegLocator.Find();
+            var result = await ClipFinalizer.FinalizeAsync(job, outOpt.OutputDirectory, gains, outOpt, ffmpegPath ?? string.Empty).ConfigureAwait(false);
 
             lock (_gate)
             {
@@ -854,6 +1048,11 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         {
             if (!_running) return;
             int t = (int)stream.Track;
+            if (t == (int)TrackKind.Pc && _pcSuppressUntilQpc > 0)
+            {
+                if (Stopwatch.GetTimestamp() < _pcSuppressUntilQpc) return;
+                _pcSuppressUntilQpc = 0;
+            }
             if (peak > _meterPeak[t]) _meterPeak[t] = peak;
             if (peak > _wavePeak[t]) _wavePeak[t] = peak;
             RoutePacketLocked(stream.Timeline, qpcPosition, samples, frames);

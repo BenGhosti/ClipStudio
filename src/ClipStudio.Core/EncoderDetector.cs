@@ -165,15 +165,18 @@ public static class EncoderDetector
 
         if (loaded == null)
         {
-            loaded = new Dictionary<string, bool>();
-            foreach (var codec in Enum.GetValues<VideoCodecKind>())
+            var all = Enum.GetValues<VideoCodecKind>().SelectMany(Candidates).Select(c => c.Name).Distinct().ToList();
+            var results = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+            Parallel.ForEach(all, new ParallelOptions { MaxDegreeOfParallelism = 4 }, name =>
             {
-                foreach (var c in Candidates(codec))
-                {
-                    bool ok = TestEncoder(ffmpegPath, c.Name);
-                    loaded[c.Name] = ok;
-                    Log.Info($"Encoder-Test {c.Name}: {(ok ? "OK" : "nicht verfügbar")}");
-                }
+                results[name] = TestEncoder(ffmpegPath, name);
+            });
+            loaded = new Dictionary<string, bool>();
+            foreach (var name in all)
+            {
+                bool ok = results.TryGetValue(name, out bool v) && v;
+                loaded[name] = ok;
+                Log.Info($"Encoder-Test {name}: {(ok ? "OK" : "nicht verfügbar")}");
             }
             try
             {

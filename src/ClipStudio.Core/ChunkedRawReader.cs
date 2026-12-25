@@ -4,8 +4,7 @@ namespace ClipStudio.Core;
 
 /// <summary>
 /// Liest einen Zeitausschnitt (ClipSaveJob) sequenziell aus den Rollpuffer-Chunks einer Spur.
-/// Fehlende Chunks oder noch nicht geschriebene Bereiche werden als Stille (Nullen) geliefert.
-/// Die Chunk-Dateien werden mit FileShare.ReadWrite geöffnet, damit die Aufnahme weiterlaufen kann.
+/// Unterstützt RAM-Chunks (Replay) und Rohdatei-Chunks (Daueraufnahme). Fehlende Bereiche = Stille.
 /// </summary>
 internal sealed class ChunkedRawReader : IDisposable
 {
@@ -13,6 +12,9 @@ internal sealed class ChunkedRawReader : IDisposable
     private readonly int _track;
     private int _sliceIndex = -1;
     private FileStream? _stream;
+    private byte[]? _memory;
+    private long _memoryPos;
+    private long _memoryValid;
     private long _remainingInSlice;
     private long _framesRemaining;
 
@@ -46,9 +48,21 @@ internal sealed class ChunkedRawReader : IDisposable
             }
 
             int want = (int)Math.Min(framesToRead - framesRead, _remainingInSlice);
-            if (_stream != null)
+            int wantBytes = want * AudioConst.BytesPerFrame;
+            var destFloatSlice = dest.Slice(framesRead * AudioConst.Channels, want * AudioConst.Channels);
+
+            if (_memory != null)
             {
-                var bytes = MemoryMarshal.AsBytes(dest.Slice(framesRead * AudioConst.Channels, want * AudioConst.Channels));
+                long avail = Math.Max(0, Math.Min(wantBytes, _memoryValid - _memoryPos));
+                if (avail > 0)
+                {
+                    _memory.AsSpan(checked((int)_memoryPos), (int)avail).CopyTo(MemoryMarshal.AsBytes(destFloatSlice));
+                }
+                _memoryPos += wantBytes;
+            }
+            else if (_stream != null)
+            {
+                var bytes = MemoryMarshal.AsBytes(destFloatSlice);
                 int got = 0;
                 while (got < bytes.Length)
                 {
@@ -60,7 +74,6 @@ internal sealed class ChunkedRawReader : IDisposable
                 }
                 if (got < bytes.Length)
                 {
-                    // Datei endet vorzeitig -> Rest dieses Slice bleibt Stille.
                     _stream.Dispose();
                     _stream = null;
                 }
@@ -79,6 +92,7 @@ internal sealed class ChunkedRawReader : IDisposable
             _stream.Dispose();
             _stream = null;
         }
+        _memory = null;
 
         while (++_sliceIndex < _slices.Count)
         {
@@ -86,21 +100,30 @@ internal sealed class ChunkedRawReader : IDisposable
             _remainingInSlice = slice.Frames;
             if (slice.Chunk != null)
             {
-                string path = slice.Chunk.RawPaths[_track];
-                try
+                long skipBytes = (slice.StartFrame - slice.Chunk.StartFrame) * AudioConst.BytesPerFrame;
+                if (slice.Chunk.MemoryBacked)
                 {
-                    if (File.Exists(path))
-                    {
-                        var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 256 * 1024, FileOptions.SequentialScan);
-                        long skipFrames = slice.StartFrame - slice.Chunk.StartFrame;
-                        if (skipFrames > 0) fs.Seek(skipFrames * AudioConst.BytesPerFrame, SeekOrigin.Begin);
-                        _stream = fs;
-                    }
+                    _memory = slice.Chunk.GetMemoryBuffer(_track);
+                    _memoryValid = slice.Chunk.GetMemoryValidBytes(_track);
+                    _memoryPos = skipBytes;
                 }
-                catch (Exception ex)
+                else
                 {
-                    Log.Warn("Chunk-Datei konnte nicht gelesen werden: " + path, ex);
-                    _stream = null;
+                    string path = slice.Chunk.RawPaths[_track];
+                    try
+                    {
+                        if (File.Exists(path))
+                        {
+                            var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 256 * 1024, FileOptions.SequentialScan);
+                            if (skipBytes > 0) fs.Seek(skipBytes, SeekOrigin.Begin);
+                            _stream = fs;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn("Chunk-Datei konnte nicht gelesen werden: " + path, ex);
+                        _stream = null;
+                    }
                 }
             }
             return true;
@@ -114,5 +137,6 @@ internal sealed class ChunkedRawReader : IDisposable
     {
         _stream?.Dispose();
         _stream = null;
+        _memory = null;
     }
 }
