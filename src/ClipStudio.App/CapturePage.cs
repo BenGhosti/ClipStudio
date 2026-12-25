@@ -424,6 +424,8 @@ internal sealed class CapturePage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
+        // Während des Konstruktors löst Controls.Add bereits Layout aus, bevor alle Karten existieren.
+        if (_videoCard is null || _captureCard is null || _qualityCard is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 4);
         int leftW = Theme.S(this, 384);

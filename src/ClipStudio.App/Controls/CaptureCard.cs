@@ -205,7 +205,8 @@ internal sealed class CaptureCard : RoundedPanel
     protected override void OnLayout(LayoutEventArgs levent)
     {
         base.OnLayout(levent);
-        if (_modeOff is null || _startStop is null) return;
+        // Während des Konstruktors löst Controls.Add bereits Layout aus, bevor alle Buttons existieren.
+        if (_modeOff is null || _modeReplay is null || _modeContinuous is null || _startStop is null || _clipButton is null || _waveform is null) return;
         int pad = Theme.S(this, 20);
         int gap = Theme.S(this, 8);
         int w = Width - pad * 2;

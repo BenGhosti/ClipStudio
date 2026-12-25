@@ -54,7 +54,7 @@ internal sealed class QualityCard : RoundedPanel
         _fpsBox.SetItems(["30 fps", "60 fps"], 1);
         _audioCodecBox.SetItems(["Opus (small)", "AAC (compatible)", "FLAC (lossless)"], 0);
         _audioBitrateBox.SetItems(["96 kbit/s", "128 kbit/s", "160 kbit/s", "192 kbit/s", "256 kbit/s"], 1);
-        _scaleBox.SetItems(["100% (native)", "75%", "50%"], 0);
+        _scaleBox.SetItems(["100%", "75%", "50%"], 0);
 
         Controls.AddRange([_codecBox, _encoderBox, _presetBox, _clipBox, _fpsBox, _audioCodecBox, _audioBitrateBox, _scaleBox, _customBitrate]);
 
@@ -195,7 +195,7 @@ internal sealed class QualityCard : RoundedPanel
         x += Theme.S(this, 90);
         _clipBox.Bounds = new Rectangle(x, y2, Theme.S(this, 106), h); x += Theme.S(this, 106) + Theme.S(this, 10);
         x += Theme.S(this, 28);
-        _fpsBox.Bounds = new Rectangle(x, y2, Theme.S(this, 66), h); x += Theme.S(this, 66) + Theme.S(this, 10);
+        _fpsBox.Bounds = new Rectangle(x, y2, Theme.S(this, 78), h); x += Theme.S(this, 78) + Theme.S(this, 8);
         x += Theme.S(this, 40);
         _audioCodecBox.Bounds = new Rectangle(x, y2, Theme.S(this, 106), h); x += Theme.S(this, 106) + Theme.S(this, 6);
         _audioBitrateBox.Bounds = new Rectangle(x, y2, Theme.S(this, 92), h); x += Theme.S(this, 92) + Theme.S(this, 10);
@@ -231,7 +231,7 @@ internal sealed class QualityCard : RoundedPanel
         DrawLabel(g, "Clip length (F9)", x, y2, Theme.S(this, 112), h);
         x += Theme.S(this, 90) + Theme.S(this, 106) + Theme.S(this, 10);
         DrawLabel(g, "FPS", x, y2, Theme.S(this, 28), h);
-        x += Theme.S(this, 28) + Theme.S(this, 66) + Theme.S(this, 10);
+        x += Theme.S(this, 28) + Theme.S(this, 78) + Theme.S(this, 8);
         DrawLabel(g, "Audio", x, y2, Theme.S(this, 40), h);
         x += Theme.S(this, 40) + Theme.S(this, 106) + Theme.S(this, 6) + Theme.S(this, 92) + Theme.S(this, 10);
         DrawLabel(g, "Scale", x, y2, Theme.S(this, 62), h);

@@ -35,6 +35,8 @@ internal sealed class ExportDialog : Form
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
+            // Height wird im Konstruktor gesetzt, bevor die Controls existieren → Layout ohne Kinder abfangen.
+            if (_toggle is null || _slider is null) return;
             int pad = Theme.S(this, 8);
             _toggle.Location = new Point(Theme.S(this, 28), (Height - _toggle.Height) / 2);
             _slider.Bounds = new Rectangle(Theme.S(this, 242), (Height - Theme.S(this, 22)) / 2, Math.Max(80, Width - Theme.S(this, 242) - Theme.S(this, 64)), Theme.S(this, 22));

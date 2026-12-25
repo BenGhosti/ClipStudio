@@ -1,153 +1,153 @@
 # ClipStudio v2 – Plan
 
-Schlanker Medal-Ersatz, nicht an einen PC gebunden. Nur ein Master-MKV pro Clip, Bibliothek ausschließlich
-aus MKV-Dateien rekonstruierbar, Versionierung über Git.
+A lightweight Medal replacement, not tied to a single PC. One master MKV per clip, library reconstructed
+exclusively from MKV files, versioned with Git.
 
-## 1. Aufnahmemodi (Standard: Aus)
+## 1. Capture modes (default: Off)
 
-| Modus | Verhalten |
+| Mode | Behavior |
 |---|---|
-| **Aus** | Keine Last, kein Puffer, keine Dateien. |
-| **Clip-Puffer (Replay)** | Läuft durchgehend im **RAM-Ring** mit den letzten X Min Y Sek (Standard 5:00). **F9** speichert den Ausschnitt als MKV, Puffer läuft weiter. Keine SSD-Dauerlast. |
-| **Daueraufnahme** | **Genau eine MKV pro Session**, direkt in die Bibliothek geschrieben (crashsicher geflusht, beim nächsten Start ggf. wiederherstellbar). Keine automatische Rotation. |
+| **Off** | No load, no buffer, no files. |
+| **Clip Buffer (Replay)** | Runs continuously in a **RAM ring** holding the last X min Y sec (default 5:00). **F9** saves the excerpt as an MKV; the buffer keeps running. No continuous SSD writes. |
+| **Continuous Recording** | **Exactly one MKV per session**, written directly into the library (crash-safely flushed; recoverable on next start if needed). No automatic rotation. |
 
-Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
+Audio (microphone, Discord, PC audio) and video can be enabled individually.
 
-## 2. Video & Monitore
+## 2. Video & monitors
 
-- **Ein Monitor ODER mehrere Monitore als getrennte Videospuren** in derselben MKV (kein Zusammenschneiden).
-  - 1 Monitor = 1 Videospur; 2 Monitore = 2 Videospuren usw., alle mit gemeinsamer Timeline/Audio synchron.
-  - Jede Videospur hat eigene Auflösung/FPS; Codec/Qualität global; Anzahl gleichzeitiger Spuren wird auf dem
-    Haupt-PC gebenchmarkt (AMF-Limit), UI warnt bei zu vielen/zu großen Monitoren.
-- Hardware zur Laufzeit erkennen/testen: **AMF** (AMD RDNA GPU: H.264/HEVC/AV1), NVENC, QSV, sonst Software.
-  Auswahl **Auto / Hardware / Software** + Codec.
-- Master-MKV enthält: n Videospuren (Monitor 1..n) + 4 Audiospuren (Mix, Mikrofon, Discord, PC-Audio).
-- **Auto-Titel = nur die Quellmonitore:** Hauptmonitor zuerst, danach Monitor 2, 3, 4 … nach Windows-Nummerierung
-  (z. B. `Hauptmonitor`, `Hauptmonitor + Monitor 2`, `Monitor 2 + Monitor 3`). Kein Spiel-/Programmname.
-- Benchmark auf dem Haupt-PC folgt später; bis dahin Encoder-Auto-Erkennung und konservative Startwerte.
+- **One monitor OR several monitors as separate video tracks** in the same MKV (no compositing).
+  - 1 monitor = 1 video track; 2 monitors = 2 video tracks etc., all sharing the same timeline/audio synchronization.
+  - Each video track has its own resolution/FPS; codec/quality are global; the number of simultaneous tracks is
+    benchmarked on the main PC (AMF limit); the UI warns when there are too many/too large monitors.
+- Detect/test hardware at runtime: **AMF** (AMD RDNA GPU: H.264/HEVC/AV1), NVENC, QSV, otherwise software.
+  Selection **Auto / Hardware / Software** + codec.
+- Master MKV contains: n video tracks (monitor 1..n) + 4 audio tracks (Mix, Microphone, Discord, PC Audio).
+- **Auto title = only the source monitors:** main monitor first, then Monitor 2, 3, 4 … following Windows numbering
+  (e.g. `Main Monitor`, `Main Monitor + Monitor 2`, `Monitor 2 + Monitor 3`). Never a game/app name.
+- Benchmark on the main PC follows later; until then encoder auto-detection and conservative defaults apply.
 
-## 3. Qualität: Presets + Custom mit Ampel
+## 3. Quality: presets + custom with traffic light
 
-- Presets: **Platzsparend / Ausgewogen (Standard) / Hohe Qualität** (Codec, Bitrate/Qualität, Audio-Bitrate, GOP).
-- **Custom:** Video-Codec, Bitrate (Mbps) bzw. Qualitätsmodus, FPS, Encoder-Speed/GOP, Audio-Codec/Bitrate,
-  optional Downscale.
-- **Ampel (grün/gelb/rot)** bewertet die Sinnhaftigkeit der Einstellung für Auflösung × FPS × Codec:
-  - Grün = sinnvoller Bereich (gute Qualität, vertretbare Größe)
-  - Gelb = grenzwertig (sehr niedrige Bitrate → Qualitätsverlust, oder unnötig hoch → Verschwendung)
-  - Rot = unsinnig (z. B. 1080p60 mit 1 Mbps oder 1080p30 mit 60 Mbps)
-- Anzeige von **geschätzter GB/Min** und benötigtem **RAM für den Puffer** direkt daneben.
-- Schwellenwerte werden auf dem Haupt-PC kalibriert (Codec/AMF).
+- Presets: **Space-saving / Balanced (default) / High quality** (codec, bitrate/quality, audio bitrate, GOP).
+- **Custom:** video codec, bitrate (Mbps) or quality mode, FPS, encoder speed/GOP, audio codec/bitrate,
+  optional downscale.
+- **Traffic light (green/yellow/red)** rates whether the setting makes sense for resolution × FPS × codec:
+  - Green = sensible range (good quality, acceptable size)
+  - Yellow = borderline (very low bitrate → quality loss, or unnecessarily high → waste)
+  - Red = pointless (e.g. 1080p60 at 1 Mbps or 1080p30 at 60 Mbps)
+- Shows the **estimated GB/min** and the required **RAM for the buffer** right next to it.
+- Thresholds are calibrated on the main PC (codec/AMF).
 
-## 3b. Hotkey, Clip-Sound, Overlay
+## 3b. Hotkey, clip sound, overlay
 
-- **Hotkey global frei belegbar** (Standard F9), in Setup-Assistent und Einstellungen; Konfliktprüfung beim Setzen.
-- **Clip-Sound:** kurzer Bestätigungston beim Clippen (F9): ein/aus, Lautstärke, eingebaute Töne oder eigene
-  Datei (WAV/MP3/OGG) mit Vorschau-Button. Standard: an, leise.
-  - Wichtig: Der Sound darf nicht in der PC-Audio-Spur landen. Die PC-Aufnahme wird für die kurze Sounddauer
-    (~0,2–0,3 s) pausiert, **nachdem** der Clip-Endpunkt feststeht. Der gespeicherte Clip bleibt sauber;
-    zukünftige Clips haben an dieser Stelle eine minimale PC-Lücke, Discord/Mikrofon laufen weiter.
-- **Overlay (toggelbar):** optionales, klick-durchlässiges „Clipped!“-Overlay (ca. 1,5–2 s, obere rechte Ecke,
-  Monitor wählbar), Standard **aus**, im Setup-Assistenten aktivierbar. Kein Game-Hook, kein Eingriff ins Spiel.
+- **Hotkey freely assignable globally** (default F9), in the setup assistant and settings; conflict check when setting it.
+- **Clip sound:** short confirmation sound when clipping (F9): on/off, volume, built-in sounds or a custom
+  file (WAV/MP3/OGG) with a preview button. Default: on, quiet.
+  - Important: the sound must not end up in the PC Audio track. PC capture is muted for the short sound duration
+    (~0.2–0.3 s), **after** the clip end point has been fixed. The saved clip stays clean;
+    future clips have a minimal PC gap at that spot, Discord/microphone keep running.
+- **Overlay (toggleable):** optional, click-through “Clipped!” overlay (~1.5–2 s, top-right corner,
+  monitor selectable), default **off**, can be enabled in the setup assistant. No game hook, no interaction with the game.
 
-## 4. RAM-Puffer
+## 4. RAM buffer
 
-- Nur **fertig encodierte 1–2-Sekunden-Segmente** liegen im RAM, niemals Rohvideo.
-- **F9 = Stream-Copy**: Segmente + Audio-Chunks werden ohne Neuencodierung in die Master-MKV gemuxt.
-- Richtwerte: 5 Min 1080p60 ≈ 0,3–0,8 GB, 1440p bis ~1,2 GB (codec-/bitratenabhängig).
-- RAM-Limit einstellbar (Standard 2 GB), Live-Anzeige + Warnung. Puffer ist bei Absturz weg;
-  Daueraufnahme liegt auf der Platte.
+- Only **fully encoded 1–2 second segments** live in RAM, never raw video.
+- **F9 = stream copy**: segments + audio chunks are muxed into the master MKV without re-encoding.
+- Rules of thumb: 5 min 1080p60 ≈ 0.3–0.8 GB, 1440p up to ~1.2 GB (codec/bitrate dependent).
+- RAM limit configurable (default 2 GB), live display + warning. The buffer is lost on a crash;
+  continuous recording lives on disk.
 
-## 5. Nur Master-MKV, flache Bibliothek, kein JSON
+## 5. Only master MKV, flat library, no JSON
 
-- Ein flaches Bibliotheksverzeichnis, **ein `.mkv` pro Clip** – keine Ordner pro Video, keine Sidecar-JSONs.
-- **Alle Metadaten als Matroska-Tags in der MKV:** ID, Titel, Aufnahmezeit (UTC + Zeitzone), Dauer, Spiel/App,
-  Quellen, Video-/Audio-Codecs, Bitraten, Monitor-Spuren, Modus, bei Importen Medal-Originalname.
-- Dateiname: `JJJJ-MM-TT_HH-MM-SS_Titel_kurzID.mkv`. Umbenennen/Verschieben erlaubt; App findet Clips über
-  eingebettete ID/Tags wieder.
-- `library.db` ist nur ein **rebuildbarer Cache** und wird ausschließlich aus den MKVs aufgebaut
-  (Start / „Bibliothek hinzufügen“). Titeländerung = Tags per Remux aktualisieren + Datei umbenennen.
+- One flat library folder, **one `.mkv` per clip** – no folder per video, no sidecar JSONs.
+- **All metadata as Matroska tags inside the MKV:** ID, title, recording time (UTC + timezone), duration, game/app,
+  sources, video/audio codecs, bitrates, monitor tracks, mode, and for imports the Medal original name.
+- File name: `YYYY-MM-DD_HH-MM-SS_Title_shortID.mkv`. Renaming/moving allowed; the app finds clips again via the
+  embedded ID/tags.
+- `library.db` is only a **rebuildable cache** built exclusively from the MKVs
+  (startup / “refresh library”). Title change = update tags via remux + rename file.
 
-## 6. Bibliothek, Mischen, Export
+## 6. Library, mixing, export
 
-- Clip öffnen, Spuren mischen (Pegel/Mute/Solo), **Export nach Downloads oder gewählten Ordner**:
-  - **MP4** (H.264/AAC, kompatibel): eine Videospur auswählen (Monitor), Mix-Audio.
-  - **MKV**: gewünschte Video-/Audiospuren, Video kopiert, nur Audio neu gemuxt.
-- Master-MKV bleibt unverändert.
+- Open clip, mix tracks (gain/mute/solo), **export to Downloads or a chosen folder**:
+  - **MP4** (H.264/AAC, compatible): choose one video track (monitor), mixed audio.
+  - **MKV**: desired video/audio tracks, video copied, only audio re-muxed.
+- The master MKV stays untouched.
 
-## 7. Installation, Verzeichnisse, Setup-Assistent
+## 7. Installation, folders, setup assistant
 
-- **Installer (Inno Setup, per-user ohne Admin):** installiert nur das Programm in den gewählten
-  Installationsordner, Startmenü-/Desktop-Verknüpfung, Deinstaller; rührt den Datenordner nicht an.
-- **Datenordner:** frei wählbar (`clips\`, `library.db`, `cache\`, `logs\`, `config\`), komplett verschiebbar;
-  Deinstallation löscht keine Daten.
-- **Setup-Assistent beim ersten Start** (später über Einstellungen erneut aufrufbar):
-  1. Datenordner wählen (mit Speicherplatzanzeige; vorhandene Bibliothek einlesen oder neu anlegen)
-  2. Quellen: Mikrofon (mit Pegeltest), Discord, PC-Audio, Monitore (einzeln/mehrere als Videospuren)
-  3. Encoder-Test: Hardware (AMF/NVENC/QSV) vs. Software, Codec + Preset (Standard: Ausgewogen) mit Ampel
-  4. Pufferlänge X Min Y Sek + RAM-Bedarf; Standardmodus bleibt „Aus“
-  5. Hotkey frei wählbar (Standard F9), Clip-Sound (an/aus, Datei, Lautstärke, Vorschau), Overlay an/aus,
-     Autostart optional, Tray-Verhalten
-  6. Optional Medal-Import anbieten (`Clips\` und/oder `Edits\`)
-  - Konfiguration wird im Datenordner gespeichert, nicht im Installationsordner.
+- **Installer (Inno Setup):** installs only the program into the chosen installation folder, Start Menu/desktop
+  shortcuts, uninstaller; never touches the data folder.
+- **Data folder:** freely selectable (`clips\`, `library.db`, `cache\`, `logs\`, `config\`), fully movable;
+  uninstalling deletes no data.
+- **Setup assistant on first start** (can be reopened later from settings):
+  1. Choose data folder (with free space display; read an existing library or create a new one)
+  2. Sources: microphone, Discord, PC audio, monitors (single/several as video tracks)
+  3. Encoder test: hardware (AMF/NVENC/QSV) vs. software, codec + preset (default: Balanced) with traffic light
+  4. Buffer length X min Y sec + RAM need; default mode stays “Off”
+  5. Hotkey freely selectable (default F9), clip sound (on/off, file, volume, preview), overlay on/off,
+     autostart optional
+  6. Optionally offer Medal import (`Clips\` and/or `Edits\`)
+  - Configuration is stored in the data folder, not in the installation folder.
 
-## 8. Medal-Import (Haupt-PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
+## 8. Medal import (main PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
 
-**Erkannte Struktur (Stand 25.12.2026):**
+**Detected structure (as of 2026-12-25):**
 
-- Clip-Ordner: `D:\Medal` (Registry `HKCU\Software\Medal\ClipFolders\<id>`).
+- Clip folder: `D:\Medal` (registry `HKCU\Software\Medal\ClipFolders\<id>`).
   - `Clips\`: **about 2,000 MP4 / ~411 GB** (various games and screen recordings, …)
-  - `Top Clips` 13, `Imported` 12, `Edits` 142, `editor\` (Drafts/Render) 177, `.Thumbnails` (JPGs)
-- Metadaten: `%APPDATA%\Medal\store\clips.json` (20,9 MB, Objekt mit ~2.010 UUID-Einträgen):
+  - `Top Clips` 13, `Imported` 12, `Edits` 142, `editor\` (drafts/render) 177, `.Thumbnails` (JPGs)
+- Metadata: `%APPDATA%\Medal\store\clips.json` (20.9 MB, object with ~2,010 UUID entries):
   `GameTitle`, `TimeCreated` (Unix), `duration`, `Size`, `clipType`, `FilePath`, `originalFilePath`,
-  `clipID`/`Content.contentId`, `metadata.bitrate`, `Content.sourceWidth/Height`. SQLite-DB als Backup.
-- Videos: H.264, meist 1920×1080 ~60 fps, **7–21 Mbit/s (Median 16,3)**, 5-Min-Clips 560–740 MB; einzelne
-  1600×900/720p, VFR und lange Screen Recordings (25 Min / 5,3 GB). Remux nach MKV möglich, Kompressionspotenzial groß.
-- Pfade in `clips.json` sind teils veraltet (`C:\Medal\...`): Zuordnung zuerst über Dateiname im aktuellen
-  Clip-Ordner, dann über Metadaten; Dateien ohne Metadateneintrag werden aus Dateiname/Ordner/Timestamp importiert.
+  `clipID`/`Content.contentId`, `metadata.bitrate`, `Content.sourceWidth/Height`. SQLite DB as backup.
+- Videos: H.264, mostly 1920×1080 ~60 fps, **7–21 Mbit/s (median 16.3)**, 5-min clips 560–740 MB; some
+  1600×900/720p, VFR and long screen recordings (25 min / 5.3 GB). Remux to MKV possible, compression potential large.
+- Paths in `clips.json` are partly outdated (`C:\Medal\...`): matching first by file name in the current
+  clip folder, then by metadata; files without a metadata entry are imported using file name/folder/timestamp.
 
-**Import (Clips + Edits, getrennt auswählbar):**
+**Import (Clips + Edits, selectable separately):**
 
-- Import-Quellen:
-  - `D:\Medal\Clips\` = Roh-Clips (1.978 Dateien / 410,8 GB)
-  - `D:\Medal\Edits\` = fertige bearbeitete Exporte (142 Dateien / 8,7 GB)
-  - Beide sind im Import-Assistenten einzeln an-/abwählbar (Standard: beide an).
-  - Nicht importiert: `Top Clips` (Kopien), `editor\` (unfertige Drafts/Render), `Imported` (Fremdclips).
-- Zuordnung für `Edits`: zuerst über Metadaten (`FilePath`/`clipID`), sonst über Dateiname/Timestamp;
-  Dateien ohne Metadateneintrag werden mit Dateiname/Ordner/Timestamp importiert.
-- Optionen pro Import: **Remux** (Original behalten) oder **komprimieren** (Presets + Custom/Ampel, 1080p,
-  30/60 fps, optional Downscale). Batch-Queue, Pause/Fortsetzen, Duplikaterkennung, Größenprognose.
-- Pro importierter MKV Tags: `MEDAL_SOURCE_ID` (= Medal-UUID, sonst Pfad+Größe-Hash), Originaldateiname,
-  Originaltitel (`GameTitle`), `TimeCreated` (UTC + lokal), Dauer, Spiel/Kategorie, Quellpfad, Quell-Bitrate.
-  Neue Datei im eigenen Schema (`Zeit_Titel_kurzID.mkv`).
-- **ClipStudio löscht niemals Medal-Originale** (Löschen ausschließlich in Medal selbst).
+- Import sources:
+  - `D:\Medal\Clips\` = raw clips (~2,000 files / ~411 GB)
+  - `D:\Medal\Edits\` = finished edited exports (~140 files / ~9 GB)
+  - Both can be toggled individually in the import assistant (default: both on).
+  - Not imported: `Top Clips` (copies), `editor\` (unfinished drafts/render), `Imported` (foreign clips).
+- Matching for `Edits`: first by metadata (`FilePath`/`clipID`), otherwise by file name/timestamp;
+  files without a metadata entry are imported using file name/folder/timestamp.
+- Options per import: **Remux** (keep original) or **compress** (presets + custom/traffic light, 1080p,
+  30/60 fps, optional downscale). Batch queue, pause/resume, duplicate detection, size forecast.
+- Tags per imported MKV: `MEDAL_SOURCE_ID` (= Medal UUID, otherwise path+size hash), original file name,
+  original title (`GameTitle`), `TimeCreated` (UTC + local), duration, game/category, source path, source bitrate.
+  New file in our own schema (`Time_Title_shortID.mkv`).
+- **ClipStudio never deletes Medal originals** (deleting happens only in Medal itself).
 
-**Automatischer Abschluss-Checkup:**
+**Automatic completion checkup:**
 
-- Erwartete Menge = alle Clips aus den gewählten Quellen (`Clips\` und/oder `Edits\`), mit `clips.json`-Metadaten
-  abgeglichen; Dateien ohne Metadateneintrag über Dateinamen/Timestamp. Jeder erwartete Clip muss als gültige MKV
-  mit `MEDAL_SOURCE_ID`, passender Dauer und Video-Stream in der Bibliothek vorliegen.
-- Bericht: „X von Y übernommen“ + Liste fehlend/fehlerhaft, Buttons „Fehlende nachimportieren“ und
-  „Erneut prüfen“. Erneutes Scannen findet neue Medal-Clips, ohne Duplikate anzulegen.
+- Expected set = all clips from the selected sources (`Clips\` and/or `Edits\`), matched against `clips.json`
+  metadata; files without a metadata entry via file name/timestamp. Every expected clip must exist in the library
+  as a valid MKV with `MEDAL_SOURCE_ID`, matching duration and video stream.
+- Report: “X of Y imported” + list of missing/faulty clips, buttons “Re-import missing” and
+  “Check again”. Scanning again finds new Medal clips without creating duplicates.
 
-## 9. Reihenfolge
+## 9. Order
 
-1. Haupt-PC-Benchmark: AMF (H.264/HEVC/AV1), mehrere Monitore/Videospuren, RAM/Bitrate, Audio-Sync.
-2. MKV-Tags + Bibliotheks-Sync + Verzeichnistrennung.
-3. Video-RAM-Ring + F9-Speichern (Stream-Copy, Mehrfach-Videospuren).
-4. Daueraufnahme (eine MKV pro Session).
-5. Bibliothek mit Mischer/Export.
-6. Medal-Import (nur `Clips\`) mit Presets/Custom/Ampel + Abschluss-Checkup.
-7. Installer + Setup-Assistent.
-8. Langzeit-/Crash-Tests, Packaging.
+1. Main-PC benchmark: AMF (H.264/HEVC/AV1), multiple monitors/video tracks, RAM/bitrate, audio sync.
+2. MKV tags + library sync + folder separation.
+3. Video RAM ring + F9 saving (stream copy, multiple video tracks).
+4. Continuous recording (one MKV per session).
+5. Library with mixer/export.
+6. Medal import (`Clips\` + `Edits\`) with presets/custom/traffic light + completion checkup.
+7. Installer + setup assistant.
+8. Long-run/crash tests, packaging.
 
-## 10. Noch zu klären
+## 10. Open points
 
-- Benchmark auf dem Haupt-PC (AMF, mehrere Monitore, AV1) später – legt Ampel-Schwellen und maximale
-  Anzahl Videospuren fest; bis dahin Auto-Erkennung mit Software-Fallback.
-- Alles andere (Import `Clips\` + `Edits\`, Speicherort frei wählbar, Hotkey frei, Clip-Sound custom,
-  Overlay togglebar, Installer + Setup-Assistent, Git) ist geklärt.
+- Benchmark on the main PC (AMF, several monitors, AV1) later – defines traffic-light thresholds and the maximum
+  number of video tracks; until then auto-detection with software fallback.
+- Everything else (import `Clips\` + `Edits\`, data folder freely selectable, hotkey freely assignable, custom
+  clip sound, toggleable overlay, installer + setup assistant, Git) is settled.
 
 ## Git
 
-- Privates Repo: https://github.com/BenGhosti/ClipStudio (Branch `main`), Plan: `plan.md`.
-- Jede Änderung klein committen; größere Features auf eigenen Branches. `dist/`, `bin/`, `obj/` bleiben draußen.
+- Private repo: https://github.com/BenGhosti/ClipStudio (branch `main`), plan: `plan.md`.
+- Commit every change in small steps; larger features on their own branches. `dist/`, `bin/`, `obj/` stay out.

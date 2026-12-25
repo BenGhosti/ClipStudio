@@ -56,8 +56,10 @@ internal class FlatButton : Control
 
     public FlatButton()
     {
+        // Kein StandardClick: WinForms würde sonst zusätzlich zu unserem OnMouseUp-OnClick ein zweites Click-Event feuern
+        // (jeder Buttonklick käme doppelt an – z. B. Weiter/Back im Assistenten oder Export).
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
-                 ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.StandardClick, true);
+                 ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
         TabStop = true;
         Cursor = Cursors.Hand;
         Font = Theme.FontButton;

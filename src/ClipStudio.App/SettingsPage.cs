@@ -148,7 +148,7 @@ internal sealed class SettingsPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_storageCard is null) return;
+        if (_storageCard is null || _hotkeyCard is null || _soundCard is null || _overlayCard is null || _generalCard is null || _setupCard is null) return;
         int pad = Theme.S(this, 16), top = Theme.S(this, 8), gap = Theme.S(this, 8), colGap = Theme.S(this, 14);
         int colW = (Width - pad * 2 - colGap) / 2;
         int lx = pad, rx = pad + colW + colGap;

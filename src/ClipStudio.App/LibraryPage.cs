@@ -295,7 +295,7 @@ internal sealed class LibraryPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null) return;
+        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _countLabel is null || _flow is null || _emptyLabel is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
         int h = Theme.S(this, 28);
