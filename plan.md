@@ -22,10 +22,13 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 - Hardware zur Laufzeit erkennen/testen: **AMF** (AMD RDNA GPU: H.264/HEVC/AV1), NVENC, QSV, sonst Software.
   Auswahl **Auto / Hardware / Software** + Codec.
 - Master-MKV enthält: n Videospuren (Monitor 1..n) + 4 Audiospuren (Mix, Mikrofon, Discord, PC-Audio).
+- **Auto-Titel = nur die Quellmonitore:** Hauptmonitor zuerst, danach Monitor 2, 3, 4 … nach Windows-Nummerierung
+  (z. B. `Hauptmonitor`, `Hauptmonitor + Monitor 2`, `Monitor 2 + Monitor 3`). Kein Spiel-/Programmname.
+- Benchmark auf dem Haupt-PC folgt später; bis dahin Encoder-Auto-Erkennung und konservative Startwerte.
 
 ## 3. Qualität: Presets + Custom mit Ampel
 
-- Presets: **Platzsparend / Ausgewogen / Hohe Qualität** (Codec, Bitrate/Qualität, Audio-Bitrate, GOP).
+- Presets: **Platzsparend / Ausgewogen (Standard) / Hohe Qualität** (Codec, Bitrate/Qualität, Audio-Bitrate, GOP).
 - **Custom:** Video-Codec, Bitrate (Mbps) bzw. Qualitätsmodus, FPS, Encoder-Speed/GOP, Audio-Codec/Bitrate,
   optional Downscale.
 - **Ampel (grün/gelb/rot)** bewertet die Sinnhaftigkeit der Einstellung für Auflösung × FPS × Codec:
@@ -93,11 +96,10 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 
 ## 10. Noch zu klären
 
-- Medal-Datenstruktur auf dem Haupt-PC (Pfad/Beispielclips) für Importer und Checkup.
-- Benchmark-Zugriff auf dem Haupt-PC (AMF, mehrere Monitore, AV1) zur Festlegung der Ampel-Schwellen und
-  maximal sinnvollen Anzahl Videospuren.
-- Standard-Preset für eigene Clips (Vorschlag: „Ausgewogen“ = grün).
-- Soll der Titel bei Monitoraufnahmen automatisch das laufende Spiel/Programm übernehmen?
+- Medal-Datenstruktur auf dem Haupt-PC: PowerShell-Report (Ordner, Clips, Metadaten/DB, ffprobe-Beispiele)
+  wird dort ausgeführt und hier eingefügt; daraus bauen wir Importer + Checkup.
+- Benchmark auf dem Haupt-PC (AMF, mehrere Monitore, AV1) später – legt Ampel-Schwellen und maximale
+  Anzahl Videospuren fest; bis dahin Auto-Erkennung mit Software-Fallback.
 
 ## Git
 
