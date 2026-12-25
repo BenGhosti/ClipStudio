@@ -38,6 +38,17 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 - Anzeige von **geschätzter GB/Min** und benötigtem **RAM für den Puffer** direkt daneben.
 - Schwellenwerte werden auf dem Haupt-PC kalibriert (Codec/AMF).
 
+## 3b. Hotkey, Clip-Sound, Overlay
+
+- **Hotkey global frei belegbar** (Standard F9), in Setup-Assistent und Einstellungen; Konfliktprüfung beim Setzen.
+- **Clip-Sound:** kurzer Bestätigungston beim Clippen (F9): ein/aus, Lautstärke, eingebaute Töne oder eigene
+  Datei (WAV/MP3/OGG) mit Vorschau-Button. Standard: an, leise.
+  - Wichtig: Der Sound darf nicht in der PC-Audio-Spur landen. Die PC-Aufnahme wird für die kurze Sounddauer
+    (~0,2–0,3 s) pausiert, **nachdem** der Clip-Endpunkt feststeht. Der gespeicherte Clip bleibt sauber;
+    zukünftige Clips haben an dieser Stelle eine minimale PC-Lücke, Discord/Mikrofon laufen weiter.
+- **Overlay (toggelbar):** optionales, klick-durchlässiges „Clipped!“-Overlay (ca. 1,5–2 s, obere rechte Ecke,
+  Monitor wählbar), Standard **aus**, im Setup-Assistenten aktivierbar. Kein Game-Hook, kein Eingriff ins Spiel.
+
 ## 4. RAM-Puffer
 
 - Nur **fertig encodierte 1–2-Sekunden-Segmente** liegen im RAM, niemals Rohvideo.
@@ -74,8 +85,9 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
   2. Quellen: Mikrofon (mit Pegeltest), Discord, PC-Audio, Monitore (einzeln/mehrere als Videospuren)
   3. Encoder-Test: Hardware (AMF/NVENC/QSV) vs. Software, Codec + Preset (Standard: Ausgewogen) mit Ampel
   4. Pufferlänge X Min Y Sek + RAM-Bedarf; Standardmodus bleibt „Aus“
-  5. Hotkey (F9), Autostart optional, Tray-Verhalten
-  6. Optional Medal-Import anbieten (nur `D:\Medal\Clips\`)
+  5. Hotkey frei wählbar (Standard F9), Clip-Sound (an/aus, Datei, Lautstärke, Vorschau), Overlay an/aus,
+     Autostart optional, Tray-Verhalten
+  6. Optional Medal-Import anbieten (`Clips\` und/oder `Edits\`)
   - Konfiguration wird im Datenordner gespeichert, nicht im Installationsordner.
 
 ## 8. Medal-Import (Haupt-PC: `D:\Medal`, ~411 GB in `Clips`, 1080p 30/60 fps)
@@ -93,12 +105,15 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 - Pfade in `clips.json` sind teils veraltet (`C:\Medal\...`): Zuordnung zuerst über Dateiname im aktuellen
   Clip-Ordner, dann über Metadaten; Dateien ohne Metadateneintrag werden aus Dateiname/Ordner/Timestamp importiert.
 
-**Import (nur `Clips\`):**
+**Import (Clips + Edits, getrennt auswählbar):**
 
-- Es werden **ausschließlich die Roh-Clips aus `D:\Medal\Clips\`** importiert (1.978 Dateien / 410,8 GB).
-  - `Top Clips` = Kopien bereits vorhandener Clips → nicht importieren.
-  - `Edits` = fertige bearbeitete Exporte, `editor\` = unfertige Drafts/Render → nicht importieren.
-  - `Imported` = von Medal importierte Fremdclips → nicht Teil des Clips-Bestands.
+- Import-Quellen:
+  - `D:\Medal\Clips\` = Roh-Clips (1.978 Dateien / 410,8 GB)
+  - `D:\Medal\Edits\` = fertige bearbeitete Exporte (142 Dateien / 8,7 GB)
+  - Beide sind im Import-Assistenten einzeln an-/abwählbar (Standard: beide an).
+  - Nicht importiert: `Top Clips` (Kopien), `editor\` (unfertige Drafts/Render), `Imported` (Fremdclips).
+- Zuordnung für `Edits`: zuerst über Metadaten (`FilePath`/`clipID`), sonst über Dateiname/Timestamp;
+  Dateien ohne Metadateneintrag werden mit Dateiname/Ordner/Timestamp importiert.
 - Optionen pro Import: **Remux** (Original behalten) oder **komprimieren** (Presets + Custom/Ampel, 1080p,
   30/60 fps, optional Downscale). Batch-Queue, Pause/Fortsetzen, Duplikaterkennung, Größenprognose.
 - Pro importierter MKV Tags: `MEDAL_SOURCE_ID` (= Medal-UUID, sonst Pfad+Größe-Hash), Originaldateiname,
@@ -108,9 +123,9 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 
 **Automatischer Abschluss-Checkup:**
 
-- Erwartete Menge = alle Clips aus `Clips\` (mit `clips.json`-Metadaten abgeglichen; Clips ohne Metadateneintrag
-  über Dateinamen/Timestamp). Jeder erwartete Clip muss als gültige MKV mit `MEDAL_SOURCE_ID`, passender Dauer
-  und Video-Stream in der Bibliothek vorliegen.
+- Erwartete Menge = alle Clips aus den gewählten Quellen (`Clips\` und/oder `Edits\`), mit `clips.json`-Metadaten
+  abgeglichen; Dateien ohne Metadateneintrag über Dateinamen/Timestamp. Jeder erwartete Clip muss als gültige MKV
+  mit `MEDAL_SOURCE_ID`, passender Dauer und Video-Stream in der Bibliothek vorliegen.
 - Bericht: „X von Y übernommen“ + Liste fehlend/fehlerhaft, Buttons „Fehlende nachimportieren“ und
   „Erneut prüfen“. Erneutes Scannen findet neue Medal-Clips, ohne Duplikate anzulegen.
 
@@ -129,7 +144,8 @@ Audio (Mikrofon, Discord, PC-Audio) und Video sind einzeln zuschaltbar.
 
 - Benchmark auf dem Haupt-PC (AMF, mehrere Monitore, AV1) später – legt Ampel-Schwellen und maximale
   Anzahl Videospuren fest; bis dahin Auto-Erkennung mit Software-Fallback.
-- Alles andere (Import nur `Clips\`, Speicherort frei wählbar, Installer + Setup-Assistent, Git) ist geklärt.
+- Alles andere (Import `Clips\` + `Edits\`, Speicherort frei wählbar, Hotkey frei, Clip-Sound custom,
+  Overlay togglebar, Installer + Setup-Assistent, Git) ist geklärt.
 
 ## Git
 
