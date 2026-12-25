@@ -15,4 +15,5 @@ docs/local/
 .env.*
 !.env.example
 deploy/.env
+server/deploy/.env
 scripts/private_terms.local.txt

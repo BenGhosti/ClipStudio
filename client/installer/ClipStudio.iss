@@ -1,9 +1,9 @@
 ; ClipStudio – Inno Setup installer script (English)
 ; Build steps:
-;   1. Publish the app:  dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --self-contained true ^
+;   1. Publish the app (from the repository root):  dotnet publish client\src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --self-contained true ^
 ;        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false ^
-;        -p:DebugType=none -o dist\ClipStudio
-;   2. Compile this script with Inno Setup 6+:  iscc installer\ClipStudio.iss
+;        -p:DebugType=none -o client\dist\ClipStudio
+;   2. Compile this script with Inno Setup 6+:  iscc client\installer\ClipStudio.iss
 ; The installer only installs the program into the program folder. The data folder (clips, library.db,
 ; cache, logs, config) is chosen on first start in the setup assistant and is never touched by the uninstaller.
 

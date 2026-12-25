@@ -2,6 +2,23 @@
 
 ClipStudio is a lightweight Medal-style recorder for Windows: continuous capture of **microphone**, **Discord** and **PC audio**, optional **video** per monitor (hardware or software encoders), a RAM-only **Clip Buffer** saved with a configurable global hotkey, and a clean **MKV library** with embedded metadata, remix/export, Medal import and a rebuildable index.
 
+## Repository layout
+
+```
+client\        Windows desktop app (WinForms, .NET 10)
+  src\         ClipStudio.App, ClipStudio.Core, ClipStudio.Tests
+  installer\   Inno Setup script (ClipStudio.iss)
+  scripts\     icon generator (make-icon.ps1)
+  dist\        publish output - not tracked in Git (self-contained EXE + installer)
+server\        ClipStudio Cloud server (planned - see server\README.md and docs\cloud-plan.md)
+shared\        platform-neutral library used by client and server (planned: ClipStudio.Library)
+docs\          architecture and cloud plans (cloud-sync.md, cloud-plan.md)
+scripts\       repository tooling (private-data guard)
+.githooks\     optional Git hooks (pre-commit private-data guard)
+```
+
+`ClipStudio.slnx` at the repository root builds the client projects today and will include the server projects once the cloud implementation starts.
+
 ## Features
 
 - **Capture modes** (default: *Off*):
@@ -36,7 +53,7 @@ ClipStudio is a lightweight Medal-style recorder for Windows: continuous capture
 
 ## Quick start
 
-1. Start `ClipStudio.exe` (installer or the published build in `dist\ClipStudio`).
+1. Start `ClipStudio.exe` (installer or the published build in `client\dist\ClipStudio`).
 2. On first start the **setup assistant** opens: choose the data folder, sources, video/quality (encoder is tested automatically), hotkey (default F9), clip sound, overlay and autostart.
 3. On the **Capture** page select **Clip Buffer** or **Continuous Recording**, then click the start button.
 4. In Clip Buffer mode press **F9** (or the “Save last …” button) to save the last minutes as a master MKV. The buffer keeps running.
@@ -80,8 +97,8 @@ Prerequisites: .NET 10 SDK (x64); FFmpeg for the integration tests.
 ```powershell
 cd ClipStudio
 dotnet build ClipStudio.slnx -c Debug
-dotnet run --project src\ClipStudio.Tests\ClipStudio.Tests.csproj -c Debug   # silent tests – never plays audio
-dotnet publish src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -p:DebugType=none -o dist\ClipStudio
+dotnet run --project client\src\ClipStudio.Tests\ClipStudio.Tests.csproj -c Debug   # silent tests - never plays audio
+dotnet publish client\src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false -p:DebugType=none -o client\dist\ClipStudio
 ```
 
 `dist\`, `bin\` and `obj\` are not tracked in Git (the self-contained EXE is about 129 MB, above GitHub's file size limit).
@@ -92,7 +109,7 @@ Deployment-specific details (real domains, hosts, hardware, local paths) never b
 release builds. They live in **untracked** files only:
 
 - `docs/local/` and `*.private.*` – local notes (git-ignored)
-- `.env` / `deploy/.env` – deployment configuration (git-ignored; `.env.example` holds placeholders only)
+- `.env` / `server/deploy/.env` - deployment configuration (git-ignored; `.env.example` holds placeholders only)
 - `scripts/private_terms.local.txt` – list of private terms that must never be committed (git-ignored)
 
 A guard script checks the working tree, the staged changes and the whole history against that term list plus common
@@ -107,11 +124,11 @@ python scripts/check_private_data.py --history          # scan every commit
 
 ### Silent tests
 
-`src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection and library filter/sort logic, thumbnail generation, FFmpeg preview-video and audio-mix command checks (decode only, never played), audio-only export in all formats with time ranges, storage statistics/cache clearing/data-folder moves incl. conflict merging and index rebuild, Medal import/checkup using local Medal sample clips (folder from `CLIPSTUDIO_TEST_MEDAL`, default `C:\Medal`; skipped if not present) and multi-track Medal import (synthetic MP4 with Game/Microphone/Discord tracks). The tests never play audible tones (clip sound is disabled in tests; preview audio is not started).
+`client\src\ClipStudio.Tests` runs fully silent integration tests: settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, a real passive Replay with video+audio (AMF/HEVC on this dev PC) including RAM buffer, master MKV tags and `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection and library filter/sort logic, thumbnail generation, FFmpeg preview-video and audio-mix command checks (decode only, never played), audio-only export in all formats with time ranges, storage statistics/cache clearing/data-folder moves incl. conflict merging and index rebuild, Medal import/checkup using local Medal sample clips (folder from `CLIPSTUDIO_TEST_MEDAL`, default `C:\Medal`; skipped if not present) and multi-track Medal import (synthetic MP4 with Game/Microphone/Discord tracks). The tests never play audible tones (clip sound is disabled in tests; preview audio is not started).
 
 ## Installer
 
-`installer\ClipStudio.iss` is an Inno Setup script that installs the published `dist\ClipStudio\*` files into the program folder (default `C:\Program Files\ClipStudio`), creates Start Menu/desktop shortcuts and optionally launches ClipStudio after installation. The data folder is chosen on first start (setup assistant), not by the installer. Uninstalling removes only the program files.
+`client\installer\ClipStudio.iss` is an Inno Setup script that installs the published `client\dist\ClipStudio\*` files into the program folder (default `C:\Program Files\ClipStudio`), creates Start Menu/desktop shortcuts and optionally launches ClipStudio after installation. The data folder is chosen on first start (setup assistant), not by the installer. Uninstalling removes only the program files. Build the installer with `iscc client\installer\ClipStudio.iss` (output: `client\dist\installer\ClipStudio-Setup-<version>.exe`).
 
 ## Ideas / future
 

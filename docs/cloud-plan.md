@@ -202,10 +202,14 @@ from `CLIPSTUDIO__INSTANCE_NAME`, `CLIPSTUDIO__BRAND_COLOR`, `/data/app/branding
 ### 5.1 Project layout
 
 ```
-src/ClipStudio.Library/          NEW: net10.0 class library, platform-neutral
+client/                          Windows desktop app (existing; see repository README)
+    src/ClipStudio.App/, src/ClipStudio.Core/, src/ClipStudio.Tests/
+    installer/, scripts/, dist/
+shared/ClipStudio.Library/       NEW: net10.0 class library, platform-neutral
     MkvProbe.cs (ffprobe → LibraryClip), ClipNaming.cs, ClipTitles.cs, LibraryQuery.cs, TimeText.cs,
     MediaCommands.cs, ClipTagNames.cs, FfmpegRunner.cs (ex-process runner with timeout/cancel)
-    → referenced by ClipStudio.Core (desktop) and ClipStudio.Cloud (server); existing tests cover it
+    → referenced by client/src/ClipStudio.Core (desktop) and server/ClipStudio.Cloud (server);
+      existing tests cover it
 server/ClipStudio.Cloud/         ASP.NET Core minimal API + web UI (wwwroot/) + BackgroundServices
     Auth/ (PasswordHasher, CookieSession, DeviceTokenAuth, ShareSession)
     Data/ (Db.cs, migrations via PRAGMA user_version, repositories)
@@ -215,7 +219,7 @@ server/ClipStudio.Cloud/         ASP.NET Core minimal API + web UI (wwwroot/) + 
     Storage/ (ClipStore: /data/clips paths, trash, temp uploads, sha256)
     wwwroot/ (app.js, app.css, share.js, login)
 server/ClipStudio.Cloud.Tests/   xunit + Microsoft.AspNetCore.Mvc.Testing (WebApplicationFactory, temp dirs)
-deploy/docker-compose.yml, .env.example, Dockerfile, unraid-notes.md
+server/deploy/docker-compose.yml, .env.example, Dockerfile, unraid-notes.md
 ```
 
 ### 5.2 Upload pipeline (`POST /api/v1/clips`)
@@ -297,8 +301,8 @@ Reverse proxy notes: `client_max_body_size 0; proxy_request_buffering off; proxy
 - No hard-coded domain, no hard-coded owner name in code. Real domains appear only in the untracked `.env` (see `.env.example` for placeholders).
 - Instance name, accent colour, logo (`/data/app/branding/logo.svg`) configurable per deployment; default name
   "ClipStudio Cloud". The desktop app keeps its name/icon (later: optional white-label via build config).
-- Repository split stays open: cloud lives under `server/` + `deploy/` in this repo now; can be moved to its own
-  repo later (it only depends on `ClipStudio.Library`).
+- Repository split stays open: cloud lives under `server/` in this repo now; can be moved to its own
+  repo later (it only depends on `shared/ClipStudio.Library`).
 
 ---
 
@@ -335,7 +339,7 @@ Settings page → new card **CLOUD** (enable, URLs, token field password-style, 
 with device token via `/api/v1/clips?since=…` probe, device info, upload toggle, retention dropdown + values,
 cache size, "Free up local space…", "Upload all local clips"). Setup assistant: optional cloud step (later).
 
-### 7.2 New components (`src/ClipStudio.App/Cloud/`)
+### 7.2 New components (`client/src/ClipStudio.App/Cloud/`)
 
 | Class | Responsibility |
 |---|---|
@@ -395,7 +399,7 @@ cache size, "Free up local space…", "Upload all local clips"). Setup assistant
 
 | # | Package | Contents | Done when |
 |---|---|---|---|
-| M0 | **Shared library extraction** | `src/ClipStudio.Library` (net10.0): MkvProbe, ClipNaming, ClipTitles, LibraryQuery, TimeText, MediaCommands, FfmpegRunner, tag constants; Core/App/Tests switch to it | existing 17 silent tests green, no Windows deps in Library |
+| M0 | **Shared library extraction** | `shared/ClipStudio.Library` (net10.0): MkvProbe, ClipNaming, ClipTitles, LibraryQuery, TimeText, MediaCommands, FfmpegRunner, tag constants; Core/App/Tests switch to it | existing 17 silent tests green, no Windows deps in Library |
 | M1 | **Server foundation** | `server/ClipStudio.Cloud` project, config/env, SQLite schema + migration, admin bootstrap, login/sessions, device tokens, health, Dockerfile, compose, `.env.example`, proxy notes | container starts on Unraid, login works, device token creatable, health OK |
 | M2 | **Upload / list / stream / tombstones** | POST clips pipeline (hash, probe, validate, commit, idempotent), GET list with cursor + tombstones, stream with Range, PATCH retag, DELETE → trash, restore, thumbnail worker, reindex | curl upload from PC visible in list; ffprobe/ffmpeg can stream from URL; xunit tests green |
 | M3 | **Web UI + shares + proxies** | login page, gallery, detail + player, share panel (expiry, PIN, revoke-X) + public share page with protections/watermark, devices page, storage page, proxy worker (NVENC → CPU, cache), admin actions | browser shows gallery, plays clips via proxy, share link works with PIN/expiry/revoke |

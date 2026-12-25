@@ -349,9 +349,11 @@ in the web UI too.
     queue (idempotent, resumable). Nothing is deleted – the retention policy decides about local copies afterwards.
 
 The cloud server reuses the platform-neutral parts of `ClipStudio.Core` (MKV probing/tags, naming, `LibraryQuery`,
-`ClipTitles`, `ExportService`/`MediaCommands` for proxies and soundboard exports) – best extracted into a
-`ClipStudio.Library` class library (net10.0, no Windows dependencies) so desktop app and container share one
-implementation of the tag format. The web UI is plain server-rendered/static HTML+JS (no Node build chain needed).
+`ClipTitles`, `ExportService`/`MediaCommands` for proxies and soundboard exports) - best extracted into
+`shared/ClipStudio.Library` (net10.0 class library, no Windows dependencies) so desktop app and container share one
+implementation of the tag format. The repository already separates `client/` (Windows app) and `server/` (cloud
+stack, planned - see `server/README.md`); `shared/` holds the code both sides compile against. The web UI is plain
+server-rendered/static HTML+JS (no Node build chain needed).
 
 ---
 
