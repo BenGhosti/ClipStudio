@@ -51,6 +51,9 @@ internal sealed class TsGopRing
     private readonly FileStream? _sink;
     private readonly string? _sinkPath;
     private readonly long _latencyFrames;
+    private readonly Func<long>? _firstFrameQpc;
+    /// <summary>Extra delay of the showinfo log line after real capture (hwdownload + format filter), 20 ms.</summary>
+    private readonly long _showInfoLatencyFrames = (long)(0.02 * AudioConst.SampleRate);
 
     private readonly byte[] _packet = new byte[PacketSize];
     private int _packetFill;
@@ -77,9 +80,10 @@ internal sealed class TsGopRing
     public bool IsReady { get { lock (_lock) return _open && _anchored && _lastPesPts >= _firstPts; } }
     public long AnchorFrame { get { lock (_lock) return _anchorFrame; } }
 
-    public TsGopRing(long engineT0Qpc, long clipLengthFrames, long ramBudgetBytes, bool continuous, string? sinkPath)
+    public TsGopRing(long engineT0Qpc, long clipLengthFrames, long ramBudgetBytes, bool continuous, string? sinkPath, Func<long>? firstFrameQpc = null)
     {
         _engineT0Qpc = engineT0Qpc;
+        _firstFrameQpc = firstFrameQpc;
         _clipLengthFrames = clipLengthFrames;
         _ramBudgetBytes = Math.Max(64L * 1024 * 1024, ramBudgetBytes);
         _continuous = continuous;
@@ -245,8 +249,16 @@ internal sealed class TsGopRing
         {
             _anchored = true;
             _firstPts = pts;
-            long arrivalFrames = (long)Math.Round((arrivalQpc - _engineT0Qpc) * (double)AudioConst.SampleRate / Stopwatch.Frequency);
-            _anchorFrame = Math.Max(0, arrivalFrames - _latencyFrames);
+            // The first frame is captured by ddagrab much earlier than the first encoded keyframe packet arrives
+            // (encoder queue / startup latency: ~0.2 s AMF, up to ~0.5 s software x264). Using the packet arrival would
+            // shift the video that much later than the audio. Instead anchor on the arrival of FFmpeg's showinfo log
+            // line for frame 0, which is emitted right when the captured frame passes the filter (before the encoder).
+            long showInfoQpc = _firstFrameQpc?.Invoke() ?? 0;
+            long referenceQpc = showInfoQpc > 0 ? showInfoQpc : arrivalQpc;
+            long latency = showInfoQpc > 0 ? _showInfoLatencyFrames : _latencyFrames;
+            long referenceFrames = (long)Math.Round((referenceQpc - _engineT0Qpc) * (double)AudioConst.SampleRate / Stopwatch.Frequency);
+            _anchorFrame = Math.Max(0, referenceFrames - latency);
+            Log.Info($"Video anchor: frame={_anchorFrame} ({_anchorFrame / (double)AudioConst.SampleRate:0.000}s) via {(showInfoQpc > 0 ? "showinfo" : "packet-arrival")}, packet delay={(arrivalQpc - referenceQpc) * 1000.0 / Stopwatch.Frequency:0} ms");
         }
         _current.Write(firstPacket, 0, PacketSize);
     }
