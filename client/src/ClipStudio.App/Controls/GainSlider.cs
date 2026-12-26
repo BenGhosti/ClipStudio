@@ -48,7 +48,7 @@ internal class GainSlider : Control
         Invalidate();
     }
 
-    private float ThumbRadius => Theme.F(this, 6f);
+    private float ThumbRadius => Theme.F(this, 6.5f);
     private float TrackLeft => ThumbRadius + Theme.F(this, 1f);
     private float TrackRight => Width - ThumbRadius - Theme.F(this, 1f);
     private float TrackWidth => Math.Max(1f, TrackRight - TrackLeft);
@@ -165,47 +165,51 @@ internal class GainSlider : Control
         float cy = Height / 2f;
         float left = TrackLeft;
         float right = TrackRight;
-        float trackH = Theme.F(this, 4f);
+        float trackH = Theme.F(this, 6f);
 
         float ratio = (float)(_value - Minimum) / Math.Max(1, Maximum - Minimum);
         float thumbX = left + ratio * TrackWidth;
 
+        // Clean pill track with a subtle inner edge so it reads as a slider, not as a thin stray line.
         var trackRect = new RectangleF(left, cy - trackH / 2f, right - left, trackH);
-        Theme.FillRound(g, Enabled ? Theme.Input : Theme.Blend(Theme.Input, BackColor, 0.3f), trackRect, trackH / 2f);
+        Theme.FillRound(g, Enabled ? Theme.Input : Theme.Blend(Theme.Input, BackColor, 0.35f), trackRect, trackH / 2f);
+        if (Enabled)
+            Theme.DrawRound(g, Theme.Alpha(Color.White, 14), 1f, new RectangleF(left + 0.5f, cy - trackH / 2f + 0.5f, right - left - 1f, trackH - 1f), trackH / 2f);
 
+        Color fillColor = Enabled ? _accentColor : Theme.Blend(_accentColor, BackColor, 0.65f);
         if (ratio > 0.001f)
         {
             var fillRect = new RectangleF(left, cy - trackH / 2f, Math.Max(trackH, thumbX - left), trackH);
-            Color fillColor = Enabled ? _accentColor : Theme.Blend(_accentColor, BackColor, 0.65f);
             Theme.FillRound(g, fillColor, fillRect, trackH / 2f);
         }
 
-        // 100-%-Markierung (Standardwert)
+        // 100 % reference mark (only ranges like 0..200 %): small, crisp notch instead of a blurry line through the track.
         float centerRatio = (100f - Minimum) / Math.Max(1, Maximum - Minimum);
-        if (centerRatio > 0.01f && centerRatio < 0.99f && Enabled)
+        if (Enabled && centerRatio > 0.02f && centerRatio < 0.98f)
         {
             float mx = left + centerRatio * TrackWidth;
-            using var markPen = new Pen(Theme.Alpha(Theme.Text, 45), 1f);
-            g.DrawLine(markPen, mx, cy - Theme.F(this, 5f), mx, cy + Theme.F(this, 5f));
+            Color markColor = thumbX >= mx ? Theme.Alpha(Color.White, 115) : Theme.Alpha(Theme.TextMuted, 130);
+            Theme.FillRound(g, markColor, new RectangleF(mx - Theme.F(this, 1f), cy - trackH / 2f - Theme.F(this, 2.5f), Theme.F(this, 2f), trackH + Theme.F(this, 5f)), Theme.F(this, 1f));
         }
 
-        // Thumb
-        float thumbR = (_hover || _dragging) && Enabled ? r + Theme.F(this, 0.8f) : r;
+        // Thumb: crisp accent ring + white centre; soft glow only while hovered / dragged / focused.
+        float thumbR = (_hover || _dragging || Focused) && Enabled ? r + Theme.F(this, 0.7f) : r;
         var thumbRect = new RectangleF(thumbX - thumbR, cy - thumbR, thumbR * 2f, thumbR * 2f);
         if (Enabled)
         {
-            using (var halo = new SolidBrush(Theme.Alpha(_accentColor, _dragging ? 75 : 42)))
+            if (_dragging || _hover || Focused)
             {
-                g.FillEllipse(halo, thumbX - r - Theme.F(this, 2.5f), cy - r - Theme.F(this, 2.5f), (r + Theme.F(this, 2.5f)) * 2f, (r + Theme.F(this, 2.5f)) * 2f);
+                float glowR = thumbR + Theme.F(this, 3.5f);
+                using var glow = new SolidBrush(Theme.Alpha(_accentColor, _dragging ? 62 : 32));
+                g.FillEllipse(glow, thumbX - glowR, cy - glowR, glowR * 2f, glowR * 2f);
             }
-            using (var shadow = new SolidBrush(Color.FromArgb(70, 0, 0, 0)))
-            {
+            using (var shadow = new SolidBrush(Color.FromArgb(85, 0, 0, 0)))
                 g.FillEllipse(shadow, thumbRect.X, thumbRect.Y + Theme.F(this, 1.2f), thumbRect.Width, thumbRect.Height);
-            }
+            float ringR = thumbR + Theme.F(this, 1.8f);
+            using (var ringBrush = new SolidBrush(_accentColor))
+                g.FillEllipse(ringBrush, thumbX - ringR, cy - ringR, ringR * 2f, ringR * 2f);
             using var tb = new SolidBrush(Color.White);
             g.FillEllipse(tb, thumbRect);
-            using var ring = new Pen(Theme.Alpha(_accentColor, 160), Theme.F(this, 1.2f));
-            g.DrawEllipse(ring, thumbRect);
         }
         else
         {
