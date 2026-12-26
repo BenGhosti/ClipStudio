@@ -32,20 +32,81 @@ public static class UpdateService
 {
     public const string ReleasesApiUrl = "https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest";
 
-    private static readonly HttpClient Http = CreateHttp();
+    private static readonly HttpClient Http = CreateHttp(TimeSpan.FromSeconds(8));
+    private static readonly HttpClient DownloadHttp = CreateHttp(Timeout.InfiniteTimeSpan);
 
-    private static HttpClient CreateHttp()
+    private static HttpClient CreateHttp(TimeSpan timeout)
     {
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            ConnectTimeout = TimeSpan.FromSeconds(5)
+            ConnectTimeout = TimeSpan.FromSeconds(10)
         };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+        var client = new HttpClient(handler) { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("ClipStudio-Updater/1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         client.DefaultRequestHeaders.TryAddWithoutValidation("X-GitHub-Api-Version", "2022-11-28");
         return client;
+    }
+
+    public static string UpdatesDirectory => Path.Combine(AppPaths.BootstrapDir, "updates");
+
+    /// <summary>Local path where the installer of this release is (or will be) stored after download.</summary>
+    public static string GetInstallerPath(UpdateInfo info) =>
+        Path.Combine(UpdatesDirectory, $"ClipStudio-Setup-{info.LatestVersion.ToString(3)}.exe");
+
+    public static bool IsInstallerDownloaded(UpdateInfo info)
+    {
+        try
+        {
+            string path = GetInstallerPath(info);
+            return File.Exists(path) && new FileInfo(path).Length > 1_000_000;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Downloads the installer asset of a release to the local updates folder (progress 0..1).</summary>
+    public static async Task<string> DownloadInstallerAsync(UpdateInfo info, IProgress<double>? progress = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(info.InstallerUrl)) throw new InvalidOperationException("This release has no installer asset.");
+        string target = GetInstallerPath(info);
+        Directory.CreateDirectory(UpdatesDirectory);
+        string tmp = target + ".download";
+        try
+        {
+            using var response = await DownloadHttp.GetAsync(info.InstallerUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            long total = response.Content.Headers.ContentLength ?? 0;
+            await using (var input = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            await using (var output = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                var buffer = new byte[81920];
+                long read = 0;
+                int n;
+                while ((n = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), ct).ConfigureAwait(false)) > 0)
+                {
+                    await output.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                    read += n;
+                    if (total > 0) progress?.Report(Math.Clamp(read / (double)total, 0, 1));
+                }
+                await output.FlushAsync(ct).ConfigureAwait(false);
+            }
+            if (!File.Exists(tmp) || new FileInfo(tmp).Length < 1_000_000) throw new InvalidOperationException("The downloaded installer is invalid.");
+            File.Move(tmp, target, overwrite: true);
+            // Keep only the current installer in the updates folder.
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(UpdatesDirectory, "ClipStudio-Setup-*.exe"))
+                    if (!string.Equals(f, target, StringComparison.OrdinalIgnoreCase)) File.Delete(f);
+            }
+            catch { /* ignore cleanup errors */ }
+            Log.Info($"Update installer downloaded: {target} ({new FileInfo(target).Length} bytes)");
+            return target;
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+        }
     }
 
     /// <summary>Normalizes a version to 4 numeric components (missing parts become 0) for reliable comparisons.</summary>

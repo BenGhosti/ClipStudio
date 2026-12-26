@@ -70,6 +70,7 @@ internal static class Program
             await RunTest("Storage: usage stats, clear cache, move data folder + rebuild index", TestStorageManagement);
             await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
             await RunTest("Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed", TestMedalMultiTrackImport);
+            await RunTest("New settings defaults/normalization + storage analyzer (largest + duplicates)", TestNewSettingsAndStorageAnalyzer);
         }
         catch (Exception ex)
         {
@@ -1729,6 +1730,53 @@ internal static class Program
     }
 
     // ------------------------------------------------------------------ ffmpeg-Helfer
+
+    private static async Task TestNewSettingsAndStorageAnalyzer()
+    {
+        var s = AppSettings.CreateDefault();
+        Equal(false, s.MicNoiseGateEnabled, "noise gate off by default");
+        Equal(true, s.AutoUpdateEnabled, "auto update on by default");
+        Equal(false, s.LibraryListView, "grid view by default");
+        Equal(1, s.LibraryCardSize, "medium cards by default");
+        Equal(300, s.PreviewHoverDelayMs, "default hover delay");
+        Equal(100, s.PreviewSoundVolume, "default preview volume");
+        s.PreviewHoverDelayMs = 99999; s.PreviewSoundVolume = 500; s.LibraryCardSize = 9;
+        s.Normalize();
+        Equal(2000, s.PreviewHoverDelayMs, "hover delay clamped");
+        Equal(100, s.PreviewSoundVolume, "preview volume clamped");
+        Equal(2, s.LibraryCardSize, "card size clamped");
+
+        var dir = Path.Combine(_testRoot, "analyzer");
+        Directory.CreateDirectory(dir);
+        byte[] payload = new byte[1_200_000];
+        new Random(7).NextBytes(payload);
+        string a = Path.Combine(dir, "a.mkv"), b = Path.Combine(dir, "b.mkv"), c = Path.Combine(dir, "c.mkv");
+        await File.WriteAllBytesAsync(a, payload);
+        await File.WriteAllBytesAsync(b, payload);
+        await File.WriteAllBytesAsync(c, new byte[2_000_000]);
+        var clips = new List<LibraryClip>
+        {
+            new() { Id = "a", FileName = "a.mkv", FilePath = a, Title = "Alpha", RecordedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-3) },
+            new() { Id = "b", FileName = "b.mkv", FilePath = b, Title = "Beta", RecordedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-2) },
+            new() { Id = "c", FileName = "c.mkv", FilePath = c, Title = "Gamma", RecordedAtUtc = DateTimeOffset.UtcNow.AddMinutes(-1) }
+        };
+        var res = await StorageAnalyzer.AnalyzeAsync(clips, dir);
+        Equal(3, res.ClipCount, "analyzer clip count");
+        Equal(4_400_000L, res.TotalBytes, "analyzer total bytes");
+        Equal("c", res.Largest[0].Id, "largest clip first");
+        Equal(1, res.DuplicateGroups.Count, "duplicate group count");
+        Equal(2, res.DuplicateGroups[0].Clips.Count, "duplicate group size");
+        Equal(1_200_000L, res.DuplicateWastedBytes, "duplicate wasted bytes");
+        Equal(2, res.HashedFiles, "only same-size candidates hashed");
+        var upd = new UpdateInfo { LatestVersion = new Version(9, 8, 7), Tag = "v9.8.7" };
+        Check(UpdateService.GetInstallerPath(upd).EndsWith("ClipStudio-Setup-9.8.7.exe", StringComparison.OrdinalIgnoreCase), "update installer path");
+        var fav = new LibraryQuery { PinnedOnly = true }.Apply([
+            new LibraryClip { Id = "fav", Pinned = true },
+            new LibraryClip { Id = "plain", Pinned = false }
+        ]);
+        Equal(1, fav.Count, "favorites filter only pinned clips");
+        Equal("fav", fav[0].Id, "favorites filter keeps pinned clip");
+    }
 
     private static async Task RunFfmpegAsync(string[] args, string what)
     {

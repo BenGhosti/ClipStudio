@@ -300,6 +300,7 @@ internal sealed class CapturePage : Panel
             MicEnabled = mic.IsTrackEnabled,
             DiscordEnabled = discord.IsTrackEnabled,
             PcEnabled = pc.IsTrackEnabled,
+            MicNoiseGate = _host.Settings.MicNoiseGateEnabled,
             MicDeviceId = micId,
             ClipLengthFrames = clipFrames
         };

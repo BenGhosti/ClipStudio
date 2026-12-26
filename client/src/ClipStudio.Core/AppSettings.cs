@@ -40,6 +40,18 @@ public sealed class AppSettings
 
     // Vorschau-Ton bei Hover-Vorschau in der Bibliothek (Standard: stumm)
     public bool PreviewSoundEnabled { get; set; } = false;
+    public int PreviewHoverDelayMs { get; set; } = 300;
+    public int PreviewSoundVolume { get; set; } = 100;
+
+    // Mikrofon: Noise Gate (reduziert Hintergrundgeräusche in Sprechpausen)
+    public bool MicNoiseGateEnabled { get; set; } = false;
+
+    // Updates: automatisch im Hintergrund herunterladen
+    public bool AutoUpdateEnabled { get; set; } = true;
+
+    // Bibliothek: Ansicht (Raster/Liste) und Kartengröße (0 klein, 1 mittel, 2 groß)
+    public bool LibraryListView { get; set; } = false;
+    public int LibraryCardSize { get; set; } = 1;
 
     public bool AutostartWithWindows { get; set; } = false;
 
@@ -122,6 +134,9 @@ public sealed class AppSettings
         if (HotkeyKey == 0) HotkeyKey = 0x78;
         HotkeyModifiers &= 0x000F;
         ClipSoundVolume = Math.Clamp(ClipSoundVolume, 0, 100);
+        PreviewHoverDelayMs = Math.Clamp(PreviewHoverDelayMs, 50, 2000);
+        PreviewSoundVolume = Math.Clamp(PreviewSoundVolume, 0, 100);
+        LibraryCardSize = Math.Clamp(LibraryCardSize, 0, 2);
         ClipSoundPath ??= string.Empty;
         if (string.IsNullOrWhiteSpace(OverlayText)) OverlayText = "Clipped!";
         if (OverlayText.Length > 40) OverlayText = OverlayText[..40];

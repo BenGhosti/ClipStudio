@@ -213,11 +213,15 @@ internal sealed class MainForm : Form
     internal static Version CurrentAppVersion => UpdateService.Normalize(Assembly.GetExecutingAssembly().GetName().Version);
 
     internal UpdateCheckResult? UpdateResult { get; private set; }
-    private bool _updateNotified;
+    internal bool UpdateDownloading { get; private set; }
+    internal double UpdateDownloadProgress { get; private set; }
+    internal string? UpdateInstallerPath { get; private set; }
+    private bool _updateNotified, _updateInstalling;
 
     private void StartAutoUpdateCheck()
     {
         if (_probeNoActivate || Environment.GetEnvironmentVariable("CLIPSTUDIO_NO_UPDATE_CHECK") == "1") return;
+        if (!Settings.AutoUpdateEnabled) return;
         _ = Task.Run(async () =>
         {
             try
@@ -231,6 +235,94 @@ internal sealed class MainForm : Form
                 Log.Warn("Automatic update check failed", ex);
             }
         });
+    }
+
+    /// <summary>Starts the background download of a release installer (manual or automatic).</summary>
+    internal void StartUpdateDownload(UpdateInfo info)
+    {
+        if (UpdateDownloading || _updateInstalling) return;
+        if (UpdateService.IsInstallerDownloaded(info))
+        {
+            UpdateInstallerPath = UpdateService.GetInstallerPath(info);
+            UpdateDownloading = false;
+            SettingsPageControl?.RefreshUpdateUi();
+            return;
+        }
+        UpdateDownloading = true;
+        UpdateDownloadProgress = 0;
+        UpdateInstallerPath = null;
+        SettingsPageControl?.RefreshUpdateUi();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var progress = new Progress<double>(p =>
+                {
+                    UpdateDownloadProgress = p;
+                    RunOnUi(() => SettingsPageControl?.RefreshUpdateUi());
+                });
+                string path = await UpdateService.DownloadInstallerAsync(info, progress).ConfigureAwait(false);
+                RunOnUi(() =>
+                {
+                    UpdateDownloading = false;
+                    UpdateDownloadProgress = 1;
+                    UpdateInstallerPath = path;
+                    SettingsPageControl?.RefreshUpdateUi();
+                    SetToast($"Update v{info.LatestVersion.ToString(3)} downloaded – install it in Settings → About & license.", ToastKind.Info, 7);
+                });
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Update download failed", ex);
+                RunOnUi(() =>
+                {
+                    UpdateDownloading = false;
+                    UpdateDownloadProgress = 0;
+                    SettingsPageControl?.RefreshUpdateUi();
+                    SetToast("Update download failed: " + ex.Message, ToastKind.Warning, 6);
+                });
+            }
+        });
+    }
+
+    /// <summary>Runs the downloaded installer silently (UAC prompt) and restarts ClipStudio afterwards.</summary>
+    internal void InstallDownloadedUpdate()
+    {
+        string? path = UpdateInstallerPath;
+        if (_updateInstalling || string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+        if (CapturePageControl != null && (CapturePageControl.IsCapturing || CapturePageControl.IsBusy))
+        {
+            SetToast("Please stop the recording before installing the update.", ToastKind.Warning, 4);
+            return;
+        }
+        if (ImportPageControl != null && ImportPageControl.IsImporting)
+        {
+            SetToast("Please wait until the import has finished before installing the update.", ToastKind.Warning, 4);
+            return;
+        }
+        _updateInstalling = true;
+        try
+        {
+            string exe = Environment.ProcessPath ?? string.Empty;
+            static string Q(string s) => s.Replace("'", "''");
+            string script =
+                "Start-Sleep -Milliseconds 1200; " +
+                $"$p = Start-Process -FilePath '{Q(path)}' -ArgumentList '/VERYSILENT','/CLOSEAPPLICATIONS','/NORESTART','/SP-' -Verb RunAs -PassThru -Wait; " +
+                $"if ($p.ExitCode -eq 0 -and (Test-Path '{Q(exe)}')) {{ Start-Process -FilePath '{Q(exe)}' }}";
+            Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + script + "\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            Hide();
+            Close();
+        }
+        catch (Exception ex)
+        {
+            _updateInstalling = false;
+            SetToast("Update could not be started: " + ex.Message, ToastKind.Warning, 6);
+        }
     }
 
     /// <summary>Manual "Check for updates" from Settings → About & license.</summary>
@@ -251,12 +343,31 @@ internal sealed class MainForm : Form
     {
         if (IsDisposed) return;
         UpdateResult = res;
-        SettingsPageControl?.SetUpdateResult(res);
+        if (res.Ok && res.Update != null)
+        {
+            var info = res.Update;
+            if (UpdateService.IsInstallerDownloaded(info))
+            {
+                UpdateInstallerPath = UpdateService.GetInstallerPath(info);
+                UpdateDownloading = false;
+            }
+            if (Settings.AutoUpdateEnabled && !UpdateDownloading && UpdateInstallerPath == null) StartUpdateDownload(info);
+        }
+        else
+        {
+            UpdateInstallerPath = null;
+            UpdateDownloading = false;
+        }
+        SettingsPageControl?.RefreshUpdateUi();
         if (res.Ok && res.Update != null)
         {
             if (manual || !_updateNotified)
             {
-                SetToast($"Update available: v{res.Update.LatestVersion.ToString(3)} – open Settings → About & license to download.", ToastKind.Info, 8);
+                var info = res.Update;
+                string state = UpdateInstallerPath != null
+                    ? "ready to install"
+                    : UpdateDownloading ? "downloading in the background" : "open Settings → About & license to download";
+                SetToast($"Update available: v{info.LatestVersion.ToString(3)} – {state}.", ToastKind.Info, 8);
                 _updateNotified = true;
             }
         }

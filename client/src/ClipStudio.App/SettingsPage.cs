@@ -31,12 +31,24 @@ internal sealed class SettingsPage : Panel
     private bool _layingOut;
 
     // Cards
-    private readonly DrawCard _generalCard, _storageCard, _soundCard, _overlayCard, _cloudCard, _aboutCard;
+    private readonly DrawCard _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard;
 
-    // General / hotkey / preview sound / encoders
+    // General / hotkey / encoders
     private readonly HotkeyCaptureBox _hotkeyBox;
     private readonly FlatButton _hotkeyReset, _encoderTest;
-    private readonly ToggleSwitch _previewSoundToggle, _autostartToggle;
+    private readonly ToggleSwitch _autostartToggle, _autoUpdateToggle;
+
+    // Preview & microphone
+    private readonly ToggleSwitch _previewSoundToggle, _micGateToggle;
+    private readonly DropdownBox _previewDelayBox;
+    private readonly GainSlider _previewVolumeSlider;
+    private readonly Label _previewVolumePct;
+
+    // Storage analyzer
+    private readonly AnalyzerList _analyzerList;
+    private readonly Label _analyzerSummary, _analyzerStatus;
+    private readonly FlatButton _analyzerScanButton;
+    private bool _analyzerBusy, _analyzerScanned;
     private readonly Label _encoderStatus;
     private string _ffmpegText = string.Empty;
     private Color _ffmpegColor = Theme.TextMuted;
@@ -65,7 +77,8 @@ internal sealed class SettingsPage : Panel
     private readonly TextBox _cloudPublicUrl, _cloudLanUrl, _cloudToken, _cloudDeviceName, _cloudDays, _cloudMaxGb, _cloudCacheGb;
     private readonly DropdownBox _cloudRetention;
     private readonly FlatButton _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry;
-    private readonly Label _cloudConnStatus, _cloudQueueStatus, _cloudError;
+    private readonly Label _cloudConnStatus, _cloudError;
+    private readonly CloudQueueView _cloudQueueView;
     private bool _cloudLoading, _cloudBusy;
     private string _cloudConnText = string.Empty;
     private Color _cloudConnColor = Theme.TextMuted;
@@ -78,7 +91,6 @@ internal sealed class SettingsPage : Panel
     private readonly Label _updateLabel;
     private readonly FlatButton _updateButton;
     private bool _updateBusy;
-    private string? _updateDownloadUrl;
 
     public SettingsPage(MainForm host)
     {
@@ -89,13 +101,15 @@ internal sealed class SettingsPage : Panel
         _content = new Panel { BackColor = Theme.Bg, Location = new Point(0, 0) };
         Controls.Add(_content);
 
-        _generalCard = MakeCard("GENERAL · HOTKEY · HOVER PREVIEW", PaintGeneralCard);
+        _generalCard = MakeCard("GENERAL · HOTKEY · UPDATES", PaintGeneralCard);
+        _previewCard = MakeCard("PREVIEW & MICROPHONE", PaintPreviewCard);
         _storageCard = MakeCard("LIBRARY & STORAGE", PaintStorageCard);
+        _analyzerCard = MakeCard("STORAGE ANALYZER", PaintAnalyzerCard);
         _soundCard = MakeCard("CLIP SOUND", PaintSoundCard);
         _overlayCard = MakeCard("OVERLAY", PaintOverlayCard);
         _cloudCard = MakeCard("CLIPSTUDIO CLOUD (PC + CLOUD LIBRARY)", PaintCloudCard);
         _aboutCard = MakeCard("ABOUT & LICENSE", PaintAboutCard);
-        _content.Controls.AddRange([_generalCard, _storageCard, _soundCard, _overlayCard, _cloudCard, _aboutCard]);
+        _content.Controls.AddRange([_generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard]);
 
         // ---------- General / hotkey / preview sound ----------
         _hotkeyBox = new HotkeyCaptureBox();
@@ -108,15 +122,6 @@ internal sealed class SettingsPage : Panel
             _hotkeyBox.SetHotkey(_host.Settings.HotkeyModifiers, _host.Settings.HotkeyKey);
         };
         _generalCard.Controls.Add(_hotkeyReset);
-        _previewSoundToggle = new ToggleSwitch { BackColor = Theme.Card };
-        _previewSoundToggle.CheckedChanged += (_, _) =>
-        {
-            if (_cloudLoading) return;
-            _host.Settings.PreviewSoundEnabled = _previewSoundToggle.Checked;
-            _host.MarkSettingsDirty();
-            _generalCard.Invalidate();
-        };
-        _generalCard.Controls.Add(_previewSoundToggle);
         _autostartToggle = new ToggleSwitch { BackColor = Theme.Card };
         _autostartToggle.CheckedChanged += (_, _) =>
         {
@@ -127,6 +132,15 @@ internal sealed class SettingsPage : Panel
             _generalCard.Invalidate();
         };
         _generalCard.Controls.Add(_autostartToggle);
+        _autoUpdateToggle = new ToggleSwitch { BackColor = Theme.Card };
+        _autoUpdateToggle.CheckedChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            _host.Settings.AutoUpdateEnabled = _autoUpdateToggle.Checked;
+            _host.MarkSettingsDirty();
+            _generalCard.Invalidate();
+        };
+        _generalCard.Controls.Add(_autoUpdateToggle);
         _encoderTest = MakeButton("Test encoders again", AppIcon.Refresh, ButtonStyle.Dark);
         _encoderTest.Click += async (_, _) => await TestEncodersAsync();
         _generalCard.Controls.Add(_encoderTest);
@@ -134,6 +148,46 @@ internal sealed class SettingsPage : Panel
         _encoderStatus.AutoEllipsis = false;
         _encoderStatus.Text = "Tests AMF/NVENC/QSV and software encoders.";
         _generalCard.Controls.Add(_encoderStatus);
+
+        // ---------- Preview & microphone ----------
+        _previewSoundToggle = new ToggleSwitch { BackColor = Theme.Card };
+        _previewSoundToggle.CheckedChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            _host.Settings.PreviewSoundEnabled = _previewSoundToggle.Checked;
+            _host.MarkSettingsDirty();
+            _previewCard.Invalidate();
+        };
+        _previewCard.Controls.Add(_previewSoundToggle);
+        _micGateToggle = new ToggleSwitch { BackColor = Theme.Card };
+        _micGateToggle.CheckedChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            _host.Settings.MicNoiseGateEnabled = _micGateToggle.Checked;
+            _host.MarkSettingsDirty();
+            _previewCard.Invalidate();
+        };
+        _previewCard.Controls.Add(_micGateToggle);
+        _previewDelayBox = new DropdownBox { BackColor = Theme.Card };
+        _previewDelayBox.SetItems(["Instant – 0.15 s", "Fast – 0.3 s", "Normal – 0.5 s", "Relaxed – 0.9 s"], 1);
+        _previewDelayBox.SelectedIndexChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            _host.Settings.PreviewHoverDelayMs = PreviewDelayFromIndex(_previewDelayBox.SelectedIndex);
+            _host.MarkSettingsDirty();
+        };
+        _previewCard.Controls.Add(_previewDelayBox);
+        _previewVolumeSlider = new GainSlider { BackColor = Theme.Card, AccentColor = Theme.Accent, Minimum = 0, Maximum = 100 };
+        _previewVolumeSlider.ValueChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            _host.Settings.PreviewSoundVolume = _previewVolumeSlider.Value;
+            _host.MarkSettingsDirty();
+            if (_previewVolumePct != null) _previewVolumePct.Text = _previewVolumeSlider.Value + "%";
+        };
+        _previewCard.Controls.Add(_previewVolumeSlider);
+        _previewVolumePct = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontLabel, TextAlign = ContentAlignment.MiddleRight, Text = "100%" };
+        _previewCard.Controls.Add(_previewVolumePct);
 
         // ---------- Library & storage (inline storage manager + rebuild index) ----------
         _pathBox = new TextBox { BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontBase };
@@ -158,6 +212,19 @@ internal sealed class SettingsPage : Panel
         _storageCard.Controls.Add(_openFolderButton);
         _storageStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, UseMnemonic = false, Text = "Ready." };
         _storageCard.Controls.Add(_storageStatus);
+
+        // ---------- Storage analyzer (largest clips + duplicates) ----------
+        _analyzerSummary = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = false, UseMnemonic = false, Text = "Scans the library for the largest clips and duplicate files." };
+        _analyzerCard.Controls.Add(_analyzerSummary);
+        _analyzerScanButton = MakeButton("Scan again", AppIcon.Refresh, ButtonStyle.Dark);
+        _analyzerScanButton.Click += async (_, _) => await ScanAnalyzerAsync();
+        _analyzerCard.Controls.Add(_analyzerScanButton);
+        _analyzerList = new AnalyzerList { BackColor = Theme.Card };
+        _analyzerList.RevealRequested += clip => RevealClip(clip);
+        _analyzerList.DeleteRequested += clip => DeleteAnalyzerClip(clip);
+        _analyzerCard.Controls.Add(_analyzerList);
+        _analyzerStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextDim, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "The list shows the 10 largest local clips. Duplicate checks hash only files with the same size." };
+        _analyzerCard.Controls.Add(_analyzerStatus);
 
         // ---------- Clip sound ----------
         _soundToggle = new ToggleSwitch { BackColor = Theme.Card };
@@ -221,13 +288,13 @@ internal sealed class SettingsPage : Panel
         _cloudRetry = MakeButton("Retry queue now", AppIcon.Refresh, ButtonStyle.Dark);
         _cloudRetry.Click += (_, _) => RetryCloudQueue();
         _cloudConnStatus = MakeCardLabel(Theme.FontSmall, Theme.TextMuted);
-        _cloudQueueStatus = MakeCardLabel(Theme.FontSmall, Theme.TextMuted);
+        _cloudQueueView = new CloudQueueView { BackColor = Theme.Card };
         _cloudError = MakeCardLabel(Theme.FontSmall, Theme.Red);
         _cloudCard.Controls.AddRange([
             _cloudEnable, _cloudPreferLan, _cloudLanUploads, _cloudAutoUpload, _cloudOnlyLan, _cloudShowToken,
             _cloudPublicUrl, _cloudLanUrl, _cloudToken, _cloudDeviceName, _cloudDays, _cloudMaxGb, _cloudCacheGb, _cloudRetention,
             _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry,
-            _cloudConnStatus, _cloudQueueStatus, _cloudError
+            _cloudConnStatus, _cloudQueueView, _cloudError
         ]);
 
         // ---------- About & license ----------
@@ -343,7 +410,9 @@ internal sealed class SettingsPage : Panel
                 y += card.Height + gap;
             }
             Place(_generalCard, 232);
+            Place(_previewCard, 180);
             Place(_storageCard, 232);
+            Place(_analyzerCard, 440);
             Place(_soundCard, 180);
             Place(_overlayCard, 146);
             Place(_cloudCard, 500);
@@ -364,10 +433,28 @@ internal sealed class SettingsPage : Panel
         int lx = Theme.S(this, 18), rx = lx + half + Theme.S(this, 24);
         _hotkeyBox.Bounds = new Rectangle(lx, Theme.S(this, 64), Math.Min(Theme.S(this, 260), half - Theme.S(this, 118)), Theme.S(this, 36));
         _hotkeyReset.Bounds = new Rectangle(_hotkeyBox.Right + Theme.S(this, 8), Theme.S(this, 64), Theme.S(this, 110), Theme.S(this, 36));
-        _previewSoundToggle.Bounds = new Rectangle(rx, Theme.S(this, 48), Theme.S(this, 36), Theme.S(this, 20));
-        _autostartToggle.Bounds = new Rectangle(rx, Theme.S(this, 112), Theme.S(this, 36), Theme.S(this, 20));
+        _autostartToggle.Bounds = new Rectangle(rx, Theme.S(this, 48), Theme.S(this, 36), Theme.S(this, 20));
+        _autoUpdateToggle.Bounds = new Rectangle(rx, Theme.S(this, 86), Theme.S(this, 36), Theme.S(this, 20));
         _encoderTest.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 180), Theme.S(this, 168), Theme.S(this, 32));
         _encoderStatus.Bounds = new Rectangle(Theme.S(this, 196), Theme.S(this, 176), cw - Theme.S(this, 36) - Theme.S(this, 178), Theme.S(this, 40));
+
+        // Preview & microphone
+        c = _previewCard; cw = c.Width;
+        int pInner = cw - Theme.S(this, 36);
+        int pCol = (pInner - Theme.S(this, 24)) / 2;
+        lx = Theme.S(this, 18); rx = lx + pCol + Theme.S(this, 24);
+        _previewSoundToggle.Bounds = new Rectangle(lx, Theme.S(this, 48), Theme.S(this, 36), Theme.S(this, 20));
+        _micGateToggle.Bounds = new Rectangle(lx, Theme.S(this, 88), Theme.S(this, 36), Theme.S(this, 20));
+        _previewDelayBox.Bounds = new Rectangle(rx, Theme.S(this, 64), Math.Min(Theme.S(this, 190), pCol), Theme.S(this, 30));
+        _previewVolumeSlider.Bounds = new Rectangle(rx, Theme.S(this, 126), Math.Max(Theme.S(this, 80), pCol - Theme.S(this, 56)), Theme.S(this, 22));
+        _previewVolumePct.Bounds = new Rectangle(rx + pCol - Theme.S(this, 46), Theme.S(this, 126), Theme.S(this, 44), Theme.S(this, 22));
+
+        // Storage analyzer
+        c = _analyzerCard; cw = c.Width;
+        _analyzerSummary.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 38), cw - Theme.S(this, 36) - Theme.S(this, 128), Theme.S(this, 38));
+        _analyzerScanButton.Bounds = new Rectangle(cw - Theme.S(this, 18) - Theme.S(this, 116), Theme.S(this, 36), Theme.S(this, 116), Theme.S(this, 30));
+        _analyzerList.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 82), cw - Theme.S(this, 36), Theme.S(this, 322));
+        _analyzerStatus.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 410), cw - Theme.S(this, 36), Theme.S(this, 20));
 
         // Storage
         c = _storageCard; cw = c.Width;
@@ -417,7 +504,7 @@ internal sealed class SettingsPage : Panel
         _cloudDays.Bounds = new Rectangle(rx, Theme.S(this, 118), fw, Theme.S(this, 28));
         _cloudMaxGb.Bounds = new Rectangle(rx + fw + Theme.S(this, 8), Theme.S(this, 118), fw, Theme.S(this, 28));
         _cloudCacheGb.Bounds = new Rectangle(rx + (fw + Theme.S(this, 8)) * 2, Theme.S(this, 118), fw, Theme.S(this, 28));
-        _cloudQueueStatus.Bounds = new Rectangle(rx, Theme.S(this, 206), colW, Theme.S(this, 126));
+        _cloudQueueView.Bounds = new Rectangle(rx, Theme.S(this, 206), colW, Theme.S(this, 126));
         int bw = (colW - Theme.S(this, 8)) / 2;
         _cloudUploadAll.Bounds = new Rectangle(rx, Theme.S(this, 338), bw, Theme.S(this, 32));
         _cloudFreeUp.Bounds = new Rectangle(rx + bw + Theme.S(this, 8), Theme.S(this, 338), bw, Theme.S(this, 32));
@@ -451,13 +538,37 @@ internal sealed class SettingsPage : Panel
         int half = (lw - 36 - 24) / 2;
         int lx = 18, rx = lx + half + 24;
         DrawText(g, c, "Global clip hotkey", lx, 42, half, 18, Theme.TextMuted);
-        DrawText(g, c, "Hover preview sound (global)", rx + 46, 46, half - 46, 22, Theme.Text);
-        DrawText(g, c, _host.Settings.PreviewSoundEnabled ? "On – hover previews play audio." : "Off – hover previews are muted.", rx + 46, 68, half - 46, 16, _host.Settings.PreviewSoundEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
-        DrawText(g, c, "Start ClipStudio with Windows (autostart)", rx + 46, 110, half - 46, 22, Theme.Text);
+        DrawText(g, c, "Start with Windows (autostart)", rx + 46, 46, half - 46, 22, Theme.Text);
+        DrawText(g, c, "Opens minimized to the tray after you sign in.", rx + 46, 68, half - 46, 16, Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Automatic updates", rx + 46, 84, half - 46, 22, Theme.Text);
+        DrawText(g, c, _host.Settings.AutoUpdateEnabled ? "On – checks GitHub and downloads installers in the background." : "Off – check manually under About & license.", rx + 46, 106, half - 46, 16, _host.Settings.AutoUpdateEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Click the field, then press your key or key combination (e.g. F9 or Ctrl+Shift+F9). Saved immediately – Esc cancels. Letters/digits need Ctrl, Alt or Shift.", lx, 108, half - 12, 36, Theme.TextDim, Theme.FontTiny,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         DrawText(g, c, _ffmpegText, 18, 156, lw - 36, 16, _ffmpegColor, Theme.FontTiny);
     }
+
+    private void PaintPreviewCard(Graphics g, DrawCard c)
+    {
+        int lw = LogicalWidth(c);
+        int half = (lw - 36 - 24) / 2;
+        int lx = 18, rx = lx + half + 24;
+        DrawText(g, c, "Hover preview sound (global)", lx + 46, 46, half - 46, 22, Theme.Text);
+        DrawText(g, c, _host.Settings.PreviewSoundEnabled ? "On – hover previews play audio." : "Off – hover previews are muted.", lx + 46, 68, half - 46, 16, _host.Settings.PreviewSoundEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Microphone noise gate", lx + 46, 86, half - 46, 22, Theme.Text);
+        DrawText(g, c, _host.Settings.MicNoiseGateEnabled ? "On – mutes mic background noise in speech pauses (keyboard, fans)." : "Off – raw microphone signal.", lx + 46, 108, half - 46, 16, _host.Settings.MicNoiseGateEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Hover preview delay", rx, 46, half, 18, Theme.TextMuted, Theme.FontTiny);
+        DrawText(g, c, "Preview volume", rx, 104, half - 56, 18, Theme.TextMuted, Theme.FontTiny);
+        DrawText(g, c, "Delay before the preview starts · volume of the preview audio.", rx, 152, half, 18, Theme.TextDim, Theme.FontTiny);
+    }
+
+    private void PaintAnalyzerCard(Graphics g, DrawCard c)
+    {
+        // Summary, scan button, list and status are regular controls; card paints the title only.
+    }
+
+    private static int PreviewDelayFromIndex(int index) => index switch { 0 => 150, 1 => 300, 2 => 500, _ => 900 };
+
+    private static int IndexFromPreviewDelay(int ms) => ms <= 200 ? 0 : ms <= 400 ? 1 : ms <= 700 ? 2 : 3;
 
     private void PaintStorageCard(Graphics g, DrawCard c)
     {
@@ -524,6 +635,11 @@ internal sealed class SettingsPage : Panel
         var s = _host.Settings;
         _hotkeyBox.SetHotkey(s.HotkeyModifiers, s.HotkeyKey);
         _previewSoundToggle.SetCheckedSilent(s.PreviewSoundEnabled);
+        _micGateToggle.SetCheckedSilent(s.MicNoiseGateEnabled);
+        _autoUpdateToggle.SetCheckedSilent(s.AutoUpdateEnabled);
+        _previewDelayBox.SelectIndexSilent(IndexFromPreviewDelay(s.PreviewHoverDelayMs));
+        _previewVolumeSlider.SetValueSilent(s.PreviewSoundVolume);
+        _previewVolumePct.Text = s.PreviewSoundVolume + "%";
         _autostartToggle.SetCheckedSilent(s.AutostartWithWindows);
         _soundToggle.SetCheckedSilent(s.ClipSoundEnabled);
         _soundVolume.SetValueSilent(s.ClipSoundVolume);
@@ -555,22 +671,38 @@ internal sealed class SettingsPage : Panel
         UpdateStorageInfo();
         RefreshCloudStatus();
         if (!_updateBusy) SetUpdateResult(_host.UpdateResult);
-        foreach (var card in new[] { _generalCard, _storageCard, _soundCard, _overlayCard, _cloudCard, _aboutCard }) card.Invalidate();
+        foreach (var card in new[] { _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard }) card.Invalidate();
+        _analyzerScanned = false;
+        if (Visible) _ = ScanAnalyzerAsync();
         PerformLayout();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible && !_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
     }
 
     // ------------------------------------------------------------------ Update checker UI
 
+    /// <summary>Refreshes the About update row from the host state (check result, download progress, installer ready).</summary>
+    public void RefreshUpdateUi()
+    {
+        if (_updateBusy) return;
+        SetUpdateResult(_host.UpdateResult);
+    }
+
     private async Task OnUpdateButtonClickAsync()
     {
-        if (_updateDownloadUrl != null)
+        if (_host.UpdateDownloading) return;
+        if (_host.UpdateInstallerPath != null && File.Exists(_host.UpdateInstallerPath))
         {
-            try { Process.Start(new ProcessStartInfo(_updateDownloadUrl) { UseShellExecute = true }); }
-            catch (Exception ex)
-            {
-                Log.Warn("Update download link could not be opened", ex);
-                _host.SetToast("Download page could not be opened: " + ex.Message, ToastKind.Warning, 4);
-            }
+            _host.InstallDownloadedUpdate();
+            return;
+        }
+        if (_host.UpdateResult is { Ok: true, Update: { } info })
+        {
+            _host.StartUpdateDownload(info);
             return;
         }
         await CheckForUpdatesAsync();
@@ -580,7 +712,6 @@ internal sealed class SettingsPage : Panel
     {
         if (_updateBusy) return;
         _updateBusy = true;
-        _updateDownloadUrl = null;
         _updateButton.Enabled = false;
         _updateButton.Text = "Checking…";
         _updateLabel.ForeColor = Theme.TextMuted;
@@ -588,7 +719,7 @@ internal sealed class SettingsPage : Panel
         _aboutCard.Invalidate();
         try
         {
-            await _host.RunUpdateCheckAsync(); // updates the UI via SetUpdateResult
+            await _host.RunUpdateCheckAsync(); // updates the UI via RefreshUpdateUi
         }
         finally
         {
@@ -601,47 +732,70 @@ internal sealed class SettingsPage : Panel
         }
     }
 
-    /// <summary>Shows the result of the last update check (null = not checked yet).</summary>
+    /// <summary>Shows the result of the last update check (null = not checked yet) and the download/install state.</summary>
     public void SetUpdateResult(UpdateCheckResult? res)
     {
         if (_updateLabel == null || _updateLabel.IsDisposed || _updateButton == null || _updateButton.IsDisposed) return;
         var current = MainForm.CurrentAppVersion;
+        bool downloading = _host.UpdateDownloading;
+        bool ready = _host.UpdateInstallerPath != null && File.Exists(_host.UpdateInstallerPath);
         if (res == null)
         {
             _updateLabel.Text = "Updates: not checked yet. Checks GitHub releases for a newer version.";
             _updateLabel.ForeColor = Theme.TextMuted;
-            _updateDownloadUrl = null;
             _updateButton.Text = "Check for updates";
             _updateButton.Style = ButtonStyle.Dark;
             _updateButton.AccentOverride = null;
+            _updateButton.Enabled = !downloading;
         }
         else if (!res.Ok)
         {
             _updateLabel.Text = "Update check failed: " + (res.Error ?? "unknown error");
             _updateLabel.ForeColor = Theme.Amber;
-            _updateDownloadUrl = null;
             _updateButton.Text = "Check for updates";
             _updateButton.Style = ButtonStyle.Dark;
             _updateButton.AccentOverride = null;
+            _updateButton.Enabled = !downloading;
         }
         else if (res.Update != null)
         {
             var info = res.Update;
-            _updateLabel.Text = $"Update available: v{info.LatestVersion.ToString(3)} (installed: v{current.ToString(3)}) – download the new installer from GitHub.";
-            _updateLabel.ForeColor = Theme.Accent;
-            _updateDownloadUrl = info.InstallerUrl ?? info.ReleaseUrl;
-            _updateButton.Text = "Download update";
-            _updateButton.Style = ButtonStyle.Primary;
-            _updateButton.AccentOverride = Theme.Accent;
+            if (downloading)
+            {
+                _updateLabel.Text = $"Downloading update v{info.LatestVersion.ToString(3)}… {_host.UpdateDownloadProgress * 100:0}% (in the background).";
+                _updateLabel.ForeColor = Theme.Accent;
+                _updateButton.Text = "Downloading…";
+                _updateButton.Style = ButtonStyle.Dark;
+                _updateButton.AccentOverride = null;
+                _updateButton.Enabled = false;
+            }
+            else if (ready)
+            {
+                _updateLabel.Text = $"Update v{info.LatestVersion.ToString(3)} is ready – install now (ClipStudio restarts).";
+                _updateLabel.ForeColor = Theme.Green;
+                _updateButton.Text = "Install update";
+                _updateButton.Style = ButtonStyle.Primary;
+                _updateButton.AccentOverride = Theme.Accent;
+                _updateButton.Enabled = true;
+            }
+            else
+            {
+                _updateLabel.Text = $"Update available: v{info.LatestVersion.ToString(3)} (installed: v{current.ToString(3)}) – download the installer.";
+                _updateLabel.ForeColor = Theme.Accent;
+                _updateButton.Text = "Download update";
+                _updateButton.Style = ButtonStyle.Primary;
+                _updateButton.AccentOverride = Theme.Accent;
+                _updateButton.Enabled = true;
+            }
         }
         else
         {
             _updateLabel.Text = $"You are up to date (v{current.ToString(3)}).";
             _updateLabel.ForeColor = Theme.Green;
-            _updateDownloadUrl = null;
             _updateButton.Text = "Check for updates";
             _updateButton.Style = ButtonStyle.Dark;
             _updateButton.AccentOverride = null;
+            _updateButton.Enabled = !downloading;
         }
         _updateButton.Invalidate();
         _aboutCard?.Invalidate();
@@ -675,52 +829,161 @@ internal sealed class SettingsPage : Panel
 
     public void RefreshCloudStatus()
     {
-        if (_cloudQueueStatus == null || _cloudQueueStatus.IsDisposed) return;
+        if (_cloudQueueView == null || _cloudQueueView.IsDisposed) return;
         try
         {
             var s = _host.Settings.Cloud;
-            var lines = new List<string>();
-            if (!s.Enabled) lines.Add("Cloud mode is off – the library shows local clips only.");
-            else if (!s.IsConfigured) lines.Add("Cloud mode is not fully configured (URL + token required).");
+            string headline;
+            Color headColor;
+            string sub;
+            if (!s.Enabled)
+            {
+                headline = "Cloud mode is off – the library shows local clips only.";
+                headColor = Theme.TextMuted;
+                sub = string.Empty;
+            }
+            else if (!s.IsConfigured)
+            {
+                headline = "Cloud mode is not fully configured (URL + token required).";
+                headColor = Theme.Amber;
+                sub = string.Empty;
+            }
             else if (_host.CloudIndex.Online)
             {
-                lines.Add($"Connected: {_host.CloudIndex.InstanceName ?? "Cloud server"}");
-                lines.Add($"Base URL: {_host.CloudIndex.BaseUrl ?? _host.CloudApi.CurrentBaseUrl}");
-                lines.Add($"Cloud library: {_host.CloudIndex.Clips.Count} clip(s) · updated {(_host.CloudIndex.FetchedAtUtc?.ToLocalTime().ToString("HH:mm:ss") ?? "never")}");
+                headline = $"Connected: {_host.CloudIndex.InstanceName ?? "Cloud server"}";
+                headColor = Theme.Green;
+                sub = $"Cloud library: {_host.CloudIndex.Clips.Count} clip(s) · updated {(_host.CloudIndex.FetchedAtUtc?.ToLocalTime().ToString("HH:mm:ss") ?? "never")}";
             }
             else
             {
-                lines.Add("Cloud offline" + (string.IsNullOrWhiteSpace(_host.CloudIndex.LastError) ? string.Empty : " – " + _host.CloudIndex.LastError));
-                lines.Add($"Cached cloud index: {_host.CloudIndex.Clips.Count} clip(s)");
+                headline = "Cloud offline" + (string.IsNullOrWhiteSpace(_host.CloudIndex.LastError) ? string.Empty : " – " + _host.CloudIndex.LastError);
+                headColor = Theme.Amber;
+                sub = $"Cached cloud index: {_host.CloudIndex.Clips.Count} clip(s)";
             }
+
             var snap = _host.CloudQueue.Snapshot();
-            if (snap.Uploads.Count == 0 && snap.PatchCount == 0) lines.Add("Upload queue: empty");
+            var rows = new List<CloudQueueRow>();
+            foreach (var u in snap.Uploads.Take(3))
+            {
+                string state;
+                Color color;
+                double progress = -1;
+                if (u.State == "uploading")
+                {
+                    state = $"uploading {Math.Clamp(u.Progress, 0, 100):0}%";
+                    color = Theme.Accent;
+                    progress = Math.Clamp(u.Progress / 100.0, 0, 1);
+                }
+                else if (u.State == "waiting")
+                {
+                    double wait = u.NextAttemptUtc.HasValue ? Math.Max(0, (u.NextAttemptUtc.Value - DateTime.UtcNow).TotalSeconds) : 0;
+                    state = $"retry in {wait:0}s" + (u.Attempts > 0 ? $" (try {u.Attempts + 1})" : string.Empty);
+                    color = Theme.Amber;
+                }
+                else
+                {
+                    state = "queued";
+                    color = Theme.TextMuted;
+                }
+                rows.Add(new CloudQueueRow { Title = u.FileName, State = state, Progress = progress, Color = color });
+            }
+            var extras = new List<string>();
+            if (snap.Uploads.Count == 0 && snap.PatchCount == 0) extras.Add("Upload queue: empty");
             else
             {
-                string q = $"Upload queue: {snap.Uploads.Count} upload(s)";
-                if (snap.PatchCount > 0) q += $" · {snap.PatchCount} rename(s) pending";
-                lines.Add(q);
-                foreach (var u in snap.Uploads.Take(2))
-                {
-                    if (u.State == "uploading") lines.Add($"  ↑ {u.FileName} – {u.Progress:0}%");
-                    else if (u.State == "waiting") lines.Add($"  ! {u.FileName} – retry in {(u.NextAttemptUtc.HasValue ? Math.Max(0, (u.NextAttemptUtc.Value - DateTime.UtcNow).TotalSeconds) : 0):0}s");
-                    else lines.Add($"  • {u.FileName} – queued");
-                }
-                if (snap.Uploads.Count > 2) lines.Add($"  … and {snap.Uploads.Count - 2} more");
+                string q = $"Uploads: {snap.Uploads.Count}";
+                if (snap.Uploads.Count > 3) q += $" (+{snap.Uploads.Count - 3} more)";
+                if (snap.PatchCount > 0) q += $" · renames pending: {snap.PatchCount}";
+                extras.Add(q);
+                if (snap.Paused) extras.Add("Queue paused – click “Retry queue now”.");
+                var firstErr = snap.Uploads.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.LastError));
+                if (firstErr != null) extras.Add("Last error: " + firstErr.LastError);
             }
             var (cacheBytes, cacheFiles) = CloudPlaybackCache.GetStats(AppPaths.DataDir);
             int localCount = 0;
             try { localCount = _host.Library.GetAll().Count; } catch { /* ignore */ }
-            lines.Add($"Local library: {localCount} clip(s) · playback cache: {UiFormat.FileSize(cacheBytes)} ({cacheFiles} file(s))");
-            _cloudQueueStatus.Text = string.Join("\n", lines);
+            string footer = $"This PC: {localCount} clip(s) · playback cache {UiFormat.FileSize(cacheBytes)} ({cacheFiles} file(s))";
+            string baseUrl = _host.CloudIndex.Online && !string.IsNullOrWhiteSpace(_host.CloudIndex.BaseUrl) ? "Base URL: " + _host.CloudIndex.BaseUrl + " · " : string.Empty;
+            _cloudQueueView.SetContent(headline, headColor, (baseUrl + sub).Trim().Length > 0 ? baseUrl + sub : null, rows, string.Join(" · ", extras), footer);
             _cloudConnStatus.Text = _cloudConnText;
             _cloudConnStatus.ForeColor = _cloudConnColor;
         }
         catch (Exception ex)
         {
-            _cloudQueueStatus.Text = "Status unavailable: " + ex.Message;
+            _cloudQueueView.SetContent("Status unavailable", Theme.Amber, ex.Message, [], null, string.Empty);
         }
         _cloudCard?.Invalidate();
+    }
+
+    // ------------------------------------------------------------------ Storage analyzer
+
+    private async Task ScanAnalyzerAsync()
+    {
+        if (_analyzerBusy) return;
+        _analyzerBusy = true;
+        _analyzerScanButton.Enabled = false;
+        _analyzerSummary.Text = "Scanning the local library for the largest clips and duplicate files …";
+        _analyzerStatus.Text = "Reading file sizes …";
+        _analyzerCard.Invalidate();
+        try
+        {
+            var clips = _host.Library.GetAll();
+            var progress = new Progress<string>(p => { if (!IsDisposed) _analyzerStatus.Text = p; });
+            var res = await Task.Run(() => StorageAnalyzer.AnalyzeAsync(clips, AppPaths.DataDir, progress));
+            if (IsDisposed) return;
+            _analyzerScanned = true;
+            string free = res.DriveReady ? UiFormat.FileSize(res.FreeBytes) + " free" : "free space unknown";
+            _analyzerSummary.Text = $"Local library: {res.ClipCount} clip(s) · {UiFormat.FileSize(res.TotalBytes)} · {free}.\nDuplicates: {res.DuplicateGroups.Count} group(s) · {UiFormat.FileSize(res.DuplicateWastedBytes)} wasted.";
+            _analyzerList.SetItems(res.Largest);
+            _analyzerStatus.Text = res.DuplicateGroups.Count > 0
+                ? $"Duplicate groups: {string.Join(", ", res.DuplicateGroups.Take(3).Select(g => $"{g.Clips.Count}× {UiFormat.FileSize(g.SizeBytes)}"))}{(res.DuplicateGroups.Count > 3 ? " …" : "")} · {res.HashedFiles} file(s) hashed. The list shows the 10 largest local clips."
+                : $"No duplicate files found ({res.HashedFiles} file(s) hashed). The list shows the 10 largest local clips.";
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Storage analyzer failed", ex);
+            if (!IsDisposed)
+            {
+                _analyzerSummary.Text = "Analyzer failed: " + ex.Message;
+                _analyzerStatus.Text = "The scan could not be completed.";
+            }
+        }
+        finally
+        {
+            _analyzerBusy = false;
+            if (!IsDisposed)
+            {
+                _analyzerScanButton.Enabled = true;
+                _analyzerCard.Invalidate();
+            }
+        }
+    }
+
+    private void RevealClip(LibraryClip clip)
+    {
+        if (!clip.IsLocal || string.IsNullOrEmpty(clip.FilePath) || !File.Exists(clip.FilePath))
+        {
+            _host.SetToast("Clip file not found on this PC.", ToastKind.Warning, 3);
+            return;
+        }
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{clip.FilePath}\"") { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            Log.Warn("Explorer could not be opened", ex);
+            _host.SetToast("Folder could not be opened: " + ex.Message, ToastKind.Warning, 4);
+        }
+    }
+
+    private void DeleteAnalyzerClip(LibraryClip clip)
+    {
+        if (!clip.IsLocal) return;
+        var r = MessageBox.Show(this,
+            $"Move this clip from this PC to the Recycle Bin?\n\n{ClipTitles.DisplayTitle(clip)}\n{UiFormat.FileSize(clip.SizeBytes)} · {UiFormat.DurationShort(clip.DurationSeconds)}",
+            "Storage analyzer", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (r != DialogResult.Yes) return;
+        _host.RemoveFromThisPc(clip);
+        _analyzerScanned = false;
+        _ = ScanAnalyzerAsync();
     }
 
     // ------------------------------------------------------------------ Actions: hotkey, sound, overlay

@@ -423,13 +423,56 @@ internal sealed class ClipViewerForm : Form
             if (!_trimBusy) Close();
             return;
         }
+        if (_trimBusy) return;
+        // While typing in a text box (trim/range/folder fields) all keys edit the text instead.
+        if (ActiveControl is TextBoxBase) return;
         if (e.KeyCode == Keys.Delete)
         {
-            // While typing in a text box (range/folder field) Delete edits the text instead.
-            if (ActiveControl is TextBoxBase) return;
             e.Handled = true;
             e.SuppressKeyPress = true;
             _ = QuickDeleteAsync();
+            return;
+        }
+        if (e.Control || e.Alt) return;
+        double duration = _clip.DurationSeconds > 0.05 ? _clip.DurationSeconds : 0;
+        double pos = _player?.PositionSeconds ?? _seekBar.Position;
+        switch (e.KeyCode)
+        {
+            case Keys.Space:
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                TogglePlay();
+                return;
+            case Keys.Left:
+            case Keys.Right:
+            {
+                double step = e.Shift ? 0.1 : 1.0;
+                double target = pos + (e.KeyCode == Keys.Left ? -step : step);
+                SeekTo(Math.Clamp(target, 0, duration > 0 ? duration : Math.Max(0, target)));
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            }
+            case Keys.Home:
+                SeekTo(0);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            case Keys.End:
+                if (duration > 0) SeekTo(duration);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            case Keys.I:
+                SetTrimBoundary(start: true);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
+            case Keys.O:
+                SetTrimBoundary(start: false);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                return;
         }
     }
 

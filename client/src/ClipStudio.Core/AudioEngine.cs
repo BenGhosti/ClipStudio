@@ -40,6 +40,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     private CaptureMode _captureMode = CaptureMode.Replay;
     private readonly List<VideoCaptureTrack> _videoTracks = [];
     private long _pcSuppressUntilQpc;
+    private bool _micGateOpen;
+    private float _micGateGain = 1f;
+    private float[] _micGateScratch = new float[8192];
 
     private int _chunkCounter;
     private int _saveCounter;
@@ -250,6 +253,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _sessionWorkDir = sessionWork;
                 _sessionStartLocal = DateTime.Now;
                 _t0 = Stopwatch.GetTimestamp();
+                _micGateOpen = false;
+                _micGateGain = 1f;
                 _discordPid = discordInfo?.Pid;
                 _captureMode = mode == CaptureMode.Continuous ? CaptureMode.Continuous : CaptureMode.Replay;
                 ResetRollingStateLocked();
@@ -1055,8 +1060,47 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             }
             if (peak > _meterPeak[t]) _meterPeak[t] = peak;
             if (peak > _wavePeak[t]) _wavePeak[t] = peak;
+            if (stream.Track == TrackKind.Mic && _captureOptions.MicNoiseGate)
+                samples = ApplyMicNoiseGate(samples);
             RoutePacketLocked(stream.Timeline, qpcPosition, samples, frames);
         }
+    }
+
+    /// <summary>
+    /// Simple noise gate for the microphone stem: opens above -42 dBFS, closes below -52 dBFS (hysteresis) with a
+    /// fast 8 ms attack and a smooth 160 ms release, so background noise in speech pauses is muted without clipping words.
+    /// </summary>
+    private ReadOnlySpan<float> ApplyMicNoiseGate(ReadOnlySpan<float> samples)
+    {
+        int frames = samples.Length / 2;
+        if (frames <= 0) return samples;
+        float peak = 0f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float a = Math.Abs(samples[i]);
+            if (a > peak) peak = a;
+        }
+        float db = peak > 1e-6f ? 20f * MathF.Log10(peak) : -120f;
+        const float openDb = -42f, closeDb = -52f;
+        if (db >= openDb) _micGateOpen = true;
+        else if (db <= closeDb) _micGateOpen = false;
+        float dt = frames / (float)AudioConst.SampleRate;
+        float target = _micGateOpen ? 1f : 0f;
+        float tau = _micGateOpen ? 0.008f : 0.160f;
+        float coeff = 1f - MathF.Exp(-dt / tau);
+        _micGateGain += (target - _micGateGain) * coeff;
+        if (_micGateGain >= 0.999f) return samples;
+        if (_micGateScratch.Length < samples.Length) _micGateScratch = new float[Math.Max(samples.Length, _micGateScratch.Length * 2)];
+        if (_micGateGain <= 0.0005f)
+        {
+            _micGateScratch.AsSpan(0, samples.Length).Clear();
+        }
+        else
+        {
+            float g = _micGateGain;
+            for (int i = 0; i < samples.Length; i++) _micGateScratch[i] = samples[i] * g;
+        }
+        return _micGateScratch.AsSpan(0, samples.Length);
     }
 
     private void OnStreamError(CaptureStream stream, Exception ex)
@@ -1266,6 +1310,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             MicEnabled = c.MicEnabled,
             DiscordEnabled = c.DiscordEnabled,
             PcEnabled = c.PcEnabled,
+            MicNoiseGate = c.MicNoiseGate,
             ProcessNameOverride = c.ProcessNameOverride,
             ClipLengthFrames = ClampClipLength(c.ClipLengthFrames)
         };

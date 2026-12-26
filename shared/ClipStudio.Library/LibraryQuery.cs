@@ -16,6 +16,8 @@ public sealed class LibraryQuery
     public string Presence { get; set; } = "all";
     /// <summary>all | device name (case-insensitive)</summary>
     public string Device { get; set; } = "all";
+    /// <summary>Only pinned/favorite clips.</summary>
+    public bool PinnedOnly { get; set; }
     /// <summary>newest | oldest | title | largest | longest</summary>
     public string Sort { get; set; } = "newest";
 
@@ -57,6 +59,7 @@ public sealed class LibraryQuery
             string dn = c.DeviceName ?? string.Empty;
             if (!string.Equals(dn, Device, StringComparison.OrdinalIgnoreCase)) return false;
         }
+        if (PinnedOnly && !c.Pinned) return false;
 
         string q = Text.Trim();
         if (q.Length == 0) return true;
@@ -94,7 +97,8 @@ public sealed class LibraryQuery
             c.IsCloudOnly ? "cloud cloud only" : c.IsLocal ? "this pc local" : string.Empty,
             c.IsCloud ? "cloud" : string.Empty,
             c.CloudTombstone ? "removed from cloud" : string.Empty,
-            c.PendingUpload ? "uploading pending" : string.Empty
+            c.PendingUpload ? "uploading pending" : string.Empty,
+            c.Pinned ? "favorite pinned" : string.Empty
         };
         return string.Join(" ", parts.Where(p => !string.IsNullOrEmpty(p))).ToLowerInvariant();
     }

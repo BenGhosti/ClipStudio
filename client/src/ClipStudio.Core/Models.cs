@@ -30,6 +30,7 @@ public sealed class CaptureOptions
     public bool MicEnabled { get; set; } = true;
     public bool DiscordEnabled { get; set; } = true;
     public bool PcEnabled { get; set; } = true;
+    public bool MicNoiseGate { get; set; } = false;
 
     /// <summary>Länge eines Clips in Frames bei 48 kHz. Standard: 5 Minuten.</summary>
     public long ClipLengthFrames { get; set; } = 5 * AudioConst.FramesPerMinute;
