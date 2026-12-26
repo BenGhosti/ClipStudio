@@ -1,6 +1,25 @@
 # ClipStudio
 
-ClipStudio is a lightweight Medal-style recorder for Windows: continuous capture of **microphone**, **Discord** and **PC audio**, optional **video** per monitor (hardware or software encoders), a RAM-only **Clip Buffer** saved with a configurable global hotkey, and a clean **MKV library** with embedded metadata, remix/export, Medal import and a rebuildable index.
+ClipStudio is a private, self-hosted **Medal alternative for Windows**: continuous capture of **microphone**, **Discord** and **PC audio**, optional **video** per monitor (hardware or software encoders), a RAM-only **Clip Buffer** saved with a configurable global hotkey, and a clean **MKV library** with embedded metadata, in-app viewer/mixer/export, Medal import, rebuildable index and optional self-hosted cloud sync.
+
+## Screenshots
+
+![ClipStudio Library – clip grid with thumbnails, search, filters and inline card actions](docs/screenshots/library.png)
+
+![ClipStudio Viewer – video playback, multi-track audio mixer and export panel](docs/screenshots/viewer.png)
+
+![ClipStudio Settings – clip sound, overlay and cloud options inline](docs/screenshots/settings.png)
+
+## What makes ClipStudio special
+
+- **Instant replay like Medal – but completely yours.** A RAM-only clip buffer keeps the last minutes of audio/video in memory; nothing touches the SSD until you press the hotkey. No account, no subscription, no telemetry, no forced cloud – and if you want cloud access, you host it yourself.
+- **Every clip is a multi-track recording, not a flat screen capture.** Microphone, Discord and PC Audio are stored as separate stems (+ a Mix track) in one MKV; multiple monitors become separate video tracks. Hardware encoders (AMD AMF, NVIDIA NVENC, Intel QSV) or software x264/x265/SVT-AV1, HEVC/AV1/Opus – detected automatically.
+- **Studio tools built right into the app.** Click a card to open the viewer with a live per-track mute and 0–200 % gain mixer; export the remix as MP4/MKV (video copy, no re-encode) or as audio-only soundboard clips (WAV, MP3, OGG, FLAC, M4A) with an exact time range. The master MKV is never modified.
+- **A library that is just files.** One flat folder of master MKVs with all metadata embedded as Matroska tags; `library.db` is only a rebuildable cache. Move, copy or rename the MKVs freely – ClipStudio rebuilds the index from the files. Rename clips inline directly on the card, no dialog.
+- **Real Medal import – including what other tools drop.** Brings over Medal clips with all audio tracks and custom clip names (read from Medal v4's own library database), remuxes or compresses them with hardware encoders, and a checkup keeps track of what is missing – duplicate-free.
+- **Optional self-hosted cloud (PC + Unraid).** One merged library across your PC and your own ClipStudio Cloud server, with offline upload/rename queue, retention rules (keep all / days / GB / cloud-only with SHA-256-verified eviction and pinned clips), streaming playback/export from the cloud, and browser share links with PIN, expiry, revocation and watermark. LAN-first, unlimited clips, runs in Docker on your own hardware behind your reverse proxy.
+- **Feels native and gets out of your way.** Single self-contained .NET 10 WinForms EXE, global hotkey that works inside games (no game hooks or injection), optional clip sound with PC Audio ducking so it never ends up in a clip, click-through “Clipped!” overlay, first-run setup assistant and one inline Settings page without popup mazes.
+- **Fast where it matters.** Smooth virtualized library (cards rendered in the background and blitted natively, thumbnails cached in RAM + on disk), smooth 60 fps capture, asynchronous Medal import and FFmpeg-powered playback for HEVC/AV1/Opus without extra codecs.
 
 ## Repository layout
 
