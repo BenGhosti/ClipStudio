@@ -50,7 +50,7 @@ internal sealed class ClipViewerForm : Form
             base.OnLayout(e);
             if (_toggle is null || _slider is null) return;
             _toggle.Bounds = new Rectangle(Theme.S(this, 6), (Height - _toggle.Height) / 2, _toggle.Width, _toggle.Height);
-            _slider.Bounds = new Rectangle(Theme.S(this, 124), (Height - Theme.S(this, 22)) / 2, Math.Max(40, Width - Theme.S(this, 124) - Theme.S(this, 46)), Theme.S(this, 22));
+            _slider.Bounds = new Rectangle(Theme.S(this, 146), (Height - Theme.S(this, 22)) / 2, Math.Max(40, Width - Theme.S(this, 146) - Theme.S(this, 46)), Theme.S(this, 22));
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -58,7 +58,7 @@ internal sealed class ClipViewerForm : Form
             var g = e.Graphics;
             g.Clear(BackColor);
             var col = _toggle.Checked ? Theme.Text : Theme.TextDim;
-            TextRenderer.DrawText(g, TrackTitle, Theme.FontLabel, new Rectangle(Theme.S(this, 44), 0, Theme.S(this, 78), Height), col, Theme.LeftCenter);
+            TextRenderer.DrawText(g, TrackTitle, Theme.FontLabel, new Rectangle(Theme.S(this, 44), 0, Theme.S(this, 98), Height), col, Theme.LeftCenter);
             TextRenderer.DrawText(g, _slider.Value + "%", Theme.FontTiny, new Rectangle(Width - Theme.S(this, 42), 0, Theme.S(this, 40), Height), col, Theme.RightCenter);
         }
     }
@@ -145,8 +145,9 @@ internal sealed class ClipViewerForm : Form
         _pinButton = new FlatButton { Text = "Pin", Icon = AppIcon.Check, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _pinButton.Click += (_, _) => _ = TogglePinAsync();
         _tips.SetToolTip(_pinButton, "Keep on this PC (never evicted by the local retention policy)");
-        _deleteButton = new FlatButton { Text = "Delete", Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall, ForegroundOverride = Theme.Red };
+        _deleteButton = new FlatButton { Icon = AppIcon.Trash, IconSize = 15, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, ForegroundOverride = Theme.Red };
         _deleteButton.Click += (_, _) => ShowDeleteMenu();
+        _tips.SetToolTip(_deleteButton, "Delete (Del) – move to the Recycle Bin / cloud trash; click for more options");
         BuildDeleteMenu();
         Controls.AddRange([_nameButton, _folderButton, _pinButton, _deleteButton]);
         _nameButton.BringToFront();
@@ -349,13 +350,47 @@ internal sealed class ClipViewerForm : Form
     {
         if (!_clip.IsLocal) return;
         string message = _clip.IsCloud
-            ? "Remove the local copy from this PC? The clip stays in the cloud and remains available there."
-            : "This clip is not in the cloud. Removing it from this PC permanently deletes the local MKV file.";
-        var r = MessageBox.Show(this, message, "Remove from this PC", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            ? "Move the local clip to the Recycle Bin? The clip stays in the cloud and remains available there."
+            : "This clip is not in the cloud. Move the local MKV file to the Recycle Bin?";
+        var r = MessageBox.Show(this, message, "Move to Recycle Bin", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (r != DialogResult.Yes) return;
         StopAndDropPlayer();
         _host.RemoveFromThisPc(_clip);
         Close();
+    }
+
+    /// <summary>Delete key: local clips go to the Windows Recycle Bin; cloud-only clips go to the cloud trash.</summary>
+    private async Task QuickDeleteAsync()
+    {
+        if (_exporting) return;
+        if (_clip.IsLocal)
+        {
+            await RemoveFromThisPcAsync();
+        }
+        else if (_clip.IsCloud)
+        {
+            await DeleteFromCloudAsync();
+        }
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Escape)
+        {
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            Close();
+            return;
+        }
+        if (e.KeyCode == Keys.Delete)
+        {
+            // While typing in a text box (range/folder field) Delete edits the text instead.
+            if (ActiveControl is TextBoxBase) return;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            _ = QuickDeleteAsync();
+        }
     }
 
     private async Task DeleteFromCloudAsync()
@@ -385,8 +420,8 @@ internal sealed class ClipViewerForm : Form
         if (!_clip.IsLocal && !_clip.IsCloud) return;
         var r = MessageBox.Show(this,
             _clip.IsCloud
-                ? "Delete this clip everywhere?\n\nThe cloud copy is moved to the cloud trash (share links stop working) and the local file on this PC is deleted permanently."
-                : "Delete this clip on this PC?\n\nThe local MKV file is deleted permanently (it is not in the cloud).",
+                ? "Delete this clip everywhere?\n\nThe cloud copy is moved to the cloud trash (share links stop working) and the local MKV file on this PC is moved to the Windows Recycle Bin."
+                : "Delete this clip on this PC?\n\nThe local MKV file is moved to the Windows Recycle Bin (it is not in the cloud).",
             "Delete everywhere", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (r != DialogResult.Yes) return;
         if (!await _host.DeleteEverywhereAsync(_clip)) return;
@@ -404,7 +439,10 @@ internal sealed class ClipViewerForm : Form
         _suppressMix = true;
         for (int i = 0; i < titles.Length; i++)
         {
-            if (hasStems && titles[i].Equals("Mix", StringComparison.OrdinalIgnoreCase)) continue;
+            // "Mix" (ClipStudio master) und "All Audio" (Medal import) sind bereits der komplette Mix aller Spuren –
+            // sie werden nicht zusätzlich zu den Einzelspuren abgespielt/gemischt, sonst würde jede Änderung an den
+            // Einzelspuren vom Mix übertönt bzw. doppelt klingen.
+            if (hasStems && MediaCommands.IsMixTrackTitle(titles[i])) continue;
             var row = new MixRow(i, titles[i]);
             row.Changed += (_, _) => { if (!_suppressMix) _mixDebounce.Stop(); _mixDebounce.Start(); };
             _mixRows.Add(row);
@@ -452,7 +490,7 @@ internal sealed class ClipViewerForm : Form
             bx -= w + Theme.S(this, 6);
         }
         PlaceTop(_folderButton, Theme.S(this, 114));
-        PlaceTop(_deleteButton, Theme.S(this, 86));
+        PlaceTop(_deleteButton, Theme.S(this, 42));
         PlaceTop(_pinButton, Theme.S(this, 108));
         int titleMax = Math.Max(Theme.S(this, 80), bx - pad - Theme.S(this, 42));
         int titleW = Math.Min(titleMax, Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + Theme.S(this, 16)));

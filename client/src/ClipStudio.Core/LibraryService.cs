@@ -215,13 +215,31 @@ public sealed class LibraryService
         }
     }
 
-    /// <summary>Removes the local replica (file, thumbnails and library row) – used by eviction and "Remove from this PC".</summary>
-    public bool DeleteLocalClip(string clipId)
+    /// <summary>
+    /// Removes the local replica (file, thumbnails and library row). With <paramref name="toRecycleBin"/> the MKV
+    /// is moved to the Windows Recycle Bin (explicit user delete); eviction/free-up deletes permanently.
+    /// </summary>
+    public bool DeleteLocalClip(string clipId, bool toRecycleBin = false)
     {
         var clip = GetById(clipId);
         if (clip == null) return false;
         string path = Path.Combine(_clipsDir, clip.FileName);
-        try { if (File.Exists(path)) File.Delete(path); }
+        try
+        {
+            if (File.Exists(path))
+            {
+                bool recycled = toRecycleBin && RecycleBin.TrySend(path);
+                if (!recycled)
+                {
+                    if (toRecycleBin && File.Exists(path))
+                    {
+                        // Recycle Bin unavailable (e.g. network folder): fall back to permanent delete only if requested.
+                        Log.Warn("Clip could not be moved to the Recycle Bin – deleting permanently: " + path);
+                    }
+                    File.Delete(path);
+                }
+            }
+        }
         catch (Exception ex) { Log.Warn("Local clip file could not be deleted: " + path, ex); return false; }
         ThumbnailService.DeleteForClip(_dataDir, clipId);
         try

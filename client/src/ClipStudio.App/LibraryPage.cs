@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Text;
 using ClipStudio.App.Controls;
 using ClipStudio.Core;
 
@@ -11,7 +12,8 @@ namespace ClipStudio.App;
 /// </summary>
 internal sealed class LibraryPage : Panel
 {
-    private const int MaxCards = 240;
+    private const int PageSize = 30;
+    private const int ThumbCacheLimit = 320;
 
     private sealed class ClipCard : Control
     {
@@ -21,12 +23,14 @@ internal sealed class LibraryPage : Panel
         private readonly FlatButton _pinButton;
         private readonly ToolTip? _tips;
         private Image? _thumb;
+        private bool _ownsThumb;
         private bool _hoverCard;
         private bool _opening;
         private bool _previewSoundOn;
 
         public LibraryClip Clip { get; }
         public VideoSurface Surface { get; }
+        public Image? ThumbnailImage => _thumb;
         public bool HasThumbRequest { get; set; }
         public bool IsHovered => _hoverCard || ClientRectangle.Contains(PointToClient(Cursor.Position));
         public bool Previewing { get; set; }
@@ -109,10 +113,22 @@ internal sealed class LibraryPage : Panel
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)) { Invalidate(); return; }
                 using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 using var img = Image.FromStream(fs);
+                if (_ownsThumb) _thumb?.Dispose();
                 _thumb = new Bitmap(img);
+                _ownsThumb = true;
                 Invalidate();
             }
             catch (Exception ex) { Log.Warn("Thumbnail could not be loaded: " + path, ex); }
+        }
+
+        /// <summary>Uses a shared, cached thumbnail bitmap (owned by the library's thumbnail cache, not by the card).</summary>
+        public void SetThumbnailImage(Image image)
+        {
+            if (ReferenceEquals(_thumb, image)) { Invalidate(); return; }
+            if (_ownsThumb) _thumb?.Dispose();
+            _thumb = image;
+            _ownsThumb = false;
+            Invalidate();
         }
 
         private int Pad => Theme.S(this, 6);
@@ -320,7 +336,11 @@ internal sealed class LibraryPage : Panel
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { _thumb?.Dispose(); _thumb = null; }
+            if (disposing)
+            {
+                if (_ownsThumb) _thumb?.Dispose();
+                _thumb = null;
+            }
             base.Dispose(disposing);
         }
     }
@@ -338,6 +358,14 @@ internal sealed class LibraryPage : Panel
     private readonly List<(string Label, int X, int Width)> _filterLabels = [];
 
     private List<LibraryClip> _allClips = [];
+    private List<LibraryClip> _filteredClips = [];
+    private int _renderedCount;
+    private string _librarySignature = string.Empty;
+    private DateTime _lastAutoSyncUtc = DateTime.MinValue;
+    private readonly Dictionary<string, Bitmap> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _thumbOrder = new();
+    private readonly List<Bitmap> _retiredThumbs = [];
+    private readonly System.Windows.Forms.Timer _searchDebounce = new() { Interval = 180 };
     private readonly List<string> _monitorValues = ["all"];
     private readonly List<string> _presenceValues = ["all", "local", "cloudOnly", "notInCloud", "both"];
     private readonly List<string> _deviceValues = ["all"];
@@ -362,7 +390,8 @@ internal sealed class LibraryPage : Panel
             BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
             Font = Theme.FontBase, PlaceholderText = "Search: title, monitor, source, date, “untitled” …"
         };
-        _searchBox.TextChanged += (_, _) => ApplyFilter();
+        _searchBox.TextChanged += (_, _) => { _searchDebounce.Stop(); _searchDebounce.Start(); };
+        _searchDebounce.Tick += (_, _) => { _searchDebounce.Stop(); ApplyFilter(); };
         Controls.Add(_searchBox);
 
         _sourceBox = MakeFilterBox(["All sources", "ClipStudio", "Medal Import", "External"]);
@@ -400,12 +429,12 @@ internal sealed class LibraryPage : Panel
             FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoScroll = true,
             BackColor = Theme.Bg, Padding = new Padding(0), TabStop = false
         };
-        _grid.Resize += (_, _) => { LayoutCards(); LoadVisibleThumbs(); };
-        _grid.Scroll += (_, _) => { StopPreview(); LoadVisibleThumbs(); };
+        _grid.Resize += (_, _) => { LayoutCards(); LoadVisibleThumbs(); MaybeLoadMoreCards(); };
+        _grid.Scroll += (_, _) => { StopPreview(); LoadVisibleThumbs(); MaybeLoadMoreCards(); };
         _grid.MouseWheel += (_, _) =>
         {
             StopPreview();
-            try { BeginInvoke(new Action(LoadVisibleThumbs)); } catch { /* ignore */ }
+            try { BeginInvoke(new Action(() => { LoadVisibleThumbs(); MaybeLoadMoreCards(); })); } catch { /* ignore */ }
         };
         Controls.Add(_grid);
 
@@ -430,8 +459,9 @@ internal sealed class LibraryPage : Panel
 
     public void OnActivated()
     {
-        ReloadFromLibrary();
-        _ = SyncAsync(false);
+        // Kein Neuaufbau beim Tab-Wechsel: Karten, Bilder und Scrollposition bleiben; nur bei Bedarf still syncen.
+        RefreshCloudBadges();
+        if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds > 20) _ = SyncAsync(false);
     }
 
     /// <summary>Startet einen Bibliotheks-Sync im Hintergrund (z. B. nach Datenordner-Wechsel).</summary>
@@ -454,13 +484,15 @@ internal sealed class LibraryPage : Panel
             if (string.IsNullOrWhiteSpace(_host.FfprobePath) || !File.Exists(_host.FfprobePath))
             {
                 _countLabel.Text = "ffprobe not found – the library cannot be synchronized.";
-                ReloadFromLibrary();
+                if (manual) ReloadFromLibrary(force: true);
                 return;
             }
-            _countLabel.Text = "Synchronizing library with the MKV files …";
+            if (manual) _countLabel.Text = "Synchronizing library with the MKV files …";
             var res = await Task.Run(() => _host.Library.SyncAsync());
             _syncing = false;
-            ReloadFromLibrary();
+            _lastAutoSyncUtc = DateTime.UtcNow;
+            // Nur neu aufbauen, wenn sich wirklich etwas geändert hat (lazy, kein Flackern beim Tab-Wechsel/Viewer-Schließen).
+            if (manual || res.Probed > 0 || res.Removed > 0) ReloadFromLibrary(force: manual);
             if (manual) _host.SetToast(res.Probed > 0 || res.Removed > 0 ? $"Library synchronized: {res.Probed} new/changed, {res.Removed} removed." : "Library is up to date.", ToastKind.Info, 3.5);
         }
         catch (Exception ex)
@@ -500,16 +532,46 @@ internal sealed class LibraryPage : Panel
         }
     }
 
-    public void ReloadFromLibrary()
+    public void ReloadFromLibrary() => ReloadFromLibrary(force: false);
+
+    /// <summary>
+    /// Reloads the clip list lazily. When nothing changed (same ids/titles/presence/device), the grid is left untouched
+    /// (no flicker, scroll position and thumbnails stay); only real changes rebuild the visible page.
+    /// </summary>
+    private void ReloadFromLibrary(bool force)
     {
         if (IsDisposed) return;
-        StopPreview();
-        try { _allClips = _host.GetMergedLibraryClips(); }
-        catch (Exception ex) { Log.Warn("Library could not be read", ex); _allClips = []; }
+        List<LibraryClip> merged;
+        try { merged = _host.GetMergedLibraryClips(); }
+        catch (Exception ex) { Log.Warn("Library could not be read", ex); merged = []; }
         UpdateSoundButton();
+        string signature = BuildLibrarySignature(merged);
+        if (!force && signature == _librarySignature)
+        {
+            RefreshCloudBadges();
+            return;
+        }
+        bool keepScroll = _librarySignature.Length > 0 && _allClips.Count > 0;
+        StopPreview();
+        _librarySignature = signature;
+        _allClips = merged;
         UpdateMonitorOptions();
         UpdateDeviceOptions();
-        ApplyFilter();
+        ApplyFilter(keepScroll);
+    }
+
+    private static string BuildLibrarySignature(IReadOnlyList<LibraryClip> clips)
+    {
+        var sb = new StringBuilder(clips.Count * 96);
+        foreach (var c in clips)
+        {
+            sb.Append(c.Id).Append('|').Append(c.Title).Append('|')
+              .Append(c.IsCloud ? '1' : '0').Append(c.IsCloudOnly ? '1' : '0').Append(c.CloudTombstone ? '1' : '0')
+              .Append(c.PendingUpload ? '1' : '0').Append(c.Pinned ? '1' : '0').Append('|')
+              .Append(c.DeviceName).Append('|').Append(c.CloudUpdatedAt).Append('|').Append(c.SizeBytes).Append('|')
+              .Append(c.FilePath).Append('\n');
+        }
+        return sb.ToString();
     }
 
     /// <summary>Zeigt den Vorschau-Ton-Zustand deutlich sichtbar in der Toolbar (gefüllt = AN, dunkel + durchgestrichene Note = AUS).</summary>
@@ -596,33 +658,73 @@ internal sealed class LibraryPage : Panel
         Sort = _sortBox.SelectedIndex switch { 1 => "oldest", 2 => "title", 3 => "largest", 4 => "longest", _ => "newest" }
     };
 
-    private void ApplyFilter()
+    private void ApplyFilter(bool keepScroll = false)
     {
         if (IsDisposed || _grid is null) return;
         StopPreview();
         var query = BuildQuery();
-        var filtered = query.Apply(_allClips);
-        var list = filtered.Take(MaxCards).ToList();
+        _filteredClips = query.Apply(_allClips);
         int total = _allClips.Count;
         int untitledCount = _allClips.Count(c => ClipTitles.IsUntitled(c));
         bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all" || query.Presence != "all" || query.Device != "all";
         if (total == 0) _countLabel.Text = "No clips in the library.";
         else
         {
-            string left = filteredActive ? $"{filtered.Count} of {total} clips ({untitledCount} untitled)" : $"{total} clips · {untitledCount} untitled";
+            string left = filteredActive ? $"{_filteredClips.Count} of {total} clips ({untitledCount} untitled)" : $"{total} clips · {untitledCount} untitled";
             if (_host.Settings.Cloud.Enabled) left += $" · {CloudIndexSummary()}";
-            if (filtered.Count > MaxCards) left += $" · showing the first {MaxCards} – use search/filters to narrow down";
             _countLabel.Text = left;
         }
 
-        bool soundOn = _host.Settings.PreviewSoundEnabled;
+        int savedScroll = 0;
+        if (keepScroll)
+        {
+            try { savedScroll = Math.Max(0, -_grid.AutoScrollPosition.Y); } catch { savedScroll = 0; }
+        }
+
         _grid.SuspendLayout();
         foreach (Control c in _grid.Controls.Cast<Control>().ToList()) c.Dispose();
         _grid.Controls.Clear();
-        foreach (var clip in list)
+        _renderedCount = 0;
+        _grid.Visible = _filteredClips.Count > 0;
+        _emptyLabel.Visible = _filteredClips.Count == 0;
+        if (_filteredClips.Count == 0)
+            _emptyLabel.Text = total == 0 && !filteredActive
+                ? "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
+                : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
+        _grid.ResumeLayout(false);
+
+        LoadNextBatch();
+        if (keepScroll && savedScroll > 0)
         {
+            try
+            {
+                _grid.AutoScrollPosition = new Point(0, savedScroll);
+                _grid.PerformLayout();
+                _grid.AutoScrollPosition = new Point(0, savedScroll);
+            }
+            catch { /* ignore */ }
+            MaybeLoadMoreCards();
+        }
+        else
+        {
+            try { _grid.AutoScrollPosition = Point.Empty; } catch { /* ignore */ }
+        }
+        LoadVisibleThumbs();
+    }
+
+    /// <summary>Creates and adds the next page of cards (lazy loading – only as many as needed).</summary>
+    private void LoadNextBatch()
+    {
+        if (_renderedCount >= _filteredClips.Count) return;
+        bool soundOn = _host.Settings.PreviewSoundEnabled;
+        int end = Math.Min(_filteredClips.Count, _renderedCount + PageSize);
+        _grid.SuspendLayout();
+        for (int i = _renderedCount; i < end; i++)
+        {
+            var clip = _filteredClips[i];
             var card = new ClipCard(clip, _tips);
             card.SetPreviewSoundState(soundOn);
+            AttachThumbFromCache(card);
             var captured = clip;
             card.OpenRequested += (_, _) => OpenViewer(captured);
             card.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
@@ -633,16 +735,71 @@ internal sealed class LibraryPage : Panel
             card.HoverEnd += (_, _) => OnCardHoverEnd(card);
             _grid.Controls.Add(card);
         }
-        _grid.Visible = list.Count > 0;
-        _emptyLabel.Visible = list.Count == 0;
-        if (list.Count == 0)
-            _emptyLabel.Text = total == 0 && !filteredActive
-                ? "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
-                : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
-        LayoutCards();
+        _renderedCount = end;
         _grid.ResumeLayout(true);
-        _grid.AutoScrollPosition = Point.Empty;
+        LayoutCards();
         LoadVisibleThumbs();
+    }
+
+    /// <summary>Loads the next page when the scroll position approaches the end of the rendered cards.</summary>
+    private void MaybeLoadMoreCards()
+    {
+        if (IsDisposed || _grid is null || !_grid.Visible) return;
+        if (_renderedCount >= _filteredClips.Count) return;
+        try
+        {
+            int viewportBottom = _grid.VerticalScroll.Value + _grid.ClientSize.Height;
+            int contentBottom = _grid.DisplayRectangle.Height;
+            if (viewportBottom + Theme.S(this, 500) >= contentBottom) LoadNextBatch();
+        }
+        catch { /* ignore */ }
+    }
+
+    private static string? ThumbCacheKey(LibraryClip clip)
+    {
+        if (clip.VideoTracks <= 0) return null;
+        bool cloudOnly = clip.IsCloudOnly || (string.IsNullOrEmpty(clip.FilePath) && clip.IsCloud);
+        if (cloudOnly) return CloudThumbs.FindCached(AppPaths.DataDir, clip.Id, clip.CloudUpdatedAt);
+        return ThumbnailService.PathFor(AppPaths.DataDir, clip);
+    }
+
+    private void AttachThumbFromCache(ClipCard card)
+    {
+        string? key = ThumbCacheKey(card.Clip);
+        if (key == null) return;
+        if (_thumbCache.TryGetValue(key, out var cached) && cached != null)
+        {
+            card.SetThumbnailImage(cached);
+            card.HasThumbRequest = true;
+            TouchThumbOrder(key);
+        }
+    }
+
+    private void TouchThumbOrder(string key)
+    {
+        _thumbOrder.Remove(key);
+        _thumbOrder.AddLast(key);
+    }
+
+    private void PutCachedThumb(string key, Bitmap image)
+    {
+        if (_thumbCache.TryGetValue(key, out var old) && ReferenceEquals(old, image)) { TouchThumbOrder(key); return; }
+        _thumbCache[key] = image;
+        TouchThumbOrder(key);
+        while (_thumbOrder.Count > ThumbCacheLimit && _thumbOrder.First != null)
+        {
+            string oldKey = _thumbOrder.First.Value;
+            _thumbOrder.RemoveFirst();
+            if (!_thumbCache.Remove(oldKey, out var evicted) || evicted == null) continue;
+            bool inUse = false;
+            foreach (Control c in _grid.Controls)
+            {
+                if (c is ClipCard card && ReferenceEquals(card.ThumbnailImage, evicted)) { inUse = true; break; }
+            }
+            // In-use bitmaps stay alive until the library page is disposed; unused ones are released immediately.
+            if (inUse) _retiredThumbs.Add(evicted);
+            else evicted.Dispose();
+        }
     }
 
     private void LayoutCards()
@@ -683,6 +840,7 @@ internal sealed class LibraryPage : Panel
         {
             if (c is not ClipCard card || card.HasThumbRequest || card.IsDisposed) continue;
             if (card.Clip.VideoTracks <= 0) continue;
+            if (card.ThumbnailImage != null) { card.HasThumbRequest = true; continue; }
             if (!card.Bounds.IntersectsWith(view)) continue;
             card.HasThumbRequest = true;
             _ = LoadThumbAsync(card);
@@ -726,6 +884,7 @@ internal sealed class LibraryPage : Panel
             }
         }
         if (path == null) return;
+        if (_thumbCache.TryGetValue(path, out var cachedImg) && cachedImg != null) TouchThumbOrder(path);
         ApplyThumb(card, path);
     }
 
@@ -737,7 +896,26 @@ internal sealed class LibraryPage : Panel
             try { BeginInvoke(new Action(() => ApplyThumb(card, path))); } catch { /* Fenster wird geschlossen */ }
             return;
         }
-        card.SetThumbnail(path);
+        if (!_thumbCache.TryGetValue(path, out var img) || img == null)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var tmp = Image.FromStream(fs);
+                img = new Bitmap(tmp);
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Thumbnail could not be loaded: " + path, ex);
+                return;
+            }
+            PutCachedThumb(path, img);
+        }
+        else
+        {
+            TouchThumbOrder(path);
+        }
+        card.SetThumbnailImage(img);
     }
 
     // ------------------------------------------------------------------ Hover-Vorschau
@@ -964,8 +1142,13 @@ internal sealed class LibraryPage : Panel
             StopPreview();
             _previewCue.Dispose();
             _previewTimer.Dispose();
+            _searchDebounce.Dispose();
             _thumbGate.Dispose();
             _tips.Dispose();
+            foreach (var bmp in _thumbCache.Values) { try { bmp.Dispose(); } catch { /* ignore */ } }
+            _thumbCache.Clear();
+            foreach (var bmp in _retiredThumbs) { try { bmp.Dispose(); } catch { /* ignore */ } }
+            _retiredThumbs.Clear();
         }
         base.Dispose(disposing);
     }

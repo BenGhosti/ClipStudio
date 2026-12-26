@@ -304,7 +304,12 @@
       h('h1', { class: 'share-title', text: title }),
       h('div', { class: 'share-sub' }, subParts.map((t) => h('span', { text: t }))),
       h('div', { class: 'share-player-wrap-outer' }, wrap, controlsHost),
-      h('p', { class: 'share-footer', text: 'View only. The watermark is visible while playing; browsers cannot technically prevent screen recording.' })
+      h('p', { class: 'share-footer', text: 'View only. The watermark is visible while playing; browsers cannot technically prevent screen recording.' }),
+      h('p', { class: 'share-footer' },
+        h('img', { class: 'footer-logo', src: '/brand-logo.png', alt: '' }),
+        'ClipStudio · by ',
+        h('a', { href: 'https://instagram.com/ben_ghosti', target: '_blank', rel: 'noopener noreferrer' }, 'Ben_Ghosti'),
+        ' · © 2026 BenGhosti')
     );
     startPlayer();
   }

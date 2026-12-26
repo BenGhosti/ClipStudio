@@ -1026,7 +1026,7 @@ internal sealed class MainForm : Form
         }
         if (clip.IsLocal)
         {
-            Library.DeleteLocalClip(clip.Id);
+            Library.DeleteLocalClip(clip.Id, toRecycleBin: true);
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
@@ -1038,13 +1038,17 @@ internal sealed class MainForm : Form
     internal void RemoveFromThisPc(LibraryClip clip)
     {
         if (!clip.IsLocal) return;
-        if (Library.DeleteLocalClip(clip.Id))
+        if (Library.DeleteLocalClip(clip.Id, toRecycleBin: true))
         {
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
-            SetToast("Removed from this PC.", ToastKind.Info, 3);
+            SetToast("Clip moved to the Recycle Bin.", ToastKind.Info, 3);
+        }
+        else
+        {
+            SetToast("Clip could not be moved to the Recycle Bin.", ToastKind.Error, 5);
         }
     }
 

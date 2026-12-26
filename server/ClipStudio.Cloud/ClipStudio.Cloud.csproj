@@ -8,6 +8,8 @@
     <RootNamespace>ClipStudio.Cloud</RootNamespace>
     <AssemblyName>ClipStudio.Cloud</AssemblyName>
     <Version>0.1.0</Version>
+    <Company>BenGhosti</Company>
+    <Copyright>Copyright (c) 2026 BenGhosti</Copyright>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>

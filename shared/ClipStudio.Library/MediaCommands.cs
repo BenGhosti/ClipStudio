@@ -61,10 +61,21 @@ public static class MediaCommands
         var stems = new List<AudioMixStem>();
         if (clip.AudioTracks <= 0) return stems;
         var titles = clip.GetAudioTitleList();
-        bool firstIsMix = titles.Length > 0 && titles[0].Equals("Mix", StringComparison.OrdinalIgnoreCase);
+        // ClipStudio-Master: Spur 0 = "Mix"; Medal-Importe: Spur 0 = "All Audio" (fertiger Gesamtmix). In beiden Fällen
+        // nur diese eine Spur für die Vorschau nutzen, statt den Mix UND die Einzelspuren gleichzeitig abzuspielen.
+        bool firstIsMix = titles.Length > 0 && IsMixTrackTitle(titles[0]);
         if (firstIsMix) { stems.Add(new AudioMixStem(0, gain, true)); return stems; }
         for (int i = 0; i < clip.AudioTracks; i++) stems.Add(new AudioMixStem(i, gain, true));
         return stems;
+    }
+
+    /// <summary>True for track names that already contain the complete mix of all audio ("Mix", "All Audio").</summary>
+    public static bool IsMixTrackTitle(string? title)
+    {
+        string t = (title ?? string.Empty).Trim();
+        return t.Equals("Mix", StringComparison.OrdinalIgnoreCase) ||
+               t.Equals("All Audio", StringComparison.OrdinalIgnoreCase) ||
+               t.Equals("All", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Gemischtes Audio (alle aktiven Spuren mit Gain) als 48-kHz-Stereo-s16le auf stdout.</summary>

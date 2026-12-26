@@ -62,6 +62,7 @@ internal static class Program
             await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
             await RunTest("Cloud: settings/token, merge, presence/device filters, retention rules, clip sources", TestCloudLogic);
             await RunTest("Cloud integration: client upload/list/thumb/stream/export/PATCH/DELETE + upload queue", TestCloudIntegration);
+            await RunTest("Medal v4 library database: custom clip names mapped during import scan", TestMedalLibraryTitles);
             await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
             await RunTest("Time text parsing (seconds / m:ss)", TestTimeText);
             await RunTest("Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range", TestAudioOnlyExport);
@@ -1590,6 +1591,65 @@ internal static class Program
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
             try { proc.WaitForExit(3000); } catch { /* ignore */ }
         }
+    }
+
+    private static Task TestMedalLibraryTitles()
+    {
+        // Compact tagged metadata blobs as stored by Medal v4 in contents.metadata (tag = len<<4 | type; 0xC7 = extended length).
+        byte[] MakeBlob(string? title)
+        {
+            var bytes = new List<byte> { 0xdc, 0x1e, 0xa7, 0x57, (byte)'t', (byte)'i', (byte)'t', (byte)'l', (byte)'e' };
+            if (title == null) { bytes.Add(0x07); } // empty string
+            else
+            {
+                byte[] t = Encoding.UTF8.GetBytes(title);
+                if (t.Length < 12) bytes.Add((byte)((t.Length << 4) | 7));
+                else { bytes.Add(0xc7); bytes.Add((byte)t.Length); }
+                bytes.AddRange(t);
+            }
+            // some trailing fields to make sure the decoder ignores the rest
+            bytes.AddRange([0xc7, 0x0c, (byte)'c', (byte)'l', (byte)'i', (byte)'p', (byte)'D', (byte)'u', (byte)'r', (byte)'a', (byte)'t', (byte)'i', (byte)'o', (byte)'n', 0x85, (byte)'6', (byte)'.', (byte)'3', (byte)'3', (byte)'3', (byte)'3', (byte)'0', (byte)'8']);
+            return bytes.ToArray();
+        }
+
+        Equal("multi test", MedalMetadataDecoder.ExtractTitle(MakeBlob("multi test")), "short custom clip name");
+        Equal("testetsttettdttettet", MedalMetadataDecoder.ExtractTitle(MakeBlob("testetsttettdttettet")), "long custom clip name (extended length)");
+        Equal("", MedalMetadataDecoder.ExtractTitle(MakeBlob(null)), "empty title");
+        Equal("", MedalMetadataDecoder.ExtractTitle(null), "null blob");
+        Equal("", MedalMetadataDecoder.ExtractTitle([1, 2, 3]), "garbage blob");
+
+        // Synthetic Medal v4 folder + library database; scanning must pick the custom clip names.
+        string root = Path.Combine(_testRoot, "medal-v4");
+        string clipsDir = Path.Combine(root, "Clips", "Moonlight Game Streaming");
+        string dbDir = Path.Combine(root, "Databases");
+        Directory.CreateDirectory(clipsDir);
+        Directory.CreateDirectory(dbDir);
+        string f1 = Path.Combine(clipsDir, "MedalTVMoonlightGameStreaming20260101000000001.mp4");
+        string f2 = Path.Combine(clipsDir, "MedalTVMoonlightGameStreaming20260101000000002.mp4");
+        File.WriteAllBytes(f1, new byte[4096]);
+        File.WriteAllBytes(f2, new byte[4096]);
+        string dbPath = Path.Combine(dbDir, "medal-test.db");
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={dbPath}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "CREATE TABLE contents(video_path TEXT, metadata BLOB); INSERT INTO contents VALUES(@p1, @m1); INSERT INTO contents VALUES(@p2, @m2);";
+            cmd.Parameters.AddWithValue("@p1", f1);
+            cmd.Parameters.AddWithValue("@m1", MakeBlob("multi test"));
+            cmd.Parameters.AddWithValue("@p2", f2);
+            cmd.Parameters.AddWithValue("@m2", MakeBlob(""));
+            cmd.ExecuteNonQuery();
+        }
+        var inv = MedalInventoryScanner.Scan(root, includeClips: true, includeEdits: false, clipsJsonPath: Path.Combine(root, "missing-clips.json"));
+        Equal(2, inv.Entries.Count, "two Medal clips scanned");
+        var e1 = inv.Entries.First(e => e.FileName == Path.GetFileName(f1));
+        var e2 = inv.Entries.First(e => e.FileName == Path.GetFileName(f2));
+        Equal("multi test", e1.Title, "custom Medal name from library database");
+        Equal(true, e1.FromMetadata, "database title marks entry as metadata-backed");
+        Equal("Moonlight Game Streaming", e2.Title, "empty database title falls back to Medal folder/category name");
+        Equal(1, inv.LibraryDbTitles, "library DB title counter");
+        Console.WriteLine($"       Medal v4 DB titles: '{e1.Title}' (from DB), fallback '{e2.Title}'");
+        return Task.CompletedTask;
     }
 
     // ------------------------------------------------------------------ ffmpeg-Helfer

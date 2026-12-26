@@ -23,7 +23,8 @@ internal enum AppIcon
     Clock,
     Pencil,
     MusicNote,
-    MusicNoteOff
+    MusicNoteOff,
+    Trash
 }
 
 internal static class Theme
@@ -331,6 +332,16 @@ internal static class Theme
                 g.DrawLine(pen, X(0.60f), Y(0.78f), X(0.60f), Y(0.16f));
                 g.DrawLines(pen, [new PointF(X(0.60f), Y(0.16f)), new PointF(X(0.84f), Y(0.24f))]);
                 g.FillEllipse(brush, X(0.26f), Y(0.62f), U(0.38f), U(0.28f));
+                break;
+            }
+            case AppIcon.Trash:
+            {
+                // Mülleimer: Deckel, Henkel, Korpus mit zwei Streben
+                g.DrawLine(pen, X(0.14f), Y(0.27f), X(0.86f), Y(0.27f));
+                g.DrawLines(pen, [new PointF(X(0.38f), Y(0.27f)), new PointF(X(0.40f), Y(0.13f)), new PointF(X(0.60f), Y(0.13f)), new PointF(X(0.62f), Y(0.27f))]);
+                g.DrawLines(pen, [new PointF(X(0.23f), Y(0.27f)), new PointF(X(0.28f), Y(0.88f)), new PointF(X(0.72f), Y(0.88f)), new PointF(X(0.77f), Y(0.27f))]);
+                g.DrawLine(pen, X(0.42f), Y(0.40f), X(0.42f), Y(0.74f));
+                g.DrawLine(pen, X(0.58f), Y(0.40f), X(0.58f), Y(0.74f));
                 break;
             }
             case AppIcon.MusicNoteOff:

@@ -32,10 +32,10 @@ public sealed class ThumbnailBuilder
             return false;
         }
         string target = _store.ThumbPath(clipId, clip.Version);
-        string tmp = target + ".tmp.jpg";
+        // Unique temp name: the background worker and a lazy /thumb request may build the same thumbnail concurrently.
+        string tmp = target + "." + Guid.NewGuid().ToString("N") + ".tmp.jpg";
         try
         {
-            ClipStore.TryDeleteFile(tmp);
             double seek = clip.Duration > 0 ? Math.Min(1.0, clip.Duration * 0.2) : 0;
             var args = MediaCommands.ThumbnailArgs(input, 0, seek, tmp, 480);
             var result = await FfmpegRunner.RunAsync(_media.FfmpegPath, args, TimeSpan.FromSeconds(45), ct).ConfigureAwait(false);
@@ -49,6 +49,7 @@ public sealed class ThumbnailBuilder
             // Remove thumbnails of older clip versions.
             foreach (var old in Directory.EnumerateFiles(_store.ThumbsDir, clipId + "_*"))
             {
+                if (old.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase)) continue;
                 if (!string.Equals(Path.GetFileName(old), Path.GetFileName(target), StringComparison.OrdinalIgnoreCase)) ClipStore.TryDeleteFile(old);
             }
             int height = clip.Width > 0 && clip.Height > 0 ? (int)Math.Round(480.0 * clip.Height / clip.Width / 2) * 2 : 270;

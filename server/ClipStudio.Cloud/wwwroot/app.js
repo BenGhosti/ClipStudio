@@ -267,6 +267,14 @@
     ['/settings', 'Settings', 'settings']
   ];
 
+  function siteFooter() {
+    return h('footer', { class: 'site-footer' },
+      h('img', { class: 'footer-logo', src: '/brand-logo.png', alt: '' }),
+      'ClipStudio · by ',
+      h('a', { href: 'https://instagram.com/ben_ghosti', target: '_blank', rel: 'noopener noreferrer' }, 'Ben_Ghosti'),
+      ' · © 2026 BenGhosti');
+  }
+
   function shell(active, content) {
     const name = state.health?.instanceName || 'ClipStudio Cloud';
     const brand = h('a', { class: 'brand', href: '/', 'data-link': '' }, logoNode(state.health), h('span', { class: 'brand-name', text: name }));
@@ -277,7 +285,7 @@
     const main = h('main', { class: 'app-main' }, content);
     const bottomNav = h('nav', { class: 'bottom-nav', 'aria-label': 'Navigation' },
       NAV_ITEMS.map(([href, label, ic]) => h('a', { href, 'data-link': '', class: active === href ? 'active' : '' }, icon(ic), h('span', { text: label }))));
-    return [header, main, bottomNav];
+    return [header, main, siteFooter(), bottomNav];
   }
 
   function mount(nodes) {
@@ -356,7 +364,7 @@
         h('h1', { text: state.health?.instanceName || 'ClipStudio Cloud' }),
         h('p', { text: 'Sign in to manage your clips, devices and share links.' })),
       form);
-    mount([h('div', { class: 'login-wrap' }, card)]);
+    mount([h('div', { class: 'login-wrap' }, card, siteFooter())]);
     setTimeout(() => userInput.focus(), 0);
   }
 

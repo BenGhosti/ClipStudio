@@ -254,7 +254,7 @@ internal sealed class ImportPage : Panel
     {
         if (_scanning || _importing || string.IsNullOrWhiteSpace(_medalRoot)) return;
         _scanning = true;
-        _statusLine = "Scanning Medal inventory (Clips/Edits + clips.json) …";
+        _statusLine = "Scanning Medal inventory (Clips/Edits + Medal library database) …";
         UpdateButtons();
         Invalidate();
         try
@@ -265,9 +265,11 @@ internal sealed class ImportPage : Panel
             var inv = await Task.Run(() => MedalInventoryScanner.Scan(root, clips, edits, json));
             _inventory = inv;
             _statsLine = $"Inventory: {inv.ClipsCount} clips ({UiFormat.FileSize(inv.ClipsBytes)}) · {inv.EditsCount} edits ({UiFormat.FileSize(inv.EditsBytes)}) · {inv.Entries.Count} importable";
-            _statusLine = inv.ClipsJsonFound ? "Inventory loaded." : "Inventory loaded (no clips.json – title/time from file names).";
+            _statusLine = inv.ClipsJsonFound || inv.LibraryDbTitles > 0
+                ? $"Inventory loaded ({inv.LibraryDbTitles} custom clip name(s) from Medal's library)."
+                : "Inventory loaded (no Medal metadata – title/time from file names).";
             AppendLog($"Medal folder: {inv.MedalRoot}");
-            AppendLog($"Inventory: {inv.ClipsCount} clips, {inv.EditsCount} edits, {inv.Entries.Count} entries ({inv.FileOnlyEntries} without metadata). Metadata entries without Clips/Edits file: {inv.MetadataWithoutFile}.");
+            AppendLog($"Inventory: {inv.ClipsCount} clips, {inv.EditsCount} edits, {inv.Entries.Count} entries ({inv.FileOnlyEntries} without metadata, {inv.LibraryDbTitles} custom names from Medal library). Metadata entries without Clips/Edits file: {inv.MetadataWithoutFile}.");
             foreach (var w in inv.Warnings) AppendLog("Note: " + w);
             if (manual) _host.SetToast($"Medal inventory: {inv.Entries.Count} clips ({UiFormat.FileSize(inv.ClipsBytes + inv.EditsBytes)}).", ToastKind.Info, 4);
         }
@@ -506,7 +508,8 @@ internal sealed class ImportPage : Panel
         DrawCard(g, _rRight, "PROGRESS & CHECKUP");
 
         // Quellenkarte
-        string rootText = string.IsNullOrWhiteSpace(_medalRoot) ? "No Medal folder detected – detect automatically or choose a folder." : _medalRoot + (_inventory?.ClipsJsonFound == true ? "  ·  clips.json found" : "  ·  without clips.json");
+        string metaText = _inventory == null ? "" : _inventory.ClipsJsonFound ? "  ·  clips.json found" : _inventory.LibraryDbTitles > 0 ? $"  ·  Medal library: {_inventory.LibraryDbTitles} custom name(s)" : "  ·  no Medal metadata";
+        string rootText = string.IsNullOrWhiteSpace(_medalRoot) ? "No Medal folder detected – detect automatically or choose a folder." : _medalRoot + metaText;
         TextRenderer.DrawText(g, rootText, Theme.FontSmall, new Rectangle(_rSource.X + Theme.S(this, 14), _rSource.Y + Theme.S(this, 31), _rSource.Width - Theme.S(this, 28), Theme.S(this, 18)), Theme.TextMuted, Theme.LeftCenter);
         DrawCheckLabel(g, _rSource, 14, 93, _clipsToggle.Checked, "Clips\\  (raw clips, e.g. Valorant, Minecraft, Screen Recording)");
         DrawCheckLabel(g, _rSource, 14, 121, _editsToggle.Checked, "Edits\\  (finished edited exports)");

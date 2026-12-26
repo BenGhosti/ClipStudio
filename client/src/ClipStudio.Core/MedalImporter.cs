@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
 
 namespace ClipStudio.Core;
@@ -39,6 +40,8 @@ public sealed class MedalInventory
     public int MetadataEntries { get; set; }
     public int FileOnlyEntries { get; set; }
     public int MetadataWithoutFile { get; set; }
+    /// <summary>Number of clips whose custom Medal name came from Medal's own library database (Medal v4+).</summary>
+    public int LibraryDbTitles { get; set; }
     public List<string> Warnings { get; set; } = [];
 }
 
@@ -188,9 +191,11 @@ public static class MedalInventoryScanner
                 Log.Warn("Medal clips.json could not be read", ex);
             }
         }
-        else
+        // Medal v4+ keeps the custom clip names in its SQLite library database (medal-*.db) instead of clips.json.
+        var dbTitles = MedalLibraryDb.LoadTitles(inv.MedalRoot, inv.Warnings);
+        if (!inv.ClipsJsonFound && dbTitles.Count == 0)
         {
-            inv.Warnings.Add("clips.json not found – titles/times are derived from file names and folders.");
+            inv.Warnings.Add("clips.json / Medal library database not found – titles/times are derived from file names and folders.");
         }
 
         // Dateien ohne Metadateneintrag
@@ -218,12 +223,19 @@ public static class MedalInventoryScanner
         {
             if (e.SourceKind == "clips") { inv.ClipsCount++; inv.ClipsBytes += e.SizeBytes; }
             else { inv.EditsCount++; inv.EditsBytes += e.SizeBytes; }
-            if (e.FromMetadata) inv.FileOnlyEntries += 0;
+            // Custom clip name from Medal's library database wins over game/folder/file-derived fallback titles.
+            if (dbTitles.TryGetValue(e.FileName, out var dbTitle) && !string.IsNullOrWhiteSpace(dbTitle))
+            {
+                e.Title = CleanTitle(dbTitle, e.FilePath, e.SourceKind, inv.MedalRoot);
+                e.FromMetadata = true;
+                inv.LibraryDbTitles++;
+            }
         }
         inv.FileOnlyEntries = inv.Entries.Count(e => !e.FromMetadata);
         return inv;
     }
 
+    // Kept for compatibility with older call sites/tests.
     private static void Collect(string folder, string kind, string root, List<(string, string, string, long)> list)
     {
         if (!Directory.Exists(folder)) return;
@@ -326,7 +338,7 @@ public static class MedalInventoryScanner
         return "medal-file-" + Convert.ToHexString(hash, 0, 10).ToLowerInvariant();
     }
 
-    private sealed class MedalMeta
+    internal sealed class MedalMeta
     {
         public string Uuid = "";
         public string? Title;

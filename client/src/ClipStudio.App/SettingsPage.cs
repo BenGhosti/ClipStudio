@@ -19,7 +19,7 @@ internal sealed class SettingsPage : Panel
 
     private readonly DropdownBox _hotkeyKeyBox;
     private readonly ToggleSwitch _modCtrl, _modAlt, _modShift, _soundToggle, _overlayToggle, _autostartToggle;
-    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _storageManager, _encoderTest, _rebuildIndex, _setupButton, _cloudOpen;
+    private readonly FlatButton _hotkeyApply, _soundPreview, _soundChoose, _soundDefault, _overlayPreview, _storageSetup, _storageOpen, _storageManager, _encoderTest, _rebuildIndex, _setupButton, _aboutButton, _cloudOpen;
     private readonly GainSlider _soundVolume;
     private readonly TextBox _overlayTextBox;
 
@@ -111,6 +111,9 @@ internal sealed class SettingsPage : Panel
         _setupButton = new FlatButton { Text = "Reopen setup assistant", Icon = AppIcon.Refresh, IconSize = 14, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _setupButton.Click += (_, _) => _host.OpenSetupAssistant(0);
         _setupCard.Controls.Add(_setupButton);
+        _aboutButton = new FlatButton { Text = "About & license…", Icon = AppIcon.External, IconSize = 12, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _aboutButton.Click += (_, _) => { using var dlg = new AboutDialog(); dlg.ShowDialog(this); };
+        _setupCard.Controls.Add(_aboutButton);
         _setupCard.Painter = PaintSetupCard;
 
         // ClipStudio Cloud
@@ -154,7 +157,7 @@ internal sealed class SettingsPage : Panel
         // Während des Konstruktors löst Controls.Add bereits OnLayout aus, bevor alle Controls existieren.
         if (_storageSetup is null || _storageOpen is null || _storageManager is null || _hotkeyKeyBox is null || _modCtrl is null || _modAlt is null || _modShift is null ||
             _hotkeyApply is null || _soundToggle is null || _soundVolume is null || _soundPreview is null || _soundChoose is null || _soundDefault is null ||
-            _overlayToggle is null || _overlayTextBox is null || _overlayPreview is null || _autostartToggle is null || _encoderTest is null || _rebuildIndex is null || _setupButton is null || _cloudOpen is null)
+            _overlayToggle is null || _overlayTextBox is null || _overlayPreview is null || _autostartToggle is null || _encoderTest is null || _rebuildIndex is null || _setupButton is null || _aboutButton is null || _cloudOpen is null)
             return;
         // Storage
         int cw = _storageCard.Width;
@@ -199,7 +202,8 @@ internal sealed class SettingsPage : Panel
         _rebuildIndex.Bounds = new Rectangle(Theme.S(this, 14) + gbW + Theme.S(this, 8), Theme.S(this, 104), gbW, Theme.S(this, 34));
 
         // Setup
-        _setupButton.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 58), Theme.S(this, 226), Theme.S(this, 36));
+        _setupButton.Bounds = new Rectangle(Theme.S(this, 14), Theme.S(this, 58), Theme.S(this, 196), Theme.S(this, 34));
+        _aboutButton.Bounds = new Rectangle(Theme.S(this, 216), Theme.S(this, 58), Theme.S(this, 138), Theme.S(this, 34));
 
         // Cloud
         _cloudOpen.Bounds = new Rectangle(Theme.S(this, 14), _cloudCard.Height - Theme.S(this, 36), Theme.S(this, 150), Theme.S(this, 28));
@@ -317,8 +321,8 @@ internal sealed class SettingsPage : Panel
     {
         int pad = Theme.S(c, 14), w = c.Width - pad * 2;
         TextRenderer.DrawText(g, "Review data folder, sources, quality, hotkey, sound & overlay once more.", Theme.FontSmall, new Rectangle(pad, Theme.S(c, 30), w, Theme.S(c, 20)), Theme.TextMuted, Theme.LeftCenter);
-        int nx = Theme.S(c, 254);
-        TextRenderer.DrawText(g, "ClipStudio 2.1.1 · library index is rebuilt only from the MKV tags.", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 56), Math.Max(Theme.S(c, 80), c.Width - nx - pad), Theme.S(c, 36)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        int nx = Theme.S(c, 364);
+        TextRenderer.DrawText(g, "ClipStudio 2.2.0 · by Ben_Ghosti\ninstagram.com/ben_ghosti", Theme.FontTiny, new Rectangle(nx, Theme.S(c, 52), Math.Max(Theme.S(c, 60), c.Width - nx - pad), Theme.S(c, 42)), Theme.TextDim, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
     }
 
     // ---------- Daten / Aktionen ----------
