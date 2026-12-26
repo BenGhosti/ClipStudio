@@ -22,7 +22,7 @@
 - **Clip Buffer** (default off): continuously keeps the last X minutes of audio and video in RAM; press **F9** (or your custom hotkey) to save a clip – the buffer keeps running.
 - **Continuous Recording**: records the whole session and writes exactly one master MKV when you stop (F9 is disabled while recording).
 - **Audio**: Microphone (selectable device), Discord (auto-detected, even when it starts later) and PC Audio – always 4 tracks: `Mix`, `Microphone`, `Discord`, `PC Audio`. Codecs: Opus (default), AAC, FLAC.
-- **Video**: primary monitor by default; multiple monitors become separate video tracks in the same MKV. H.264, HEVC, AV1; 30 or 60 fps; hardware encoders (AMF / NVENC / QSV) or software x264 / x265 / SVT-AV1.
+- **Video**: primary monitor by default; multiple monitors become separate video tracks in the same MKV. H.264, HEVC, AV1; 30 or 60 fps; hardware encoders (AMF / NVENC / QSV) or software x264 / x265 / SVT-AV1. Low-latency encoder settings and a capture-time anchor (FFmpeg `showinfo` on frame 0) keep audio and video in sync in the recorded MKV.
 - **Quality advisor**: presets *Space-saving*, *Balanced*, *High quality*, *Custom* with a red/yellow/green traffic light, GB/min and expected RAM buffer size.
 
 ### 🎥 Viewer, mixer & export
@@ -176,8 +176,8 @@ Two GitHub Actions workflows live in `.github\workflows`:
 Release checklist: run the silent client and server tests locally, bump the version in both files, commit, then:
 
 ```powershell
-git tag v2.4.1
-git push origin v2.4.1
+git tag v2.4.2
+git push origin v2.4.2
 ```
 
 The app checks the latest GitHub release via `GET https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest` (see `client\src\ClipStudio.Core\UpdateService.cs`). A tag pushed to GitHub is the update signal for installed apps.
