@@ -80,9 +80,12 @@ internal sealed class ClipViewerForm : Form
     private readonly SeekBar _seekBar;
     private readonly GainSlider _volumeSlider;
     private readonly DrawCard _mixCard, _exportCard, _trimCard;
+    private readonly TrimTimeline _trimTimeline;
     private readonly TextBox _trimStartBox, _trimEndBox;
     private readonly FlatButton _trimStartButton, _trimEndButton, _trimApplyButton;
     private readonly Label _trimStatus;
+    private CancellationTokenSource? _stripCts;
+    private bool _trimSync;
     private readonly List<MixRow> _mixRows = [];
     private readonly DropdownBox _formatBox, _videoBox;
     private readonly ToggleSwitch _allVideoToggle;
@@ -189,6 +192,10 @@ internal sealed class ClipViewerForm : Form
         _trimCard = MakeCard("TRIM CLIP");
         Controls.Add(_trimCard);
         _trimCard.Painter = PaintTrimCard;
+        _trimTimeline = new TrimTimeline { BackColor = Theme.Card };
+        _trimTimeline.ResetRange(clip.DurationSeconds > 0.05 ? clip.DurationSeconds : 0);
+        _trimTimeline.RangeChanged += (_, _) => OnTrimRangeChanged();
+        _trimTimeline.SeekRequested += (_, seconds) => SeekTo(seconds);
         TextBox MakeTrimBox() => new()
         {
             BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontSmall,
@@ -204,10 +211,10 @@ internal sealed class ClipViewerForm : Form
         _trimEndButton.Click += (_, _) => SetTrimBoundary(start: false);
         _trimApplyButton = new FlatButton { Text = "Trim & overwrite", Icon = AppIcon.Scissors, IconSize = 12, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _trimApplyButton.Click += async (_, _) => await ApplyTrimAsync();
-        _trimStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Cut the clip and overwrite the original MKV." };
-        _trimCard.Controls.AddRange([_trimStartBox, _trimEndBox, _trimStartButton, _trimEndButton, _trimApplyButton, _trimStatus]);
-        _trimStartBox.TextChanged += (_, _) => UpdateTrimPreview();
-        _trimEndBox.TextChanged += (_, _) => UpdateTrimPreview();
+        _trimStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Drag the handles to cut the clip, then save - the original MKV is overwritten." };
+        _trimCard.Controls.AddRange([_trimTimeline, _trimStartBox, _trimEndBox, _trimStartButton, _trimEndButton, _trimApplyButton, _trimStatus]);
+        _trimStartBox.TextChanged += (_, _) => OnTrimBoxesChanged();
+        _trimEndBox.TextChanged += (_, _) => OnTrimBoxesChanged();
 
         // Export-Karte
         _formatBox = new DropdownBox { BackColor = Theme.Card };
@@ -293,6 +300,7 @@ internal sealed class ClipViewerForm : Form
         UpdateHeader();
         UpdateExportControls();
         RefreshTrimAvailability();
+        StartFilmstripLoad();
     }
 
     private void ResolveSource()
@@ -537,10 +545,13 @@ internal sealed class ClipViewerForm : Form
         int bodyTop = top + Theme.S(this, 54);
         int rightX = Theme.S(this, 694), rightW = ClientSize.Width - pad - rightX;
         int leftW = rightX - Theme.S(this, 14) - pad;
-        int videoH = (int)Math.Round(leftW * 9.0 / 16.0);
-        _surface.Bounds = new Rectangle(pad, bodyTop, leftW, videoH);
+        // Video is capped at 300 logical height so the trim filmstrip gets a comfortable area below the controls.
+        int videoH = Math.Min((int)Math.Round(leftW * 9.0 / 16.0), Theme.S(this, 300));
+        int videoW = (int)Math.Round(videoH * 16.0 / 9.0);
+        int videoX = pad + (leftW - videoW) / 2;
+        _surface.Bounds = new Rectangle(videoX, bodyTop, videoW, videoH);
 
-        int rowY = _surface.Bottom + Theme.S(this, 12);
+        int rowY = bodyTop + videoH + Theme.S(this, 12);
         _playButton.Bounds = new Rectangle(pad, rowY, Theme.S(this, 104), Theme.S(this, 38));
         _timeLabel.Bounds = new Rectangle(pad + Theme.S(this, 112), rowY, Theme.S(this, 112), Theme.S(this, 38));
         _seekBar.Bounds = new Rectangle(pad + Theme.S(this, 232), rowY, leftW - Theme.S(this, 232), Theme.S(this, 38));
@@ -550,16 +561,18 @@ internal sealed class ClipViewerForm : Form
         _volumeSlider.Bounds = new Rectangle(pad + Theme.S(this, 108), volY + Theme.S(this, 4), Theme.S(this, 240), Theme.S(this, 22));
         _volumePctLabel.Bounds = new Rectangle(pad + Theme.S(this, 356), volY, Theme.S(this, 56), Theme.S(this, 30));
 
-        // Trim card below the volume row (logical sizes; fits exactly into the 648 logical client height)
+        // Trim card below the volume row: filmstrip timeline (draggable handles) + precise time fields + save button
         int trimY = volY + Theme.S(this, 42);
-        _trimCard.Bounds = new Rectangle(pad, trimY, leftW, Theme.S(this, 92));
+        int trimH = Math.Max(Theme.S(this, 140), ClientSize.Height - Theme.S(this, 14) - trimY);
+        _trimCard.Bounds = new Rectangle(pad, trimY, leftW, trimH);
         int innerW0 = leftW - Theme.S(this, 24);
-        _trimStartBox.Bounds = new Rectangle(Theme.S(this, 48), Theme.S(this, 30), Theme.S(this, 78), Theme.S(this, 26));
-        _trimEndBox.Bounds = new Rectangle(Theme.S(this, 148), Theme.S(this, 30), Theme.S(this, 78), Theme.S(this, 26));
-        _trimStartButton.Bounds = new Rectangle(Theme.S(this, 234), Theme.S(this, 30), Theme.S(this, 90), Theme.S(this, 26));
-        _trimEndButton.Bounds = new Rectangle(Theme.S(this, 332), Theme.S(this, 30), Theme.S(this, 84), Theme.S(this, 26));
-        _trimApplyButton.Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 30), Math.Max(Theme.S(this, 120), leftW - Theme.S(this, 436)), Theme.S(this, 26));
-        _trimStatus.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 64), innerW0, Theme.S(this, 16));
+        _trimTimeline.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 30), innerW0, Theme.S(this, 64));
+        _trimStartBox.Bounds = new Rectangle(Theme.S(this, 48), Theme.S(this, 102), Theme.S(this, 78), Theme.S(this, 26));
+        _trimEndBox.Bounds = new Rectangle(Theme.S(this, 148), Theme.S(this, 102), Theme.S(this, 78), Theme.S(this, 26));
+        _trimStartButton.Bounds = new Rectangle(Theme.S(this, 234), Theme.S(this, 102), Theme.S(this, 90), Theme.S(this, 26));
+        _trimEndButton.Bounds = new Rectangle(Theme.S(this, 332), Theme.S(this, 102), Theme.S(this, 84), Theme.S(this, 26));
+        _trimApplyButton.Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 102), Math.Max(Theme.S(this, 120), leftW - Theme.S(this, 436)), Theme.S(this, 26));
+        _trimStatus.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 136), innerW0, Theme.S(this, 16));
 
         int mixH = Theme.S(this, 70) + Math.Max(1, _mixRows.Count) * Theme.S(this, 40) + Theme.S(this, 10);
         _mixCard.Bounds = new Rectangle(rightX, bodyTop, rightW, mixH);
@@ -611,8 +624,8 @@ internal sealed class ClipViewerForm : Form
     private void PaintTrimCard(Graphics g, DrawCard c)
     {
         TextRenderer.DrawText(g, "TRIM CLIP", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "Trim", Theme.FontSmall, new Rectangle(Theme.S(c, 12), Theme.S(c, 30), Theme.S(c, 34), Theme.S(c, 26)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 128), Theme.S(c, 30), Theme.S(c, 18), Theme.S(c, 26)), Theme.TextMuted, Theme.CenterCenter);
+        TextRenderer.DrawText(g, "Trim", Theme.FontSmall, new Rectangle(Theme.S(c, 12), Theme.S(c, 102), Theme.S(c, 34), Theme.S(c, 26)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 128), Theme.S(c, 102), Theme.S(c, 18), Theme.S(c, 26)), Theme.TextMuted, Theme.CenterCenter);
     }
 
     // ---------------------------------------------------------------- Trim / cutter
@@ -652,9 +665,108 @@ internal sealed class ClipViewerForm : Form
     {
         if (_trimStatus == null || _trimBusy) return;
         if (TryParseTime(_trimStartBox.Text, out double s) && TryParseTime(_trimEndBox.Text, out double e) && e > s + 0.05)
-            SetTrimStatus($"New length: {FormatTrimTime(e - s)} (from {FormatTrimTime(s)} to {FormatTrimTime(e)}). The original MKV will be overwritten.", Theme.TextMuted);
+        {
+            if (_clip.DurationSeconds > 0.05)
+            {
+                if (e > _clip.DurationSeconds) e = _clip.DurationSeconds;
+                _trimTimeline.StartTime = s;
+                _trimTimeline.EndTime = e;
+            }
+            SetTrimStatus($"New length: {FormatTrimTime(e - s)} (from {FormatTrimTime(s)} to {FormatTrimTime(e)}). Drag the handles or type times - Trim overwrites the original MKV.", Theme.TextMuted);
+        }
         else
-            SetTrimStatus("Start/End in seconds or m:ss (e.g. 0:03.5). Trim re-encodes and overwrites the original MKV.", Theme.TextMuted);
+        {
+            SetTrimStatus("Drag the handles or type Start/End in seconds or m:ss (e.g. 0:03.5). Trim overwrites the original MKV.", Theme.TextMuted);
+        }
+    }
+
+    private void OnTrimBoxesChanged()
+    {
+        if (_trimSync) return;
+        UpdateTrimPreview();
+    }
+
+    private void OnTrimRangeChanged()
+    {
+        if (_trimBusy) return;
+        _trimSync = true;
+        try
+        {
+            _trimStartBox.Text = FormatTrimTime(_trimTimeline.StartTime);
+            _trimEndBox.Text = FormatTrimTime(_trimTimeline.EndTime);
+        }
+        finally { _trimSync = false; }
+        double s = _trimTimeline.StartTime, e = _trimTimeline.EndTime;
+        SetTrimStatus($"New length: {FormatTrimTime(e - s)} (from {FormatTrimTime(s)} to {FormatTrimTime(e)}). Trim overwrites the original MKV.", Theme.TextMuted);
+    }
+
+    /// <summary>Generates a 16-frame filmstrip of the clip in the background (FFmpeg → temp JPEGs → Bitmaps).</summary>
+    private void StartFilmstripLoad()
+    {
+        if (_clip.VideoTracks <= 0 || _clip.IsCloudOnly || string.IsNullOrEmpty(_clip.FilePath) || !File.Exists(_clip.FilePath)) return;
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) return;
+        string input = _clip.FilePath;
+        double dur = _clip.DurationSeconds > 0.1 ? _clip.DurationSeconds : 10;
+        _stripCts = new CancellationTokenSource();
+        var ct = _stripCts.Token;
+        _ = Task.Run(async () =>
+        {
+            string dir = Path.Combine(AppPaths.WorkRoot, "strip-" + Guid.NewGuid().ToString("N")[..8]);
+            var frames = new List<Bitmap>();
+            try
+            {
+                Directory.CreateDirectory(dir);
+                const int n = 16;
+                double fps = Math.Clamp(n / Math.Max(0.2, dur), 0.05, 60);
+                string fpsText = fps.ToString("0.####", CultureInfo.InvariantCulture);
+                string pattern = Path.Combine(dir, "f_%03d.jpg");
+                var psi = new ProcessStartInfo(_ffmpegPath)
+                {
+                    UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+                };
+                foreach (var a in new[] { "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-ss", "0", "-i", input, "-an", "-sn", "-dn",
+                    "-vf", $"fps={fpsText}:round=up,scale=160:90:force_original_aspect_ratio=increase,crop=160:90",
+                    "-frames:v", n.ToString(CultureInfo.InvariantCulture), "-q:v", "5", pattern }) psi.ArgumentList.Add(a);
+                using var proc = Process.Start(psi);
+                if (proc != null)
+                {
+                    var errTask = proc.StandardError.ReadToEndAsync(ct);
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                    try { await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+                    catch { try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ } }
+                    _ = await errTask.ConfigureAwait(false);
+                }
+                foreach (var f in Directory.GetFiles(dir, "f_*.jpg").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (ct.IsCancellationRequested) break;
+                    try
+                    {
+                        using var fs = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                        using var tmp = Image.FromStream(fs);
+                        frames.Add(new Bitmap(tmp));
+                    }
+                    catch { /* skip broken frame */ }
+                }
+            }
+            catch (Exception ex) { Log.Warn("Filmstrip could not be generated", ex); }
+            finally { try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { /* ignore */ } }
+            if (ct.IsCancellationRequested || frames.Count == 0)
+            {
+                foreach (var f in frames) f.Dispose();
+                return;
+            }
+            try
+            {
+                if (IsDisposed || !IsHandleCreated) { foreach (var f in frames) f.Dispose(); return; }
+                BeginInvoke(new Action(() =>
+                {
+                    if (IsDisposed) { foreach (var f in frames) f.Dispose(); return; }
+                    _trimTimeline.SetFrames(frames);
+                }));
+            }
+            catch { foreach (var f in frames) f.Dispose(); }
+        });
     }
 
     private void SetTrimBusy(bool busy)
@@ -854,6 +966,7 @@ internal sealed class ClipViewerForm : Form
 
     private void SeekTo(double seconds)
     {
+        _trimTimeline.Position = seconds;
         if (_player == null) { _seekBar.Position = seconds; return; }
         _ended = false;
         _player.Seek(seconds);
@@ -899,6 +1012,7 @@ internal sealed class ClipViewerForm : Form
             double pos = _player.PositionSeconds;
             _seekBar.Duration = _clip.DurationSeconds > 0.01 ? _clip.DurationSeconds : _player.Duration;
             _seekBar.Position = pos;
+            _trimTimeline.Position = pos;
             if (!_player.HasVideo && _clip.DurationSeconds > 0.05 && pos >= _clip.DurationSeconds - 0.05)
             {
                 _player.Pause();
@@ -1162,6 +1276,7 @@ internal sealed class ClipViewerForm : Form
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         if (_trimBusy) { e.Cancel = true; return; }
+        try { _stripCts?.Cancel(); } catch { /* ignore */ }
         _timer.Stop();
         _mixDebounce.Stop();
         StopAndDropPlayer();

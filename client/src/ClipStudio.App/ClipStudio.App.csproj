@@ -15,8 +15,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
-    <Version>2.4.0</Version>
-    <FileVersion>2.4.0.0</FileVersion>
+    <Version>2.4.1</Version>
+    <FileVersion>2.4.1.0</FileVersion>
     <Product>ClipStudio</Product>
     <Company>BenGhosti</Company>
     <Copyright>Copyright (c) 2026 BenGhosti</Copyright>
