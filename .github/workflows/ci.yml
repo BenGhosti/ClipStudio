@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Private-data guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - name: Scan tracked files
+        run: python scripts/check_private_data.py
+      - name: Scan full git history
+        run: python scripts/check_private_data.py --history
+
+  server:
+    name: Server tests + Docker build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Server integration tests
+        run: dotnet run --project server/ClipStudio.Cloud.Tests/ClipStudio.Cloud.Tests.csproj -c Release
+      - name: Build container image
+        run: docker build -f server/deploy/Dockerfile -t clipstudio-cloud:ci .
+
+  client:
+    name: Client build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build app (Release)
+        run: dotnet build client/src/ClipStudio.App/ClipStudio.App.csproj -c Release

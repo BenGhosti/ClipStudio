@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build installer and publish GitHub Release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check tag matches app and installer version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          [xml]$proj = Get-Content client\src\ClipStudio.App\ClipStudio.App.csproj
+          $projVer = [string]($proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
+          $iss = Get-Content client\installer\ClipStudio.iss -Raw
+          $m = [regex]::Match($iss, '#define\s+AppVersion\s+"([^"]+)"')
+          $issVer = if ($m.Success) { $m.Groups[1].Value } else { '' }
+          Write-Host "tag=$ver csproj=$projVer iss=$issVer"
+          if ($ver -ne $projVer -or $ver -ne $issVer) {
+            throw "Tag $tag does not match app version ($projVer) / installer version ($issVer)"
+          }
+
+      - name: Publish self-contained EXE
+        run: >
+          dotnet publish client/src/ClipStudio.App/ClipStudio.App.csproj -c Release -r win-x64
+          --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=false -p:DebugType=none -o client/dist/ClipStudio
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 7\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup) not found" }
+          & $iscc client\installer\ClipStudio.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          Get-ChildItem client\dist\installer
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $asset = "client\dist\installer\ClipStudio-Setup-$ver.exe"
+          if (-not (Test-Path $asset)) { throw "Missing installer asset: $asset" }
+          gh release create $tag $asset --title "ClipStudio $ver" --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
