@@ -501,11 +501,83 @@ public sealed class LibraryService
         return clip;
     }
 
+    /// <summary>
+    /// Trims a local master MKV to [startSeconds, endSeconds] – frame-accurate re-encode of all video/audio tracks
+    /// (H.264 + AAC) – and overwrites the original file in place. Metadata tags, stream titles and the clip ID are kept;
+    /// the duration tag and the library index are updated. The original is only replaced after the new file was
+    /// written and verified with ffprobe.
+    /// </summary>
+    public async Task<LibraryClip> TrimAsync(LibraryClip clip, double startSeconds, double endSeconds, IProgress<string>? progress = null, CancellationToken ct = default)
+    {
+        if (clip == null) throw new ArgumentNullException(nameof(clip));
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
+        string currentPath = Path.Combine(_clipsDir, clip.FileName);
+        if (!File.Exists(currentPath) && !string.IsNullOrWhiteSpace(clip.FilePath) && File.Exists(clip.FilePath)) currentPath = clip.FilePath;
+        if (!File.Exists(currentPath)) throw new FileNotFoundException("Clip file not found.", currentPath);
+        if (string.IsNullOrWhiteSpace(_ffprobePath) || !File.Exists(_ffprobePath)) throw new InvalidOperationException("ffprobe was not found.");
+
+        double duration = clip.DurationSeconds;
+        if (duration <= 0.05)
+        {
+            var probed = await MkvProbe.ProbeAsync(_ffprobePath, currentPath, ct).ConfigureAwait(false);
+            if (probed != null) duration = probed.DurationSeconds;
+        }
+        if (duration <= 0.05) throw new InvalidOperationException("The clip duration is unknown.");
+        startSeconds = Math.Clamp(startSeconds, 0, Math.Max(0, duration - 0.2));
+        endSeconds = Math.Clamp(endSeconds, 0, duration);
+        double newDuration = endSeconds - startSeconds;
+        if (newDuration < 0.2) throw new InvalidOperationException("The trimmed clip must be at least 0.2 seconds long.");
+        if (startSeconds < 0.02 && endSeconds > duration - 0.02) throw new InvalidOperationException("Nothing to trim - the whole clip is selected.");
+
+        string tempPath = Path.Combine(_clipsDir, "." + clip.FileName + ".trim.tmp.mkv");
+        string durTag = newDuration.ToString("0.000", CultureInfo.InvariantCulture);
+        string startText = startSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+        string lengthText = newDuration.ToString("0.###", CultureInfo.InvariantCulture);
+        var args = new List<string>
+        {
+            "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-ss", startText,
+            "-i", currentPath,
+            "-t", lengthText,
+            "-map", "0:v?", "-map", "0:a?",
+            "-map_metadata", "0", "-map_chapters", "-1",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-metadata", ClipTagNames.Duration + "=" + durTag,
+            "-f", "matroska", tempPath
+        };
+        progress?.Report($"Trimming clip: cutting {startText}s to {endSeconds.ToString("0.###", CultureInfo.InvariantCulture)}s (re-encoding video/audio) ...");
+        try
+        {
+            await ClipFinalizer.RunFfmpegAsync(_ffmpegPath, args, "Trimming clip", ct).ConfigureAwait(false);
+            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length < 512) throw new InvalidOperationException("Trimming produced an empty file.");
+            var check = await MkvProbe.ProbeAsync(_ffprobePath, tempPath, ct).ConfigureAwait(false);
+            if (check == null || check.VideoTracks + check.AudioTracks <= 0) throw new InvalidOperationException("The trimmed clip could not be read.");
+            if (check.DurationSeconds <= 0.05 || Math.Abs(check.DurationSeconds - newDuration) > Math.Max(1.0, newDuration * 0.25))
+                Log.Warn($"Trimmed duration differs from requested range: expected {newDuration:0.00}s, probed {check.DurationSeconds:0.00}s");
+            progress?.Report("Trimming clip: replacing the original file ...");
+            File.Move(tempPath, currentPath, overwrite: true);
+            var updated = await MkvProbe.ProbeAsync(_ffprobePath, currentPath, ct).ConfigureAwait(false)
+                          ?? throw new InvalidOperationException("Clip could not be read after trimming.");
+            updated.FilePath = currentPath;
+            updated.Pinned = clip.Pinned;
+            updated.Sha256 = null; // content changed - cloud verification/upload must run again
+            Upsert(updated);
+            Log.Info($"Clip trimmed: {updated.FileName} -> {updated.DurationSeconds:0.00}s ({updated.SizeBytes} bytes)");
+            return updated;
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* ignore */ }
+        }
+    }
+
     /// <summary>Titel ändern: MKV-Tags per Stream-Copy-Remux aktualisieren, Datei umbenennen, DB aktualisieren.</summary>
     public async Task<LibraryClip> RetagAndRenameAsync(LibraryClip clip, string newTitle)
     {
         newTitle = string.IsNullOrWhiteSpace(newTitle) ? "Clip" : newTitle.Trim();
-        if (newTitle.Length > 120) newTitle = newTitle[..120];
+        newTitle = ClipNaming.TruncateTitle(newTitle, 120).Trim();
+        if (newTitle.Length == 0) newTitle = "Clip";
         string currentPath = Path.Combine(_clipsDir, clip.FileName);
         if (!File.Exists(currentPath)) throw new FileNotFoundException("Clip file not found.", currentPath);
         if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");

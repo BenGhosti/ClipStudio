@@ -30,7 +30,8 @@
 
 - **Click a card** to open the in-app viewer (click the card footer buttons for rename / preview-sound mute toggle / show in folder; hover a card for an inline preview).
 - **Audio mixer**: per-track on/off and 0–200 % gain, applied live to playback and to the export. For Medal multi-track imports the `All Audio` mix track is skipped when real stems exist, so muting/gain is immediately audible.
-- **Export** (from the viewer): **MP4** (video copy + AAC) or **MKV** (video copy + Opus, optionally all video tracks), or **audio only** soundboard clips as **WAV / MP3 / OGG / FLAC / M4A** with an exact time range (whole clip default). The master MKV is never modified.
+- **Trim / cutter** (in the viewer, below playback): set **Start** / **End** as seconds or `m:ss`, grab them from the current playback position with **Start = here** / **End = here**, then **Trim & overwrite**. The clip is cut frame-accurately (H.264/AAC re-encode, all audio/video tracks and Matroska tags kept) and the **original MKV is overwritten** in place after verification; duration, library index, thumbnail and the cloud copy (re-upload) follow automatically. `Esc` cancels the dialog as usual; the viewer waits until trimming has finished.
+- **Export** (from the viewer): **MP4** (video copy + AAC) or **MKV** (video copy + Opus, optionally all video tracks), or **audio only** soundboard clips as **WAV / MP3 / OGG / FLAC / M4A** with an exact time range (whole clip default). The export never modifies the master MKV (only **Trim & overwrite** does).
 - **Shortcuts**: `Esc` closes the viewer; `Del` moves a local clip to the Windows Recycle Bin (cloud-only clips go to cloud trash); the red trash-can button opens the delete menu.
 - **Pin** (viewer): keep a local clip on this PC (never evicted by cloud retention) or save a cloud-only clip to this PC.
 
@@ -43,7 +44,7 @@
 
 ### 🎮 Medal import
 - Scans Medal `Clips\` and/or `Edits\` (ignores `Top Clips`, `editor\` and `Imported`).
-- Reads **custom clip names from Medal v4's own library** (`%APPDATA%\Medal\medal-*.db`; older versions fall back to `store\clips.json`), otherwise uses the game/monitor folder or file name.
+- Reads **custom clip names from Medal v4's own library** (`%APPDATA%\Medal\medal-*.db`; older versions fall back to `store\clips.json`), otherwise uses the game/monitor folder or file name. Names with emojis, quotes, slashes and other special characters are decoded robustly (strict UTF-8 code-point parsing that stops cleanly at malformed/truncated bytes, no split surrogate pairs), kept in the title and MKV tags, and sanitized safely for file names (invalid characters / reserved Windows device names handled, truncation never cuts an emoji in half).
 - **Remux** (stream copy, keeps original) or **Compress** (hardware-accelerated presets/custom bitrate, 1080p and 30/60 fps preserved, optional downscale).
 - **All audio tracks are kept** (Game, Microphone, Discord, …) with their original names. Duplicate-free via `MEDAL_SOURCE_ID`; originals are never deleted; a built-in **checkup** lists missing clips for re-import.
 
@@ -175,8 +176,8 @@ Two GitHub Actions workflows live in `.github\workflows`:
 Release checklist: run the silent client and server tests locally, bump the version in both files, commit, then:
 
 ```powershell
-git tag v2.3.3
-git push origin v2.3.3
+git tag v2.4.0
+git push origin v2.4.0
 ```
 
 The app checks the latest GitHub release via `GET https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest` (see `client\src\ClipStudio.Core\UpdateService.cs`). A tag pushed to GitHub is the update signal for installed apps.

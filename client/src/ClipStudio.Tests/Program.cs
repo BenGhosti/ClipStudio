@@ -57,6 +57,7 @@ internal static class Program
             await RunTest("Medal scanner ignores Top Clips, editor\\ and Imported", TestMedalScannerFilters);
             await RunTest("Replay with video+audio: RAM buffer → master MKV with tags → library.db", TestReplayVideoAudioMaster);
             await RunTest("Library: rebuild from MKVs, moving, external MKV, renaming", TestLibraryRebuildAndRename);
+            await RunTest("Clip trim (overwrite original) + robust Unicode/emoji clip names", TestClipTrimAndUnicodeNames);
             await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
             await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
             await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
@@ -589,6 +590,67 @@ internal static class Program
         Check(reparsed.DurationSeconds > 4.5, "duration survives the retag");
 
         _mainClipPath = renamed.FilePath;
+    }
+
+    private static async Task TestClipTrimAndUnicodeNames()
+    {
+        // Robust file name conversion with emojis / special characters / reserved names
+        string emojiTitle = "🔥 Ace of Spades – 1v3 🎯";
+        string safe = ClipNaming.SanitizeTitle(emojiTitle);
+        Check(safe.Contains("🔥") && safe.Contains("🎯") && safe.IndexOfAny(Path.GetInvalidFileNameChars()) < 0, "emojis survive filename sanitizing: " + safe);
+        Check(!safe.Contains('\uFFFD'), "no replacement characters in sanitized name");
+        string longEmoji = string.Concat(Enumerable.Repeat("🎮", 40));
+        string truncated = ClipNaming.SanitizeTitle(longEmoji, 21);
+        Check(truncated.Length <= 21, "sanitized title respects max length");
+        bool validSurrogates = true;
+        for (int i = 0; i < truncated.Length; i++)
+        {
+            if (char.IsHighSurrogate(truncated[i]))
+            {
+                if (i + 1 >= truncated.Length || !char.IsLowSurrogate(truncated[i + 1])) { validSurrogates = false; break; }
+                i++;
+            }
+            else if (char.IsLowSurrogate(truncated[i])) { validSurrogates = false; break; }
+        }
+        Check(validSurrogates, "truncation never splits surrogate pairs");
+        Equal("_CON", ClipNaming.SanitizeTitle("CON"), "reserved Windows device name is prefixed");
+        Check(!ClipNaming.SanitizeTitle("a\u0000b\tc").Contains('\u0000'), "control characters are removed");
+
+        // Trim a copy of the replay clip: emoji title rename -> trim -> original overwritten in place
+        string trimData = Path.Combine(_testRoot, "trim-data");
+        string trimClips = Path.Combine(trimData, "clips");
+        Directory.CreateDirectory(trimClips);
+        string srcPath = Path.Combine(trimClips, "original.mkv");
+        File.Copy(_mainClipPath, srcPath, overwrite: true);
+        var lib = new LibraryService(trimData, _ffmpeg, _ffprobe);
+        await lib.RebuildAsync();
+        var clip = lib.GetAll().Single();
+        var withEmoji = await lib.RetagAndRenameAsync(clip, emojiTitle);
+        Equal(emojiTitle, withEmoji.Title, "emoji title stored in MKV tags");
+        Check(withEmoji.FileName.Contains("🔥") && withEmoji.FileName.Contains("🎯"), "emoji title in file name: " + withEmoji.FileName);
+        double originalDuration = withEmoji.DurationSeconds;
+        long originalSize = new FileInfo(withEmoji.FilePath).Length;
+
+        // Full range is rejected and leaves the file untouched
+        bool rejected = false;
+        try { await lib.TrimAsync(withEmoji, 0, originalDuration); } catch (InvalidOperationException) { rejected = true; }
+        Check(rejected, "trimming the whole clip is rejected");
+        Equal(originalSize, new FileInfo(withEmoji.FilePath).Length, "rejected trim leaves the original untouched");
+
+        // Real trim: keep 1.2s .. 3.4s (~2.2s), overwrite original file
+        var trimmed = await lib.TrimAsync(withEmoji, 1.2, 3.4);
+        Check(trimmed.DurationSeconds >= 1.5 && trimmed.DurationSeconds <= 3.2, $"trimmed duration ~2.2s (got {trimmed.DurationSeconds:0.00}s)");
+        Equal(withEmoji.FileName, trimmed.FileName, "original file name is kept (file overwritten in place)");
+        Check(File.Exists(trimmed.FilePath), "trimmed file exists at the original path");
+        Check(new FileInfo(trimmed.FilePath).Length != originalSize, "original file was overwritten with the trimmed content");
+        Equal(emojiTitle, trimmed.Title, "emoji title survives trimming");
+        Equal(withEmoji.Id, trimmed.Id, "clip ID survives trimming");
+        Equal(withEmoji.VideoTracks, trimmed.VideoTracks, "video tracks survive trimming");
+        Equal(withEmoji.AudioTracks, trimmed.AudioTracks, "all audio tracks survive trimming");
+        Check(Directory.GetFiles(trimClips, "*trim.tmp*").Length == 0, "no temp files left after trimming");
+        var again = lib.GetAll().Single();
+        Check(Math.Abs(again.DurationSeconds - trimmed.DurationSeconds) < 0.2, "library index updated to the trimmed duration");
+        Console.WriteLine($"       trimmed '{trimmed.Title}': {originalDuration:0.00}s -> {trimmed.DurationSeconds:0.00}s, {originalSize / 1024} KB -> {trimmed.SizeBytes / 1024} KB, {trimmed.VideoTracks} video / {trimmed.AudioTracks} audio tracks");
     }
 
     private static void SqliteConnectionPoolShim()
@@ -1614,6 +1676,20 @@ internal static class Program
 
         Equal("multi test", MedalMetadataDecoder.ExtractTitle(MakeBlob("multi test")), "short custom clip name");
         Equal("testetsttettdttettet", MedalMetadataDecoder.ExtractTitle(MakeBlob("testetsttettdttettet")), "long custom clip name (extended length)");
+        // Emojis, quotes and special characters in Medal names (multi-byte UTF-8, extended length)
+        string fancy = "🔥 Clutch \"1v3\" – 100% 🎯 / 🚀";
+        Equal(fancy, MedalMetadataDecoder.ExtractTitle(MakeBlob(fancy)), "emoji / special character clip name");
+        // Stale length byte (longer than the real string, followed by binary fields) must still yield the valid prefix
+        var fancyBytes = Encoding.UTF8.GetBytes(fancy);
+        var stale = new List<byte> { 0xdc, 0x1e, 0xa7, 0x57, (byte)'t', (byte)'i', (byte)'t', (byte)'l', (byte)'e', 0xc7, 250 };
+        stale.AddRange(fancyBytes);
+        stale.AddRange([0x00, 0xFF, 0x01, 0x02]);
+        Equal(fancy, MedalMetadataDecoder.ExtractTitle(stale.ToArray()), "oversized length byte still decodes the title");
+        // Cut-off emoji sequence at the end must not crash or produce U+FFFD
+        var cutTitle = Encoding.UTF8.GetBytes("Test 🎮");
+        var cut = new List<byte> { 0xdc, 0x1e, 0xa7, 0x57, (byte)'t', (byte)'i', (byte)'t', (byte)'l', (byte)'e', 0xc7, (byte)cutTitle.Length };
+        cut.AddRange(cutTitle.Take(cutTitle.Length - 2)); // remove last 2 bytes of the 4-byte emoji
+        Equal("Test", MedalMetadataDecoder.ExtractTitle(cut.ToArray()), "cut-off emoji does not leak a replacement character");
         Equal("", MedalMetadataDecoder.ExtractTitle(MakeBlob(null)), "empty title");
         Equal("", MedalMetadataDecoder.ExtractTitle(null), "null blob");
         Equal("", MedalMetadataDecoder.ExtractTitle([1, 2, 3]), "garbage blob");

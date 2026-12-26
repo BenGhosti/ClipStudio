@@ -79,7 +79,10 @@ internal sealed class ClipViewerForm : Form
     private readonly VideoSurface _surface;
     private readonly SeekBar _seekBar;
     private readonly GainSlider _volumeSlider;
-    private readonly DrawCard _mixCard, _exportCard;
+    private readonly DrawCard _mixCard, _exportCard, _trimCard;
+    private readonly TextBox _trimStartBox, _trimEndBox;
+    private readonly FlatButton _trimStartButton, _trimEndButton, _trimApplyButton;
+    private readonly Label _trimStatus;
     private readonly List<MixRow> _mixRows = [];
     private readonly DropdownBox _formatBox, _videoBox;
     private readonly ToggleSwitch _allVideoToggle;
@@ -87,7 +90,7 @@ internal sealed class ClipViewerForm : Form
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 33 };
     private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
 
-    private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended;
+    private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended, _trimBusy;
     private bool _showFolderButton, _showPinButton, _showDeleteButton;
     private string? _lastExportPath;
     private DateTime _lastUiUpdate = DateTime.MinValue;
@@ -182,6 +185,30 @@ internal sealed class ClipViewerForm : Form
         _exportCard = MakeCard("EXPORT");
         Controls.Add(_exportCard);
 
+        // Trim / cutter card (left column, below playback): cut the clip and overwrite the original MKV.
+        _trimCard = MakeCard("TRIM CLIP");
+        Controls.Add(_trimCard);
+        _trimCard.Painter = PaintTrimCard;
+        TextBox MakeTrimBox() => new()
+        {
+            BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontSmall,
+            TextAlign = HorizontalAlignment.Center, MaxLength = 10
+        };
+        _trimStartBox = MakeTrimBox();
+        _trimEndBox = MakeTrimBox();
+        _trimStartBox.Text = "0:00.0";
+        _trimEndBox.Text = FormatTrimTime(clip.DurationSeconds);
+        _trimStartButton = new FlatButton { Text = "Start = here", Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _trimStartButton.Click += (_, _) => SetTrimBoundary(start: true);
+        _trimEndButton = new FlatButton { Text = "End = here", Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _trimEndButton.Click += (_, _) => SetTrimBoundary(start: false);
+        _trimApplyButton = new FlatButton { Text = "Trim & overwrite", Icon = AppIcon.Scissors, IconSize = 12, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
+        _trimApplyButton.Click += async (_, _) => await ApplyTrimAsync();
+        _trimStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Cut the clip and overwrite the original MKV." };
+        _trimCard.Controls.AddRange([_trimStartBox, _trimEndBox, _trimStartButton, _trimEndButton, _trimApplyButton, _trimStatus]);
+        _trimStartBox.TextChanged += (_, _) => UpdateTrimPreview();
+        _trimEndBox.TextChanged += (_, _) => UpdateTrimPreview();
+
         // Export-Karte
         _formatBox = new DropdownBox { BackColor = Theme.Card };
         _formatBox.SetItems(["MP4 · video + AAC", "MKV · video + Opus", "WAV · audio only", "MP3 · audio only", "OGG · audio only", "FLAC · audio only", "M4A · audio only"], 0);
@@ -265,6 +292,7 @@ internal sealed class ClipViewerForm : Form
         ResolveSource();
         UpdateHeader();
         UpdateExportControls();
+        RefreshTrimAvailability();
     }
 
     private void ResolveSource()
@@ -366,7 +394,7 @@ internal sealed class ClipViewerForm : Form
     /// <summary>Delete key: local clips go to the Windows Recycle Bin; cloud-only clips go to the cloud trash.</summary>
     private async Task QuickDeleteAsync()
     {
-        if (_exporting) return;
+        if (_exporting || _trimBusy) return;
         if (_clip.IsLocal)
         {
             await RemoveFromThisPcAsync();
@@ -384,7 +412,7 @@ internal sealed class ClipViewerForm : Form
         {
             e.Handled = true;
             e.SuppressKeyPress = true;
-            Close();
+            if (!_trimBusy) Close();
             return;
         }
         if (e.KeyCode == Keys.Delete)
@@ -522,6 +550,17 @@ internal sealed class ClipViewerForm : Form
         _volumeSlider.Bounds = new Rectangle(pad + Theme.S(this, 108), volY + Theme.S(this, 4), Theme.S(this, 240), Theme.S(this, 22));
         _volumePctLabel.Bounds = new Rectangle(pad + Theme.S(this, 356), volY, Theme.S(this, 56), Theme.S(this, 30));
 
+        // Trim card below the volume row (logical sizes; fits exactly into the 648 logical client height)
+        int trimY = volY + Theme.S(this, 42);
+        _trimCard.Bounds = new Rectangle(pad, trimY, leftW, Theme.S(this, 92));
+        int innerW0 = leftW - Theme.S(this, 24);
+        _trimStartBox.Bounds = new Rectangle(Theme.S(this, 48), Theme.S(this, 30), Theme.S(this, 78), Theme.S(this, 26));
+        _trimEndBox.Bounds = new Rectangle(Theme.S(this, 148), Theme.S(this, 30), Theme.S(this, 78), Theme.S(this, 26));
+        _trimStartButton.Bounds = new Rectangle(Theme.S(this, 234), Theme.S(this, 30), Theme.S(this, 90), Theme.S(this, 26));
+        _trimEndButton.Bounds = new Rectangle(Theme.S(this, 332), Theme.S(this, 30), Theme.S(this, 84), Theme.S(this, 26));
+        _trimApplyButton.Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 30), Math.Max(Theme.S(this, 120), leftW - Theme.S(this, 436)), Theme.S(this, 26));
+        _trimStatus.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 64), innerW0, Theme.S(this, 16));
+
         int mixH = Theme.S(this, 70) + Math.Max(1, _mixRows.Count) * Theme.S(this, 40) + Theme.S(this, 10);
         _mixCard.Bounds = new Rectangle(rightX, bodyTop, rightW, mixH);
         int innerW = rightW - Theme.S(this, 24);
@@ -567,6 +606,154 @@ internal sealed class ClipViewerForm : Form
         int hy = Theme.S(c, 34) + _mixRows.Count * Theme.S(c, 40) + Theme.S(c, 2);
         if (hy + Theme.S(c, 18) <= c.Height + Theme.S(c, 12))
             TextRenderer.DrawText(g, "Mix applies to playback and export.", Theme.FontTiny, new Rectangle(Theme.S(c, 12), hy, c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextDim, Theme.LeftCenter);
+    }
+
+    private void PaintTrimCard(Graphics g, DrawCard c)
+    {
+        TextRenderer.DrawText(g, "TRIM CLIP", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "Trim", Theme.FontSmall, new Rectangle(Theme.S(c, 12), Theme.S(c, 30), Theme.S(c, 34), Theme.S(c, 26)), Theme.TextMuted, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 128), Theme.S(c, 30), Theme.S(c, 18), Theme.S(c, 26)), Theme.TextMuted, Theme.CenterCenter);
+    }
+
+    // ---------------------------------------------------------------- Trim / cutter
+
+    private static string FormatTrimTime(double seconds)
+    {
+        long tenths = (long)Math.Round(Math.Max(0, seconds) * 10);
+        long m = tenths / 600, rem = tenths % 600;
+        return string.Create(CultureInfo.InvariantCulture, $"{m}:{rem / 10:00}.{rem % 10}");
+    }
+
+    private void SetTrimStatus(string text, Color color)
+    {
+        if (_trimStatus == null || _trimStatus.IsDisposed) return;
+        _trimStatus.Text = text;
+        _trimStatus.ForeColor = color;
+    }
+
+    private void RefreshTrimAvailability()
+    {
+        if (_trimStartBox == null || _trimStartButton == null || _trimApplyButton == null) return;
+        bool local = _clip.IsLocal && !_clip.IsCloudOnly && !string.IsNullOrEmpty(_clip.FilePath) && File.Exists(_clip.FilePath);
+        bool ff = !string.IsNullOrWhiteSpace(_ffmpegPath) && File.Exists(_ffmpegPath);
+        bool enabled = local && ff && !_trimBusy;
+        _trimStartBox.Enabled = enabled;
+        _trimEndBox.Enabled = enabled;
+        _trimStartButton.Enabled = enabled;
+        _trimEndButton.Enabled = enabled;
+        _trimApplyButton.Enabled = enabled;
+        if (_trimBusy) return;
+        if (!local) { SetTrimStatus("Trimming is only available for local clip files.", Theme.TextMuted); return; }
+        if (!ff) { SetTrimStatus("FFmpeg was not found - trimming is unavailable.", Theme.Amber); return; }
+        UpdateTrimPreview();
+    }
+
+    private void UpdateTrimPreview()
+    {
+        if (_trimStatus == null || _trimBusy) return;
+        if (TryParseTime(_trimStartBox.Text, out double s) && TryParseTime(_trimEndBox.Text, out double e) && e > s + 0.05)
+            SetTrimStatus($"New length: {FormatTrimTime(e - s)} (from {FormatTrimTime(s)} to {FormatTrimTime(e)}). The original MKV will be overwritten.", Theme.TextMuted);
+        else
+            SetTrimStatus("Start/End in seconds or m:ss (e.g. 0:03.5). Trim re-encodes and overwrites the original MKV.", Theme.TextMuted);
+    }
+
+    private void SetTrimBusy(bool busy)
+    {
+        _trimBusy = busy;
+        _doneButton.Enabled = !busy;
+        _exportButton.Enabled = !busy && (!string.IsNullOrWhiteSpace(_ffmpegPath) && File.Exists(_ffmpegPath));
+        RefreshTrimAvailability();
+    }
+
+    private void SetTrimBoundary(bool start)
+    {
+        if (_trimBusy) return;
+        double dur = _clip.DurationSeconds;
+        double pos = _player?.PositionSeconds ?? _seekBar.Position;
+        if (dur > 0.05) pos = Math.Clamp(pos, 0, dur);
+        TryParseTime(_trimStartBox.Text, out double curStart);
+        TryParseTime(_trimEndBox.Text, out double curEnd);
+        if (start)
+        {
+            double max = curEnd > 0.2 ? curEnd - 0.2 : Math.Max(0, dur - 0.2);
+            if (dur > 0.05) max = Math.Min(max, dur);
+            pos = Math.Clamp(pos, 0, Math.Max(0, max));
+            _trimStartBox.Text = FormatTrimTime(pos);
+        }
+        else
+        {
+            double min = curStart + 0.2;
+            if (dur > 0.05) pos = Math.Min(pos, dur);
+            pos = Math.Max(pos, min);
+            _trimEndBox.Text = FormatTrimTime(pos);
+        }
+        UpdateTrimPreview();
+    }
+
+    private async Task ApplyTrimAsync()
+    {
+        if (_trimBusy || _exporting) return;
+        if (!_clip.IsLocal || _clip.IsCloudOnly || string.IsNullOrEmpty(_clip.FilePath) || !File.Exists(_clip.FilePath))
+        {
+            SetTrimStatus("Trimming is only available for local clip files.", Theme.Amber);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath))
+        {
+            SetTrimStatus("FFmpeg was not found.", Theme.Red);
+            return;
+        }
+        double dur = _clip.DurationSeconds;
+        if (!TryParseTime(_trimStartBox.Text, out double start))
+        {
+            SetTrimStatus("Invalid start time - use seconds or m:ss (e.g. 0:03.5).", Theme.Amber);
+            return;
+        }
+        if (!TryParseTime(_trimEndBox.Text, out double end))
+        {
+            SetTrimStatus("Invalid end time - use seconds or m:ss (e.g. 0:05.0).", Theme.Amber);
+            return;
+        }
+        start = Math.Max(0, start);
+        if (dur > 0.05) end = Math.Min(end, dur);
+        double newDur = end - start;
+        if (newDur < 0.2)
+        {
+            SetTrimStatus("The trimmed clip must be at least 0.2 seconds long.", Theme.Amber);
+            return;
+        }
+        if (dur > 0.05 && start < 0.02 && end > dur - 0.02)
+        {
+            SetTrimStatus("Nothing to trim - the whole clip is selected.", Theme.Amber);
+            return;
+        }
+        var confirm = MessageBox.Show(this,
+            $"Trim the clip to {FormatTrimTime(newDur)}?\n\nThe original MKV file will be overwritten (video and audio are re-encoded to H.264/AAC). This cannot be undone.",
+            "Trim clip", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (confirm != DialogResult.Yes) return;
+
+        try { if (_player?.IsPlaying == true) _player.Pause(); } catch { /* ignore */ }
+        SetTrimBusy(true);
+        SetTrimStatus($"Trimming clip to {FormatTrimTime(newDur)} - re-encoding video and audio ...", Theme.Amber);
+        try
+        {
+            var progress = new Progress<string>(msg => { if (!IsDisposed) SetTrimStatus(msg, Theme.Amber); });
+            var updated = await _host.Library.TrimAsync(_clip, start, end, progress);
+            StopAndDropPlayer();
+            try { _host.OnTrimmedClip(_clip, updated); } catch (Exception ex) { Log.Warn("Cloud re-upload after trimming could not be queued", ex); }
+            _host.SettingsPageControl?.UpdateStorageInfo();
+            _host.UpdateFreeSpace();
+            _host.SetToast($"Clip trimmed to {FormatTrimTime(updated.DurationSeconds)}: {ClipTitles.DisplayTitle(updated)}", ToastKind.Info, 5);
+            _trimBusy = false;
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Trimming clip failed", ex);
+            SetTrimBusy(false);
+            SetTrimStatus("Trim failed: " + ex.Message, Theme.Red);
+        }
     }
 
     private void PaintExportCard(Graphics g, DrawCard c)
@@ -791,7 +978,7 @@ internal sealed class ClipViewerForm : Form
 
     private async Task DoExportAsync()
     {
-        if (_exporting) return;
+        if (_exporting || _trimBusy) return;
         string folder = _folderBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(folder))
         {
@@ -974,6 +1161,7 @@ internal sealed class ClipViewerForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (_trimBusy) { e.Cancel = true; return; }
         _timer.Stop();
         _mixDebounce.Stop();
         StopAndDropPlayer();

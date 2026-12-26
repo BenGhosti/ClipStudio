@@ -6,34 +6,82 @@ namespace ClipStudio.Core;
 /// <summary>Dateinamen-Schema: JJJJ-MM-TT_HH-MM-SS_Titel_kurzID.mkv (flache Bibliothek, keine Unterordner).</summary>
 public static class ClipNaming
 {
+    private static readonly string[] ReservedNames =
+        ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"];
+
+    /// <summary>
+    /// Truncates text without ever splitting a surrogate pair / emoji / combined character sequence.
+    /// The limit is the maximum UTF-16 length of the result (like <see cref="string.Length"/>).
+    /// </summary>
+    public static string TruncateTitle(string? text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || maxLength <= 0) return string.Empty;
+        if (text.Length <= maxLength) return text;
+        var sb = new StringBuilder(maxLength);
+        var en = StringInfo.GetTextElementEnumerator(text);
+        while (en.MoveNext())
+        {
+            string element = en.GetTextElement();
+            if (sb.Length + element.Length > maxLength) break;
+            sb.Append(element);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Builds a safe file name fragment from any clip title: keeps letters, numbers, punctuation and emojis intact,
+    /// replaces whitespace / invalid file name characters / control characters with a single underscore and never
+    /// cuts a surrogate pair or emoji sequence in half. Reserved Windows device names (CON, NUL, COM1, ...) are
+    /// prefixed with an underscore.
+    /// </summary>
     public static string SanitizeTitle(string? title, int maxLength = 60)
     {
         if (string.IsNullOrWhiteSpace(title)) return "Clip";
         var invalid = Path.GetInvalidFileNameChars();
         var sb = new StringBuilder(title.Length);
         bool lastUnderscore = false;
-        foreach (char ch in title.Trim())
+
+        void AppendSeparator()
         {
-            char c = ch;
-            if (char.IsControl(c) || Array.IndexOf(invalid, c) >= 0) c = '_';
-            if (char.IsWhiteSpace(c)) c = '_';
-            if (c == '_')
-            {
-                if (lastUnderscore) continue;
-                lastUnderscore = true;
-            }
-            else
-            {
-                lastUnderscore = false;
-            }
-            sb.Append(c);
+            if (lastUnderscore || sb.Length == 0) return;
+            sb.Append('_');
+            lastUnderscore = true;
         }
-        string result = sb.ToString().Trim('_', '.');
+
+        foreach (var rune in title.Trim().EnumerateRunes())
+        {
+            if (Rune.IsControl(rune) || rune.Value == 0 || Rune.IsWhiteSpace(rune))
+            {
+                AppendSeparator();
+                continue;
+            }
+            if (rune.IsAscii && Array.IndexOf(invalid, (char)rune.Value) >= 0)
+            {
+                AppendSeparator();
+                continue;
+            }
+            sb.Append(rune.ToString());
+            lastUnderscore = false;
+        }
+
+        string result = sb.ToString().Trim('_', '.', ' ');
+        if (result.Length == 0) return "Clip";
+        if (IsReservedName(result)) result = "_" + result;
         if (result.Length > maxLength)
         {
-            result = result[..maxLength].TrimEnd('_', '.');
+            result = TruncateTitle(result, maxLength).TrimEnd('_', '.', ' ');
+            if (result.Length == 0) return "Clip";
         }
-        return result.Length == 0 ? "Clip" : result;
+        return result;
+    }
+
+    private static bool IsReservedName(string name)
+    {
+        string stem = name;
+        int dot = stem.IndexOf('.');
+        if (dot >= 0) stem = stem[..dot];
+        stem = stem.Trim().ToUpperInvariant();
+        return ReservedNames.Contains(stem, StringComparer.Ordinal);
     }
 
     public static string BuildFileName(DateTimeOffset recordedLocal, string title, string clipId, string extension = ".mkv")

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using Microsoft.Data.Sqlite;
 
@@ -104,9 +105,28 @@ public static class MedalMetadataDecoder
         }
         if (type != 7 && type != 5) return null;
         if (len == 0) return string.Empty;
-        if (start + len > blob.Length) return null;
-        try { return Encoding.UTF8.GetString(blob, start, len); }
-        catch { return null; }
+        if (start >= blob.Length) return null;
+        // Be liberal: a length byte can be stale/cut off for very long emoji-heavy names. Decode only the available
+        // bytes and stop at the first malformed/incomplete UTF-8 sequence or control character instead of failing.
+        int available = Math.Min(len, blob.Length - start);
+        return DecodeTitle(blob.AsSpan(start, available));
+    }
+
+    private static string? DecodeTitle(ReadOnlySpan<byte> data)
+    {
+        var sb = new StringBuilder(data.Length);
+        int i = 0;
+        while (i < data.Length)
+        {
+            var status = Rune.DecodeFromUtf8(data[i..], out Rune rune, out int consumed);
+            if (status != OperationStatus.Done) break; // incomplete / invalid byte sequence = end of text
+            i += consumed;
+            if (rune.Value == 0xFEFF) continue; // BOM
+            if (Rune.IsControl(rune) || rune.Value == 0xFFFD) break; // binary data that follows the title
+            sb.Append(rune.ToString());
+        }
+        string text = sb.ToString().Trim();
+        return text.Length > 0 ? text : null;
     }
 
     private static int IndexOf(byte[] haystack, byte[] needle, int start)

@@ -281,9 +281,8 @@ public static class MedalInventoryScanner
     {
         if (!string.IsNullOrWhiteSpace(title))
         {
-            string t = title.Trim();
-            if (t.Length > 100) t = t[..100];
-            return t;
+            string t = ClipNaming.TruncateTitle(title.Trim(), 100).Trim();
+            return t.Length > 0 ? t : "Medal Clip";
         }
         string? category = null;
         try

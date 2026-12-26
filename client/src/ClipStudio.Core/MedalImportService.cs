@@ -70,8 +70,8 @@ public static class MedalImportService
 
             string clipsDir = library.ClipsDir;
             string clipId = Guid.NewGuid().ToString("N");
-            string title = string.IsNullOrWhiteSpace(entry.Title) ? "Medal Clip" : entry.Title.Trim();
-            if (title.Length > 100) title = title[..100];
+            string title = ClipNaming.TruncateTitle(string.IsNullOrWhiteSpace(entry.Title) ? "Medal Clip" : entry.Title.Trim(), 100).Trim();
+            if (title.Length == 0) title = "Medal Clip";
             string fileName = ClipNaming.BuildFileName(entry.RecordedAtLocal, title, clipId);
             string finalPath = ClipNaming.GetUniqueFilePath(clipsDir, fileName);
             tempPath = Path.Combine(clipsDir, "." + Path.GetFileName(finalPath) + ".tmp.mkv");

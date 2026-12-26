@@ -875,6 +875,17 @@ internal sealed class MainForm : Form
         CloudQueue.Start();
     }
 
+    /// <summary>Called after a local clip was trimmed and its original file was overwritten: re-uploads the cloud copy if one exists.</summary>
+    internal void OnTrimmedClip(LibraryClip original, LibraryClip updated)
+    {
+        if (original == null || updated == null) return;
+        if (!Settings.Cloud.Enabled || !Settings.Cloud.IsConfigured) return;
+        if (!original.IsCloud || original.CloudTombstone) return;
+        if (string.IsNullOrEmpty(updated.FilePath) || !File.Exists(updated.FilePath)) return;
+        CloudQueue.Enqueue(updated.FilePath, updated.Id);
+        CloudQueue.Start();
+    }
+
     /// <summary>Applies changed cloud settings (from the cloud dialog): restarts queue/refresh as needed.</summary>
     internal void ApplyCloudSettingsChanged()
     {
