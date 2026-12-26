@@ -27,6 +27,7 @@ public sealed class VideoCaptureTrack : IDisposable
     private readonly object _errLock = new();
     private volatile bool _stopping;
     private int _exited;
+    private long _firstFrameArrivalQpc;
 
     internal TsGopRing Ring { get; }
     public MonitorInfo Monitor => _monitor;
@@ -63,7 +64,7 @@ public sealed class VideoCaptureTrack : IDisposable
         }
         long ramBudgetBytes = Math.Max(64, settings.VideoRamBudgetMb) * 1024L * 1024L / Math.Max(1, settings.MonitorIndices.Count);
         long clipFrames = Math.Max(1, settings.ClipLengthSeconds) * (long)AudioConst.SampleRate;
-        Ring = new TsGopRing(engineT0Qpc, clipFrames, ramBudgetBytes, continuous, TempTsPath);
+        Ring = new TsGopRing(engineT0Qpc, clipFrames, ramBudgetBytes, continuous, TempTsPath, () => Interlocked.Read(ref _firstFrameArrivalQpc));
     }
 
     public string BuildArgumentString()
@@ -81,7 +82,9 @@ public sealed class VideoCaptureTrack : IDisposable
 
         var args = new List<string>
         {
-            "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
+            // info level is required for the showinfo filter; its frame-0 log line gives us the exact capture time
+            // of the first frame (before the encoder latency) for A/V sync anchoring.
+            "-hide_banner", "-loglevel", "info", "-nostats", "-nostdin",
             "-f", "lavfi", "-i", $"ddagrab=output_idx={_monitor.Index}:framerate={fps}:draw_mouse=1"
         };
 
@@ -90,7 +93,7 @@ public sealed class VideoCaptureTrack : IDisposable
         {
             vf += $",scale={_width}:{_height}:flags=fast_bilinear";
         }
-        vf += ",format=yuv420p";
+        vf += ",format=yuv420p,showinfo";
         args.AddRange(["-vf", vf, "-fps_mode", "cfr"]);
 
         string enc = _encoder.Name;
@@ -104,7 +107,7 @@ public sealed class VideoCaptureTrack : IDisposable
         switch (enc)
         {
             case "libx264":
-                args.AddRange(["-c:v", enc, "-preset", "veryfast", "-bf", "0", "-g", gop.ToString(), "-keyint_min", gop.ToString(),
+                args.AddRange(["-c:v", enc, "-preset", "veryfast", "-tune", "zerolatency", "-bf", "0", "-g", gop.ToString(), "-keyint_min", gop.ToString(),
                     "-sc_threshold", "0", "-b:v", $"{kbps}k", "-maxrate", $"{maxKbps}k", "-bufsize", $"{bufKbps}k", "-pix_fmt", "yuv420p"]);
                 break;
             case "libx265":
@@ -121,7 +124,7 @@ public sealed class VideoCaptureTrack : IDisposable
                     args.AddRange(["-c:v", enc]);
                     if (!enc.StartsWith("av1_", StringComparison.OrdinalIgnoreCase))
                     {
-                        args.AddRange(["-quality", qualityName]);
+                        args.AddRange(["-usage", "lowlatency_high_quality", "-quality", qualityName]);
                     }
                     args.AddRange(["-rc", "cbr", "-b:v", $"{kbps}k", "-minrate", $"{kbps}k", "-maxrate", $"{kbps}k",
                         "-bufsize", $"{bufKbps}k", "-bf", "0", "-g", gop.ToString()]);
@@ -129,7 +132,7 @@ public sealed class VideoCaptureTrack : IDisposable
                 }
                 else if (enc.EndsWith("_nvenc", StringComparison.OrdinalIgnoreCase))
                 {
-                    args.AddRange(["-c:v", enc, "-preset", "p4", "-rc", "cbr", "-b:v", $"{kbps}k", "-maxrate", $"{kbps}k",
+                    args.AddRange(["-c:v", enc, "-preset", "p4", "-zerolatency", "1", "-rc", "cbr", "-b:v", $"{kbps}k", "-maxrate", $"{kbps}k",
                         "-bufsize", $"{bufKbps}k", "-g", gop.ToString(), "-bf", "0"]);
                 }
                 else if (enc.EndsWith("_qsv", StringComparison.OrdinalIgnoreCase))
@@ -151,6 +154,7 @@ public sealed class VideoCaptureTrack : IDisposable
     public void Start(string ffmpegPath)
     {
         _ffmpegPath = ffmpegPath;
+        Interlocked.Exchange(ref _firstFrameArrivalQpc, 0);
         var psi = new ProcessStartInfo(ffmpegPath)
         {
             UseShellExecute = false,
@@ -200,6 +204,20 @@ public sealed class VideoCaptureTrack : IDisposable
                 string? line = await reader.ReadLineAsync().ConfigureAwait(false);
                 if (line == null) break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
+                // showinfo emits one log line per frame (frame 0 right after capture, before the encoder latency).
+                if (line.Contains("Parsed_showinfo", StringComparison.Ordinal))
+                {
+                    if (Interlocked.Read(ref _firstFrameArrivalQpc) == 0 && line.Contains(" n:", StringComparison.Ordinal))
+                    {
+                        int p = line.IndexOf(" n:", StringComparison.Ordinal) + 3;
+                        while (p < line.Length && line[p] == ' ') p++;
+                        int start = p;
+                        while (p < line.Length && char.IsDigit(line[p])) p++;
+                        if (p > start && int.TryParse(line.AsSpan(start, p - start), out int frameNo) && frameNo == 0)
+                            Interlocked.CompareExchange(ref _firstFrameArrivalQpc, Stopwatch.GetTimestamp(), 0);
+                    }
+                    continue; // do not flood the error tail with showinfo lines
+                }
                 lock (_errLock)
                 {
                     _errTail.Add(line);

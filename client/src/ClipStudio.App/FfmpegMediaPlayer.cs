@@ -63,6 +63,53 @@ internal sealed class FfmpegMediaPlayer : IDisposable
     private readonly object _audioLock = new();
     private WaveOut? _waveOut;
 
+    /// <summary>
+    /// Synchronizes the independent video and audio FFmpeg processes: both signal when they are ready with their
+    /// first frame / first pre-buffered audio block and wait for each other before starting, so audio and video
+    /// begin at the same instant (also on every loop iteration). The shared playback clock starts at that moment.
+    /// </summary>
+    private sealed class LoopSync
+    {
+        private readonly object _lock = new();
+        private int _videoCycle = -1, _audioCycle = -1;
+        private int _clockStarted;
+        private readonly bool _hasVideo, _hasAudio;
+
+        public LoopSync(bool hasVideo, bool hasAudio)
+        {
+            _hasVideo = hasVideo;
+            _hasAudio = hasAudio;
+        }
+
+        public void Ready(bool video, int cycle)
+        {
+            lock (_lock)
+            {
+                if (video) _videoCycle = Math.Max(_videoCycle, cycle);
+                else _audioCycle = Math.Max(_audioCycle, cycle);
+                Monitor.PulseAll(_lock);
+            }
+        }
+
+        public bool WaitOther(bool video, int cycle, CancellationToken ct, int timeoutMs)
+        {
+            if (!_hasVideo || !_hasAudio) return !ct.IsCancellationRequested;
+            var sw = Stopwatch.StartNew();
+            lock (_lock)
+            {
+                while ((video ? _audioCycle : _videoCycle) < cycle)
+                {
+                    if (ct.IsCancellationRequested) return false;
+                    if (sw.ElapsedMilliseconds > timeoutMs) break;
+                    Monitor.Wait(_lock, 3);
+                }
+            }
+            return !ct.IsCancellationRequested;
+        }
+
+        public bool ClaimClockStart() => Interlocked.Exchange(ref _clockStarted, 1) == 0;
+    }
+
     public FfmpegMediaPlayer(string ffmpegPath, string filePath, int videoStream, int width, int height, int fps,
         bool loop, bool audioEnabled, double durationSeconds, IEnumerable<AudioMixStem>? stems = null, string? httpHeaders = null)
     {
@@ -100,14 +147,17 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         _playCts = new CancellationTokenSource();
         var ct = _playCts.Token;
         IsPlaying = true;
-        _clock.Restart();
+        _clock.Reset();
         lock (_frameLock) { _frameSeq++; }
-        // Audio zuerst starten: FFmpeg-Start + Vorpuffern laufen parallel zum Video-Decoder an.
-        if (_audioEnabled) StartAudio(start);
+        bool audioActive = _audioEnabled && _stems.Any(s => s.Enabled && s.Gain > 0.0001 && s.StreamIndex >= 0);
+        var sync = new LoopSync(HasVideo, audioActive);
+        // Both pipelines start in parallel but wait for each other at the first frame / first pre-buffered audio block,
+        // so playback (and every seek/loop) starts with audio and video in sync.
+        if (audioActive) StartAudio(start, sync);
         if (HasVideo)
         {
             // Eigener Token pro Wiedergabe: ein alter Thread kann nie eine neue Wiedergabe stoppen.
-            _videoThread = new Thread(() => VideoLoop(start, ct)) { IsBackground = true, Name = "ClipStudio preview video" };
+            _videoThread = new Thread(() => VideoLoop(start, ct, sync)) { IsBackground = true, Name = "ClipStudio preview video" };
             _videoThread.Start();
         }
     }
@@ -133,14 +183,18 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         else _basePos = pos;
     }
 
-    /// <summary>Ändert den Audio-Mix (Spuren/pegel) – läuft die Wiedergabe, wird nur der Audio-Stream neu gestartet.</summary>
+    /// <summary>
+    /// Ändert den Audio-Mix (Spuren/pegel). Läuft die Wiedergabe, wird die Wiedergabe an der aktuellen Position neu
+    /// gestartet (Audio + Video synchron über die Start-Synchronisation) – ein allein neu gestarteter Audio-Stream
+    /// würde durch FFmpeg-Start und Vorpuffern einige hundert Millisekunden versetzt laufen.
+    /// </summary>
     public void SetStems(IEnumerable<AudioMixStem> stems)
     {
         _stems = stems.ToList();
         if (!IsPlaying || !_audioEnabled) return;
-        StopAudio();
         double pos = PositionSeconds;
-        if (_duration <= 0.05 || pos < _duration - 0.08) StartAudio(pos);
+        if (_duration > 0.05 && pos >= _duration - 0.08) return;
+        Play(pos);
     }
 
     private void StopInternal(bool keepState)
@@ -182,13 +236,15 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         return true;
     }
 
-    private void VideoLoop(double startPos, CancellationToken ct)
+    private void VideoLoop(double startPos, CancellationToken ct, LoopSync sync)
     {
         int frameBytes = Width * Height * 4;
         var front = new byte[frameBytes];
         var back = new byte[frameBytes];
         double pos = startPos;
         double frameDur = 1.0 / _fps;
+        int cycle = 0;
+        bool signaled = false;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -200,6 +256,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 }
                 Process? proc = null;
                 long frames = 0;
+                bool cycleReady = false;
                 try
                 {
                     var psi = new ProcessStartInfo(_ffmpegPath)
@@ -214,10 +271,21 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     try { proc.StandardInput.Close(); } catch { /* ignore */ }
                     _ = proc.StandardError.ReadToEndAsync();
                     var stream = proc.StandardOutput.BaseStream;
-                    var clock = Stopwatch.StartNew();
+                    var clock = new Stopwatch();
                     while (!ct.IsCancellationRequested)
                     {
                         if (!ReadExact(stream, back, frameBytes)) break;
+                        if (!cycleReady)
+                        {
+                            // First decoded frame is ready: wait for the audio pipeline (pre-buffered) and start together.
+                            cycleReady = true;
+                            signaled = true;
+                            sync.Ready(video: true, cycle);
+                            sync.WaitOther(video: true, cycle, ct, 1500);
+                            if (ct.IsCancellationRequested) break;
+                            if (sync.ClaimClockStart()) _clock.Restart();
+                            clock.Restart();
+                        }
                         lock (_frameLock)
                         {
                             var tmp = front;
@@ -245,10 +313,17 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 pos += frames * frameDur;
                 if (!_loop) break;
                 pos = 0;
+                cycle++;
             }
         }
         finally
         {
+            if (!signaled)
+            {
+                // Never leave the audio pipeline waiting if the video pipeline failed to start.
+                sync.Ready(video: true, cycle);
+                if (sync.ClaimClockStart()) { try { _clock.Restart(); } catch { /* ignore */ } }
+            }
             if (!ct.IsCancellationRequested && !_loop && ReferenceEquals(_playCts?.Token, ct))
             {
                 // Ende des Clips erreicht: Wiedergabe beenden (Position bleibt am Ende stehen).
@@ -275,14 +350,14 @@ internal sealed class FfmpegMediaPlayer : IDisposable
 
     // ------------------------------------------------------------------ Audio
 
-    private void StartAudio(double startPos)
+    private void StartAudio(double startPos, LoopSync sync)
     {
         if (!_audioEnabled || _ffmpegPath.Length == 0) return;
         var active = _stems.Where(s => s.Enabled && s.Gain > 0.0001 && s.StreamIndex >= 0).ToList();
-        if (active.Count == 0) return;
+        if (active.Count == 0) { sync.Ready(video: false, 0); return; }
         var cts = new CancellationTokenSource();
         _audioCts = cts;
-        _audioThread = new Thread(() => AudioLoop(active, startPos, cts.Token)) { IsBackground = true, Name = "ClipStudio preview audio" };
+        _audioThread = new Thread(() => AudioLoop(active, startPos, cts.Token, sync)) { IsBackground = true, Name = "ClipStudio preview audio" };
         _audioThread.Start();
     }
 
@@ -301,11 +376,13 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         cts?.Dispose();
     }
 
-    private void AudioLoop(List<AudioMixStem> active, double startPos, CancellationToken token)
+    private void AudioLoop(List<AudioMixStem> active, double startPos, CancellationToken token, LoopSync sync)
     {
         Process? proc = null;
         WaveOut? output = null;
         BufferedWaveProvider? buffer = null;
+        bool signaled = false;
+        int cycle = 0;
         try
         {
             buffer = new BufferedWaveProvider(new WaveFormat(AudioConst.SampleRate, 16, 2))
@@ -314,10 +391,9 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 ReadFully = false
             };
             var chunk = new byte[BytesPerAudioBlock * 2];
-            // Kurz vorpuffern: NAudio beendet die Wiedergabe, wenn der Puffer beim Start leer ist, zu viel Vorpuffer
-            // verzögert aber den ersten Ton beim Hover. 0,2 s reichen; danach läuft der Puffer nie leer.
-            const int prebufferTarget = 48000 * 4 / 5; // 0,2 s s16le stereo 48 kHz
-            const int highWater = 48000 * 4;           // 0,25 s – darüber wird auf die Wiedergabe gewartet
+            // Short pre-buffer so WaveOut never underruns right at the start, without adding noticeable latency.
+            const int prebufferTarget = 48000 * 4 / 5; // 0.2 s s16le stereo 48 kHz
+            const int highWater = 48000 * 4;           // 0.25 s - pause reading above this until playback catches up
             double nextStart = Math.Max(0, startPos);
             while (!token.IsCancellationRequested)
             {
@@ -344,7 +420,13 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     buffer.AddSamples(chunk, 0, pn);
                 }
                 if (token.IsCancellationRequested) break;
-                if (buffer.BufferedBytes == 0) break;
+                if (buffer.BufferedBytes == 0)
+                {
+                    // No audio data - release the video pipeline so it does not wait.
+                    sync.Ready(video: false, cycle);
+                    signaled = true;
+                    break;
+                }
 
                 if (output == null)
                 {
@@ -352,7 +434,17 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     output.Init(buffer);
                     try { output.Volume = Math.Clamp(_volumePercent / 100f, 0f, 1f); } catch { /* some devices do not support volume */ }
                     lock (_audioLock) { _waveOut = output; }
-                    output.Play();
+                }
+
+                // Pre-buffered and ready: wait for the video pipeline (same cycle) and start playback together.
+                sync.Ready(video: false, cycle);
+                if (cycle == 0) signaled = true;
+                sync.WaitOther(video: false, cycle, token, 1500);
+                if (token.IsCancellationRequested) break;
+                if (sync.ClaimClockStart()) { try { _clock.Restart(); } catch { /* ignore */ } }
+                if (output.PlaybackState != PlaybackState.Playing && buffer.BufferedBytes > 0)
+                {
+                    try { output.Play(); } catch { /* ignore */ }
                 }
 
                 bool ended = false;
@@ -364,7 +456,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                     }
                     catch { /* ignore */ }
                     if (token.IsCancellationRequested) break;
-                    // Sicherheitsnetz: sollte NAudio die Wiedergabe je beenden (z. B. kurzer Unterlauf), wieder starten.
+                    // Safety net: restart WaveOut if NAudio ever stopped on a short underrun.
                     if (output.PlaybackState == PlaybackState.Stopped && buffer.BufferedBytes > 0)
                     {
                         try { output.Play(); } catch { /* ignore */ }
@@ -380,7 +472,8 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 proc = null;
 
                 if (token.IsCancellationRequested || !ended || !_loop) break;
-                nextStart = 0; // Hover-Vorschau: Ton läuft wie das Video in einer Schleife weiter
+                nextStart = 0; // Hover preview: audio loops like the video
+                cycle++;
             }
         }
         catch (Exception ex)
@@ -389,6 +482,15 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         }
         finally
         {
+            if (!signaled)
+            {
+                try
+                {
+                    sync.Ready(video: false, 0);
+                    if (sync.ClaimClockStart()) _clock.Restart();
+                }
+                catch { /* ignore */ }
+            }
             lock (_audioLock) { if (ReferenceEquals(_waveOut, output)) _waveOut = null; }
             try { output?.Stop(); } catch { /* ignore */ }
             try { output?.Dispose(); } catch { /* ignore */ }
