@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using ClipStudio.App.Controls;
 using ClipStudio.Core;
@@ -203,6 +204,70 @@ internal sealed class MainForm : Form
         }
         StartInitialLibrarySync();
         StartCloudIfEnabled();
+        StartAutoUpdateCheck();
+    }
+
+    // ------------------------------------------------------------------ Update checker
+
+    /// <summary>Running app version (normalized to 4 numeric components, revision ignored).</summary>
+    internal static Version CurrentAppVersion => UpdateService.Normalize(Assembly.GetExecutingAssembly().GetName().Version);
+
+    internal UpdateCheckResult? UpdateResult { get; private set; }
+    private bool _updateNotified;
+
+    private void StartAutoUpdateCheck()
+    {
+        if (_probeNoActivate || Environment.GetEnvironmentVariable("CLIPSTUDIO_NO_UPDATE_CHECK") == "1") return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(3500).ConfigureAwait(false);
+                var res = await UpdateService.CheckAsync(CurrentAppVersion).ConfigureAwait(false);
+                RunOnUi(() => ApplyUpdateResult(res, manual: false));
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Automatic update check failed", ex);
+            }
+        });
+    }
+
+    /// <summary>Manual "Check for updates" from Settings → About & license.</summary>
+    internal async Task<UpdateCheckResult> RunUpdateCheckAsync()
+    {
+        UpdateCheckResult res;
+        try { res = await UpdateService.CheckAsync(CurrentAppVersion); }
+        catch (Exception ex)
+        {
+            Log.Warn("Update check failed", ex);
+            res = new UpdateCheckResult { Ok = false, Error = "Could not reach GitHub." };
+        }
+        ApplyUpdateResult(res, manual: true);
+        return res;
+    }
+
+    private void ApplyUpdateResult(UpdateCheckResult res, bool manual)
+    {
+        if (IsDisposed) return;
+        UpdateResult = res;
+        SettingsPageControl?.SetUpdateResult(res);
+        if (res.Ok && res.Update != null)
+        {
+            if (manual || !_updateNotified)
+            {
+                SetToast($"Update available: v{res.Update.LatestVersion.ToString(3)} – open Settings → About & license to download.", ToastKind.Info, 8);
+                _updateNotified = true;
+            }
+        }
+        else if (manual && res.Ok)
+        {
+            SetToast($"ClipStudio is up to date (v{CurrentAppVersion.ToString(3)}).", ToastKind.Info, 4);
+        }
+        else if (manual)
+        {
+            SetToast("Update check failed: " + (res.Error ?? "unknown error"), ToastKind.Warning, 5);
+        }
     }
 
     private void StartInitialLibrarySync()

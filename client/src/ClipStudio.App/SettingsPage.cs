@@ -75,6 +75,10 @@ internal sealed class SettingsPage : Panel
     private readonly Label _aboutTitle, _aboutVersion, _aboutCredit, _aboutCopyright;
     private readonly LinkLabel _aboutInstagram;
     private readonly TextBox _aboutLicense;
+    private readonly Label _updateLabel;
+    private readonly FlatButton _updateButton;
+    private bool _updateBusy;
+    private string? _updateDownloadUrl;
 
     public SettingsPage(MainForm host)
     {
@@ -262,7 +266,12 @@ internal sealed class SettingsPage : Panel
         }
         catch { /* fallback below */ }
         if (_aboutLicense.TextLength == 0) _aboutLicense.Text = "ClipStudio License – Copyright (c) 2026 BenGhosti. All rights reserved.";
-        _aboutCard.Controls.AddRange([_aboutTitle, _aboutVersion, _aboutCredit, _aboutCopyright, _aboutInstagram, _aboutLicense]);
+        _updateLabel = MakeCardLabel(Theme.FontSmall, Theme.TextMuted);
+        _updateLabel.AutoEllipsis = false;
+        _updateLabel.Text = "Updates: not checked yet.";
+        _updateButton = MakeButton("Check for updates", AppIcon.Refresh, ButtonStyle.Dark);
+        _updateButton.Click += async (_, _) => await OnUpdateButtonClickAsync();
+        _aboutCard.Controls.AddRange([_aboutTitle, _aboutVersion, _aboutCredit, _aboutCopyright, _aboutInstagram, _aboutLicense, _updateLabel, _updateButton]);
 
         WireWheel(_content);
         RefreshFromSettings();
@@ -338,7 +347,7 @@ internal sealed class SettingsPage : Panel
             Place(_soundCard, 180);
             Place(_overlayCard, 146);
             Place(_cloudCard, 500);
-            Place(_aboutCard, 244);
+            Place(_aboutCard, 286);
             _content.Height = y + Theme.S(this, 8);
             LayoutCards();
         }
@@ -427,6 +436,8 @@ internal sealed class SettingsPage : Panel
         _aboutCopyright.Bounds = new Rectangle(cw - Theme.S(this, 18) - Theme.S(this, 300), Theme.S(this, 44), Theme.S(this, 300), Theme.S(this, 18));
         _aboutCopyright.TextAlign = ContentAlignment.MiddleRight;
         _aboutLicense.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 136), cw - Theme.S(this, 36), Theme.S(this, 92));
+        _updateLabel.Bounds = new Rectangle(Theme.S(this, 18), Theme.S(this, 240), Math.Max(Theme.S(this, 120), cw - Theme.S(this, 18) - Theme.S(this, 164) - Theme.S(this, 16)), Theme.S(this, 32));
+        _updateButton.Bounds = new Rectangle(cw - Theme.S(this, 18) - Theme.S(this, 150), Theme.S(this, 240), Theme.S(this, 150), Theme.S(this, 32));
     }
 
     // ------------------------------------------------------------------ Painting (labels/hints)
@@ -543,8 +554,97 @@ internal sealed class SettingsPage : Panel
         _cloudLoading = false;
         UpdateStorageInfo();
         RefreshCloudStatus();
+        if (!_updateBusy) SetUpdateResult(_host.UpdateResult);
         foreach (var card in new[] { _generalCard, _storageCard, _soundCard, _overlayCard, _cloudCard, _aboutCard }) card.Invalidate();
         PerformLayout();
+    }
+
+    // ------------------------------------------------------------------ Update checker UI
+
+    private async Task OnUpdateButtonClickAsync()
+    {
+        if (_updateDownloadUrl != null)
+        {
+            try { Process.Start(new ProcessStartInfo(_updateDownloadUrl) { UseShellExecute = true }); }
+            catch (Exception ex)
+            {
+                Log.Warn("Update download link could not be opened", ex);
+                _host.SetToast("Download page could not be opened: " + ex.Message, ToastKind.Warning, 4);
+            }
+            return;
+        }
+        await CheckForUpdatesAsync();
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        if (_updateBusy) return;
+        _updateBusy = true;
+        _updateDownloadUrl = null;
+        _updateButton.Enabled = false;
+        _updateButton.Text = "Checking…";
+        _updateLabel.ForeColor = Theme.TextMuted;
+        _updateLabel.Text = "Checking for updates…";
+        _aboutCard.Invalidate();
+        try
+        {
+            await _host.RunUpdateCheckAsync(); // updates the UI via SetUpdateResult
+        }
+        finally
+        {
+            _updateBusy = false;
+            if (!IsDisposed)
+            {
+                _updateButton.Enabled = true;
+                SetUpdateResult(_host.UpdateResult);
+            }
+        }
+    }
+
+    /// <summary>Shows the result of the last update check (null = not checked yet).</summary>
+    public void SetUpdateResult(UpdateCheckResult? res)
+    {
+        if (_updateLabel == null || _updateLabel.IsDisposed || _updateButton == null || _updateButton.IsDisposed) return;
+        var current = MainForm.CurrentAppVersion;
+        if (res == null)
+        {
+            _updateLabel.Text = "Updates: not checked yet. Checks GitHub releases for a newer version.";
+            _updateLabel.ForeColor = Theme.TextMuted;
+            _updateDownloadUrl = null;
+            _updateButton.Text = "Check for updates";
+            _updateButton.Style = ButtonStyle.Dark;
+            _updateButton.AccentOverride = null;
+        }
+        else if (!res.Ok)
+        {
+            _updateLabel.Text = "Update check failed: " + (res.Error ?? "unknown error");
+            _updateLabel.ForeColor = Theme.Amber;
+            _updateDownloadUrl = null;
+            _updateButton.Text = "Check for updates";
+            _updateButton.Style = ButtonStyle.Dark;
+            _updateButton.AccentOverride = null;
+        }
+        else if (res.Update != null)
+        {
+            var info = res.Update;
+            _updateLabel.Text = $"Update available: v{info.LatestVersion.ToString(3)} (installed: v{current.ToString(3)}) – download the new installer from GitHub.";
+            _updateLabel.ForeColor = Theme.Accent;
+            _updateDownloadUrl = info.InstallerUrl ?? info.ReleaseUrl;
+            _updateButton.Text = "Download update";
+            _updateButton.Style = ButtonStyle.Primary;
+            _updateButton.AccentOverride = Theme.Accent;
+        }
+        else
+        {
+            _updateLabel.Text = $"You are up to date (v{current.ToString(3)}).";
+            _updateLabel.ForeColor = Theme.Green;
+            _updateDownloadUrl = null;
+            _updateButton.Text = "Check for updates";
+            _updateButton.Style = ButtonStyle.Dark;
+            _updateButton.AccentOverride = null;
+        }
+        _updateButton.Invalidate();
+        _aboutCard?.Invalidate();
     }
 
     private void RefreshSoundFileText()

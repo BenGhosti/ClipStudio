@@ -54,6 +54,7 @@
 - **Clip sound**: optional short confirmation sound on save (built-in pop or custom WAV / MP3 / OGG / FLAC / M4A, volume adjustable). PC Audio capture is muted while it plays so it never ends up in a clip.
 - **Overlay**: optional click-through top-most "Clipped!" overlay (default off, no game hooks).
 - **First-run setup assistant**: data folder, sources, video/quality with encoder test, hotkey, clip sound, overlay, autostart. Runs whenever setup is not completed (for example after deleting `config\settings.json`); the library is rebuilt from the MKVs in `clips\`.
+- **Update checker**: checks GitHub releases automatically in the background on startup and on demand via **Settings → About & license → Check for updates**. When a newer version is available a toast appears and the button becomes **Download update** (opens the release installer from GitHub). No data is sent – only the public releases feed is read.
 
 ### ☁️ ClipStudio Cloud (optional, self-hosted)
 - **Two-medium library**: one merged grid across this PC and your own ClipStudio Cloud server with presence badges (**This PC**, **Cloud**, **Cloud only**, **Only on this PC**, **Removed from cloud**, **Uploading x %**) and Presence / Device filters.
@@ -64,8 +65,8 @@
 
 ## Quick start
 
-1. **Download** `ClipStudio-Setup-<version>.exe` from the [latest release](https://github.com/BenGhosti/ClipStudio/releases/latest) and run it (Windows 10 2004+ / Windows 11, 64-bit).
-2. Install **FFmpeg** (with `ffprobe`) – ClipStudio searches `C:\ffmpeg\bin`, `PATH` and WinGet.
+1. **Download** `ClipStudio-Setup-<version>.exe` from the [latest release](https://github.com/BenGhosti/ClipStudio/releases/latest) and run it (Windows 10 2004+ / Windows 11, 64-bit). Keep the recommended optional tasks checked: **Install FFmpeg** (downloads the latest essentials build into `C:\Program Files\ClipStudio\ffmpeg\bin`) and **Visual C++ 2015-2022 Redistributable** (only runs if missing). Both can be unchecked, and the installer warns instead of aborting if you are offline.
+2. If you skipped FFmpeg in the installer: `winget install Gyan.FFmpeg` or put `ffmpeg.exe` + `ffprobe.exe` into `C:\ffmpeg\bin` or `PATH`.
 3. Start ClipStudio: the **setup assistant** opens (data folder, sources, video/quality with encoder test, hotkey, clip sound, overlay, autostart).
 4. On the **Capture** page choose **Clip Buffer** or **Continuous Recording** and press start.
 5. In Clip Buffer mode press **F9** (or *Save last …*) to save the last minutes as a master MKV. The buffer keeps running.
@@ -76,7 +77,7 @@
 ## Requirements
 
 - **Windows 10 version 2004 (build 19041) or newer / Windows 11**, 64-bit.
-- **FFmpeg** with `ffprobe` for video capture, master MKV finalization, export and Medal import.
+- **FFmpeg** with `ffprobe` for video capture, master MKV finalization, thumbnails, export and Medal import. Easiest: keep the **Install FFmpeg** task checked in the setup. ClipStudio searches its own `ffmpeg\bin` folder, `C:\ffmpeg\bin`, `PATH`, WinGet and common install locations.
 
 ---
 
@@ -160,7 +161,11 @@ The server lives in `server\` (ASP.NET Core .NET 10 + SQLite + FFmpeg, Docker Co
 
 ### Installer & releases
 
-`client\installer\ClipStudio.iss` (Inno Setup) installs the published `client\dist\ClipStudio\*` files into `C:\Program Files\ClipStudio`, creates Start Menu/desktop shortcuts and optionally launches ClipStudio. Uninstalling removes only the program files, never the data folder.
+`client\installer\ClipStudio.iss` (Inno Setup) installs the published `client\dist\ClipStudio\*` files into `C:\Program Files\ClipStudio`, creates Start Menu/desktop shortcuts and optionally launches ClipStudio. Uninstalling removes only the program files (including a bundled `ffmpeg` folder), never the data folder.
+
+Optional installer tasks (checked by default on a fresh install, skipped if already present):
+- **Install FFmpeg** – downloads the latest FFmpeg *essentials* build from gyan.dev, extracts `ffmpeg.exe` and `ffprobe.exe` (plus `FFMPEG-LICENSE.txt`) into `{app}\ffmpeg\bin`. ClipStudio finds this copy automatically. The download takes a moment and needs internet; without internet the installer shows a notice and you can install FFmpeg later.
+- **Install Microsoft Visual C++ 2015-2022 Redistributable (x64)** – checks the registry and downloads/runs `vc_redist.x64.exe` silently only when it is missing.
 
 Two GitHub Actions workflows live in `.github\workflows`:
 
@@ -170,9 +175,11 @@ Two GitHub Actions workflows live in `.github\workflows`:
 Release checklist: run the silent client and server tests locally, bump the version in both files, commit, then:
 
 ```powershell
-git tag v2.3.2
-git push origin v2.3.2
+git tag v2.3.3
+git push origin v2.3.3
 ```
+
+The app checks the latest GitHub release via `GET https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest` (see `client\src\ClipStudio.Core\UpdateService.cs`). A tag pushed to GitHub is the update signal for installed apps.
 
 ### Private data & Git hygiene
 
