@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Text;
 using ClipStudio.App.Controls;
 using ClipStudio.Core;
@@ -7,325 +8,264 @@ using ClipStudio.Core;
 namespace ClipStudio.App;
 
 /// <summary>
-/// Bibliothek als Karten-Raster (wie Medal): Vorschaubilder, Hover-Vorschau (stumm, per Musiknote umschaltbar),
-/// Klick öffnet den In-App-Viewer. Stift-Icon = direkt umbenennen. Suche + Filter + Sortierung.
+/// Library as a virtualized, smoothly scrolling card grid (like Medal): thumbnails from a RAM+disk cache,
+/// hover preview, click opens the in-app viewer, footer icons for pin / rename / show in Explorer.
+/// Search, filters and sorting on top.
+/// Cards are rendered once into cached bitmaps (background threads) and blitted natively while scrolling,
+/// so scrolling only repaints one double-buffered surface and stays smooth even on software-rendered desktops.
 /// </summary>
 internal sealed class LibraryPage : Panel
 {
-    private const int PageSize = 30;
     private const int ThumbCacheLimit = 320;
 
-    private sealed class ClipCard : Control
+    private enum CardAction { None, Pin, Rename, Folder }
+
+    /// <summary>Model for one card (no window handle – the grid draws cached bitmaps for it).</summary>
+    private sealed class ClipCard
     {
-        private readonly FlatButton _noteButton;
-        private readonly FlatButton _renameButton;
-        private readonly FlatButton _folderButton;
-        private readonly FlatButton _pinButton;
-        private readonly ToolTip? _tips;
-        private Image? _thumb;
-        private bool _ownsThumb;
-        private bool _hoverCard;
-        private bool _opening;
-        private bool _previewSoundOn;
-
         public LibraryClip Clip { get; }
-        public VideoSurface Surface { get; }
-        public Image? ThumbnailImage => _thumb;
+        public int Index { get; }
+        public Control? Owner { get; set; }
+        public Image? ThumbnailImage { get; set; }
         public bool HasThumbRequest { get; set; }
-        public bool IsHovered => _hoverCard || ClientRectangle.Contains(PointToClient(Cursor.Position));
-        public bool Previewing { get; set; }
+        public Rectangle Bounds { get; set; }
+        public int Version;
+        public GdiBitmap? Render;
+        public int RenderVersion = -1;
+        public bool RenderQueued;
 
-        public event EventHandler? OpenRequested, RenameRequested, FolderRequested, PinRequested, HoverStart, HoverEnd, PreviewSoundToggleRequested;
-
-        public ClipCard(LibraryClip clip, ToolTip? tips)
+        public ClipCard(LibraryClip clip, int index)
         {
             Clip = clip;
-            _tips = tips;
-            BackColor = Theme.Bg;
-            Cursor = Cursors.Hand;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
-
-            Surface = new VideoSurface { CornerRadius = 10, Enabled = false, Visible = false, BackColor = Theme.Card, FillColor = Theme.WaveBg, PlaceholderTitle = "" };
-            Controls.Add(Surface);
-
-            // Fußzeile: Musiknote = Vorschau-Ton an/aus, Stift = Umbenennen, Ordner = im Explorer zeigen
-            _noteButton = MakeIconButton(AppIcon.MusicNote);
-            _noteButton.Click += (_, _) => PreviewSoundToggleRequested?.Invoke(this, EventArgs.Empty);
-            _renameButton = MakeIconButton(AppIcon.Pencil);
-            _renameButton.Click += (_, _) => RenameRequested?.Invoke(this, EventArgs.Empty);
-            _folderButton = MakeIconButton(AppIcon.Folder);
-            _folderButton.Click += (_, _) => FolderRequested?.Invoke(this, EventArgs.Empty);
-            _pinButton = MakeIconButton(AppIcon.Check);
-            _pinButton.Click += (_, _) => PinRequested?.Invoke(this, EventArgs.Empty);
-            Controls.Add(_noteButton);
-            Controls.Add(_renameButton);
-            Controls.Add(_folderButton);
-            Controls.Add(_pinButton);
-            SetPinState(clip.Pinned, clip.IsCloudOnly);
-
-            if (tips != null)
-            {
-                string where = clip.IsCloudOnly ? "Cloud only" : string.IsNullOrEmpty(clip.FilePath) ? "Cloud" : clip.FilePath;
-                string tip = $"{ClipTitles.DisplayTitle(clip)}\n{UiFormat.ClipMeta(clip)}\n{CloudLibraryState.DescribePresence(clip)}\n{where}\nClick to open the viewer";
-                if (!string.IsNullOrWhiteSpace(clip.DeviceName)) tip += $"\nDevice: {clip.DeviceName}";
-                if (!string.IsNullOrWhiteSpace(clip.OriginalFileName)) tip += $"\nMedal original: {clip.OriginalFileName}";
-                tips.SetToolTip(this, tip);
-                tips.SetToolTip(_noteButton, "Preview sound on/off (hover previews play audio when on)");
-                tips.SetToolTip(_renameButton, "Rename clip (updates MKV tag/name and the cloud copy)");
-                tips.SetToolTip(_folderButton, "Show clip in Explorer");
-                tips.SetToolTip(_pinButton, clip.IsCloudOnly ? "Save to this PC (download from cloud and pin)" : "Pin: keep on this PC (never evicted by the retention policy)");
-            }
+            Index = index;
         }
 
-        public void SetPinState(bool pinned, bool cloudOnly)
+        public static int HeightForWidth(Control s, int width)
         {
-            if (_pinButton.IsDisposed) return;
-            _pinButton.ForegroundOverride = pinned ? Theme.Accent : (cloudOnly ? Theme.Purple : Theme.TextDim);
-            _pinButton.Invalidate();
-        }
-
-        private static FlatButton MakeIconButton(AppIcon icon) => new()
-        {
-            Style = ButtonStyle.Ghost, Icon = icon, IconSize = 14, Radius = 8, BackColor = Theme.Card, TabStop = false
-        };
-
-        public void SetPreviewSoundState(bool on)
-        {
-            _previewSoundOn = on;
-            if (_noteButton.IsDisposed) return;
-            // Klar sichtbarer Zustand: gefüllte Akzent-Schaltfläche mit Note = Ton AN, dunkle Schaltfläche mit
-            // durchgestrichener Note = Ton AUS.
-            _noteButton.Style = on ? ButtonStyle.Primary : ButtonStyle.Dark;
-            _noteButton.AccentOverride = on ? Theme.Accent : null;
-            _noteButton.ForegroundOverride = on ? Theme.OnAccent : Theme.TextMuted;
-            _noteButton.Icon = on ? AppIcon.MusicNote : AppIcon.MusicNoteOff;
-            _noteButton.Invalidate();
-            _tips?.SetToolTip(_noteButton, on
-                ? "Preview sound is ON – hover previews play audio (click to mute)"
-                : "Preview sound is OFF – hover previews are muted (click to turn sound on)");
-            Invalidate();
-        }
-
-        public void SetThumbnail(string? path)
-        {
-            try
-            {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path)) { Invalidate(); return; }
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var img = Image.FromStream(fs);
-                if (_ownsThumb) _thumb?.Dispose();
-                _thumb = new Bitmap(img);
-                _ownsThumb = true;
-                Invalidate();
-            }
-            catch (Exception ex) { Log.Warn("Thumbnail could not be loaded: " + path, ex); }
-        }
-
-        /// <summary>Uses a shared, cached thumbnail bitmap (owned by the library's thumbnail cache, not by the card).</summary>
-        public void SetThumbnailImage(Image image)
-        {
-            if (ReferenceEquals(_thumb, image)) { Invalidate(); return; }
-            if (_ownsThumb) _thumb?.Dispose();
-            _thumb = image;
-            _ownsThumb = false;
-            Invalidate();
-        }
-
-        private int Pad => Theme.S(this, 6);
-        private Rectangle ImageRect
-        {
-            get
-            {
-                int w = Math.Max(20, Width - Pad * 2);
-                int h = (int)Math.Round(w * 9.0 / 16.0);
-                return new Rectangle(Pad, Pad, w, h);
-            }
-        }
-
-        public int CardHeightForWidth(int width)
-        {
-            int imgW = Math.Max(20, width - Theme.S(this, 12));
+            int imgW = Math.Max(20, width - Theme.S(s, 12));
             int imgH = (int)Math.Round(imgW * 9.0 / 16.0);
-            return Theme.S(this, 6) + imgH + Theme.S(this, 8) + Theme.S(this, 22) + Theme.S(this, 2) + Theme.S(this, 17) + Theme.S(this, 17) + Theme.S(this, 8) + Theme.S(this, 28) + Theme.S(this, 8);
+            return Theme.S(s, 6) + imgH + Theme.S(s, 8) + Theme.S(s, 22) + Theme.S(s, 2) + Theme.S(s, 17) + Theme.S(s, 17) + Theme.S(s, 8) + Theme.S(s, 28) + Theme.S(s, 8);
         }
 
-        protected override void OnLayout(LayoutEventArgs e)
+        public static Rectangle ImageRectIn(Control s, Rectangle b)
         {
-            base.OnLayout(e);
-            if (Surface is null || _renameButton is null || _folderButton is null || _noteButton is null || _pinButton is null) return;
-            Surface.Bounds = ImageRect;
-            int b = Theme.S(this, 28), gap = Theme.S(this, 2);
-            int y = Height - Theme.S(this, 8) - b - Theme.S(this, 5);
-            int x = Width - Pad - b;
-            _folderButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
-            _renameButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
-            _pinButton.Bounds = new Rectangle(x, y, b, b); x -= b + gap;
-            _noteButton.Bounds = new Rectangle(x, y, b, b);
+            int pad = Theme.S(s, 6);
+            int w = Math.Max(20, b.Width - pad * 2);
+            int h = (int)Math.Round(w * 9.0 / 16.0);
+            return new Rectangle(b.X + pad, b.Y + pad, w, h);
         }
 
-        protected override void OnMouseEnter(EventArgs e)
+        public static Rectangle FooterButtonRectRaw(int cardW, int cardH, float scale, CardAction action)
         {
-            base.OnMouseEnter(e);
-            _hoverCard = true;
-            Invalidate();
-            HoverStart?.Invoke(this, EventArgs.Empty);
+            int S(float px) => (int)Math.Round(px * scale);
+            int b = S(28), gap = S(2), pad = S(6);
+            int y = cardH - S(8) - b - S(5);
+            int folderX = cardW - pad - b;
+            int renameX = folderX - b - gap;
+            int pinX = renameX - b - gap;
+            int x = action switch { CardAction.Pin => pinX, CardAction.Rename => renameX, _ => folderX };
+            return new Rectangle(x, y, b, b);
         }
 
-        protected override void OnMouseLeave(EventArgs e)
+        public static Rectangle FooterButtonRect(Control s, int cardW, int cardH, CardAction action) =>
+            FooterButtonRectRaw(cardW, cardH, s.DeviceDpi / 96f, action);
+
+        public CardAction HitAction(Point local)
         {
-            base.OnMouseLeave(e);
-            _hoverCard = false;
-            Invalidate();
-            HoverEnd?.Invoke(this, EventArgs.Empty);
+            var s = Owner;
+            if (s == null) return CardAction.None;
+            foreach (var a in new[] { CardAction.Pin, CardAction.Rename, CardAction.Folder })
+                if (FooterButtonRect(s, Bounds.Width, Bounds.Height, a).Contains(local)) return a;
+            return CardAction.None;
+        }
+    }
+
+    /// <summary>Immutable snapshot of everything needed to render one card bitmap off the UI thread.</summary>
+    private sealed class CardVisual : IDisposable
+    {
+        public int Version;
+        public int Width, Height;
+        public float Scale;
+        public Image? Thumbnail;
+        public string Title = string.Empty, Meta1 = string.Empty, Meta2 = string.Empty, DurationText = string.Empty;
+        public bool Untitled, HasVideo;
+        public Color SourceColor, PlaceholderColor, PinColor;
+        public List<(string Text, Color Color)> Badges = [];
+        public Font FontTiny = Theme.FontTiny, FontButton = Theme.FontButton;
+        private bool _ownsFonts;
+
+        public static CardVisual Create(Control owner, ClipCard card, int width, int height)
+        {
+            var clip = card.Clip;
+            float scale = owner.DeviceDpi / 96f;
+            bool scaled = Math.Abs(scale - 1f) > 0.01f;
+            var v = new CardVisual
+            {
+                Version = card.Version,
+                Width = width,
+                Height = height,
+                Scale = scale,
+                Thumbnail = card.ThumbnailImage,
+                HasVideo = clip.VideoTracks > 0,
+                Untitled = ClipTitles.IsUntitled(clip),
+                SourceColor = clip.Source switch { "medal" => Theme.Purple, "external" => Theme.Blue, _ => Theme.Accent },
+                PlaceholderColor = clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, 120) : Theme.Alpha(Theme.TextMuted, 110),
+                PinColor = clip.Pinned ? Theme.Accent : (clip.IsCloudOnly ? Theme.Purple : Theme.TextDim),
+                DurationText = CompactDuration(clip.DurationSeconds)
+            };
+            if (scaled)
+            {
+                v.FontTiny = new Font(Theme.FontTiny.FontFamily, Theme.FontTiny.Size * scale, Theme.FontTiny.Style, GraphicsUnit.Point);
+                v.FontButton = new Font(Theme.FontButton.FontFamily, Theme.FontButton.Size * scale, Theme.FontButton.Style, GraphicsUnit.Point);
+                v._ownsFonts = true;
+            }
+            string title = ClipTitles.DisplayTitle(clip);
+            if (v.Untitled && ClipTitles.SplitMonitors(clip.Monitors).Length > 0) title += "  ·  " + ClipTitles.AutoTitle(clip.Monitors);
+            v.Title = title;
+            v.Meta1 = clip.SourceLabel + "  ·  " + UiFormat.ClipTitle(clip.RecordedAtLocal);
+            var parts = new List<string>();
+            if (!string.IsNullOrEmpty(clip.ResolutionLabel)) parts.Add(clip.ResolutionLabel);
+            parts.Add(UiFormat.DurationShort(clip.DurationSeconds));
+            parts.Add(UiFormat.FileSize(clip.SizeBytes));
+            v.Meta2 = string.Join(" · ", parts);
+
+            // Presence badges
+            if (clip.IsCloudOnly)
+            {
+                v.Badges.Add(("Cloud only", Theme.Purple));
+                if (clip.PendingUpload) v.Badges.Add((clip.PendingState ?? "Uploading…", Theme.Amber));
+            }
+            else
+            {
+                bool renaming = !string.IsNullOrEmpty(clip.PendingState) && clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase);
+                if (clip.IsCloud)
+                {
+                    v.Badges.Add(("This PC", Theme.Accent));
+                    v.Badges.Add(("Cloud", Theme.Purple));
+                }
+                else if (clip.CloudTombstone)
+                {
+                    v.Badges.Add(("This PC", Theme.Accent));
+                    v.Badges.Add(("Removed from cloud", Theme.Red));
+                }
+                else if (clip.PendingUpload || renaming)
+                {
+                    v.Badges.Add(("This PC", Theme.Accent));
+                }
+                else
+                {
+                    v.Badges.Add(("Only on this PC", Theme.TextMuted));
+                }
+                if (clip.PendingUpload) v.Badges.Add((clip.PendingState ?? "Uploading…", Theme.Amber));
+            }
+            if (!clip.PendingUpload && !string.IsNullOrEmpty(clip.PendingState) && clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase))
+                v.Badges.Add((clip.PendingState, Theme.Amber));
+            return v;
         }
 
-        protected override void OnMouseUp(MouseEventArgs e)
+        public void DisposeFonts()
         {
-            base.OnMouseUp(e);
-            if (e.Button != MouseButtons.Left || _opening) return;
-            if (!ClientRectangle.Contains(e.Location)) return;
-            if (Surface.Visible) HoverEnd?.Invoke(this, EventArgs.Empty);
-            _opening = true;
-            try { OpenRequested?.Invoke(this, EventArgs.Empty); }
-            finally { _opening = false; }
+            if (!_ownsFonts) return;
+            _ownsFonts = false;
+            try { FontTiny.Dispose(); } catch { /* ignore */ }
+            try { FontButton.Dispose(); } catch { /* ignore */ }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        public void Dispose() => DisposeFonts();
+
+        /// <summary>Renders the full card (opaque, corners filled with the page background) into a 32bpp bitmap.</summary>
+        public static Bitmap Render(CardVisual v)
         {
-            var g = e.Graphics;
+            var bmp = new Bitmap(v.Width, v.Height, PixelFormat.Format32bppPArgb);
+            using var g = Graphics.FromImage(bmp);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(BackColor);
-            var card = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
-            float radius = Theme.S(this, 14);
-            bool hot = _hoverCard || IsHovered;
-            using (var path = Theme.RoundRect(card, radius))
+            g.Clear(Theme.Bg);
+            float sc = v.Scale;
+            int S(float px) => (int)Math.Round(px * sc);
+            float F(float px) => px * sc;
+
+            var cardRect = new RectangleF(0.5f, 0.5f, v.Width - 1f, v.Height - 1f);
+            using (var path = Theme.RoundRect(cardRect, F(14)))
             {
                 using var fill = new SolidBrush(Theme.Card);
                 g.FillPath(fill, path);
-                using var pen = new Pen(hot ? Theme.Alpha(Theme.Accent, 130) : Theme.Border, 1f);
+                using var pen = new Pen(Theme.Border, 1f);
                 g.DrawPath(pen, path);
             }
 
-            var img = ImageRect;
+            int pad = S(6);
+            int imgW = Math.Max(20, v.Width - pad * 2);
+            int imgH = (int)Math.Round(imgW * 9.0 / 16.0);
+            var img = new Rectangle(pad, pad, imgW, imgH);
             var imgF = new RectangleF(img.X, img.Y, img.Width, img.Height);
-            using (var clipPath = Theme.RoundRect(imgF, Theme.S(this, 10)))
+            using (var clipPath = Theme.RoundRect(imgF, F(10)))
             {
                 var state = g.Save();
                 g.SetClip(clipPath, CombineMode.Intersect);
-                if (_thumb != null)
+                if (v.Thumbnail != null)
                 {
-                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                    g.PixelOffsetMode = PixelOffsetMode.Half;
-                    g.DrawImage(_thumb, imgF);
-                    using var veil = new LinearGradientBrush(new RectangleF(img.X, img.Bottom - img.Height * 0.28f, img.Width, img.Height * 0.28f), Color.Transparent, Color.FromArgb(110, 0, 0, 0), LinearGradientMode.Vertical);
-                    g.FillRectangle(veil, img.X, img.Bottom - img.Height * 0.28f, img.Width, img.Height * 0.28f);
+                    try
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBilinear;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        lock (v.Thumbnail) g.DrawImage(v.Thumbnail, imgF);
+                        float veilH = img.Height * 0.28f;
+                        using var veil = new LinearGradientBrush(new RectangleF(img.X, img.Bottom - veilH, img.Width, veilH), Color.Transparent, Color.FromArgb(110, 0, 0, 0), LinearGradientMode.Vertical);
+                        g.FillRectangle(veil, img.X, img.Bottom - veilH, img.Width, veilH);
+                    }
+                    catch { /* image unavailable – keep placeholder background */ }
                 }
                 else
                 {
                     using var bg = new SolidBrush(Theme.WaveBg);
                     g.FillRectangle(bg, imgF);
-                    if (!Surface.Visible)
-                    {
-                        float ic = Theme.F(this, 26f);
-                        Color icc = Clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, hot ? 200 : 120) : Theme.Alpha(Theme.TextMuted, 110);
-                        Theme.DrawIcon(g, Clip.VideoTracks > 0 ? AppIcon.Waveform : AppIcon.MusicNote, new RectangleF(img.X + (img.Width - ic) / 2f, img.Y + (img.Height - ic) / 2f, ic, ic), icc);
-                    }
+                    float ic = F(26f);
+                    Theme.DrawIcon(g, v.HasVideo ? AppIcon.Waveform : AppIcon.MusicNote, new RectangleF(img.X + (img.Width - ic) / 2f, img.Y + (img.Height - ic) / 2f, ic, ic), v.PlaceholderColor);
                 }
                 g.Restore(state);
             }
 
-            // Presence-Badges oben links im Bild (This PC / Cloud / Uploading / Only on this PC / Removed from cloud)
-            if (!Surface.Visible || !Previewing) DrawPresenceBadges(g, img);
-
-            // Dauer-Badge unten rechts im Bild
-            if (!Surface.Visible || !Previewing)
+            // Presence badges (top-left of the preview) and duration badge (bottom-right)
+            int x = img.X + S(6), y = img.Y + S(6), maxX = img.Right - S(6);
+            foreach (var (text, color) in v.Badges)
             {
-                string dur = CompactDuration(Clip.DurationSeconds);
-                var ts = TextRenderer.MeasureText(dur, Theme.FontTiny, new Size(400, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                int bw = ts.Width + Theme.S(this, 14), bh = Theme.S(this, 19);
-                var badge = new RectangleF(img.Right - Theme.S(this, 8) - bw, img.Bottom - Theme.S(this, 8) - bh, bw, bh);
-                Theme.FillRound(g, Color.FromArgb(175, 5, 8, 12), badge, Theme.S(this, 6));
-                TextRenderer.DrawText(g, dur, Theme.FontTiny, Rectangle.Round(badge), Color.White, Theme.CenterCenter);
-            }
-
-            // Texte
-            int tx = Theme.S(this, 12), tw = Math.Max(20, Width - Theme.S(this, 24));
-            int y = img.Bottom + Theme.S(this, 8);
-            bool untitled = ClipTitles.IsUntitled(Clip);
-            string title = ClipTitles.DisplayTitle(Clip);
-            if (untitled && ClipTitles.SplitMonitors(Clip.Monitors).Length > 0) title += "  ·  " + ClipTitles.AutoTitle(Clip.Monitors);
-            TextRenderer.DrawText(g, title, Theme.FontButton, new Rectangle(tx, y, tw, Theme.S(this, 22)), untitled ? Theme.TextMuted : Theme.Text, Theme.LeftCenter);
-            y += Theme.S(this, 22) + Theme.S(this, 2);
-
-            Color src = Clip.Source switch { "medal" => Theme.Purple, "external" => Theme.Blue, _ => Theme.Accent };
-            float dot = Theme.F(this, 5f);
-            using (var db = new SolidBrush(src)) g.FillEllipse(db, tx, y + (Theme.S(this, 17) - dot) / 2f, dot, dot);
-            string meta1 = Clip.SourceLabel + "  ·  " + UiFormat.ClipTitle(Clip.RecordedAtLocal);
-            TextRenderer.DrawText(g, meta1, Theme.FontTiny, new Rectangle(tx + Theme.S(this, 11), y, tw - Theme.S(this, 11), Theme.S(this, 17)), Theme.TextMuted, Theme.LeftCenter);
-            y += Theme.S(this, 17);
-            var parts = new List<string>();
-            if (!string.IsNullOrEmpty(Clip.ResolutionLabel)) parts.Add(Clip.ResolutionLabel);
-            parts.Add(UiFormat.DurationShort(Clip.DurationSeconds));
-            parts.Add(UiFormat.FileSize(Clip.SizeBytes));
-            TextRenderer.DrawText(g, string.Join("  ·  ", parts), Theme.FontTiny, new Rectangle(tx, y, tw, Theme.S(this, 17)), Theme.TextDim, Theme.LeftCenter);
-
-            // Fußzeile: Hover-Hinweis bzw. dauerhaft sichtbarer Vorschau-Ton-Zustand (AN/AUS)
-            int fy = Height - Theme.S(this, 8) - Theme.S(this, 28);
-            string footText = hot ? "Click to open" : (_previewSoundOn ? "Sound on" : "Sound off");
-            Color footColor = hot || _previewSoundOn ? Theme.Accent : Theme.TextDim;
-            TextRenderer.DrawText(g, footText, Theme.FontTiny, new Rectangle(tx, fy, Math.Max(10, _noteButton.Left - tx - Theme.S(this, 6)), Theme.S(this, 28)), footColor, Theme.LeftCenter);
-        }
-
-        private void DrawPresenceBadges(Graphics g, Rectangle img)
-        {
-            var badges = new List<(string Text, Color Color)>();
-            if (Clip.IsCloudOnly)
-            {
-                badges.Add(("Cloud only", Theme.Purple));
-                if (Clip.PendingUpload) badges.Add((Clip.PendingState ?? "Uploading…", Theme.Amber));
-            }
-            else
-            {
-                bool renaming = !string.IsNullOrEmpty(Clip.PendingState) && Clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase);
-                if (Clip.IsCloud)
-                {
-                    badges.Add(("This PC", Theme.Accent));
-                    badges.Add(("Cloud", Theme.Purple));
-                }
-                else if (Clip.CloudTombstone)
-                {
-                    badges.Add(("This PC", Theme.Accent));
-                    badges.Add(("Removed from cloud", Theme.Red));
-                }
-                else if (Clip.PendingUpload || renaming)
-                {
-                    badges.Add(("This PC", Theme.Accent));
-                }
-                else
-                {
-                    badges.Add(("Only on this PC", Theme.TextMuted));
-                }
-                if (Clip.PendingUpload) badges.Add((Clip.PendingState ?? "Uploading…", Theme.Amber));
-            }
-            if (!Clip.PendingUpload && !string.IsNullOrEmpty(Clip.PendingState) && Clip.PendingState.StartsWith("Renaming", StringComparison.OrdinalIgnoreCase))
-                badges.Add((Clip.PendingState, Theme.Amber));
-            if (badges.Count == 0) return;
-
-            int x = img.X + Theme.S(this, 6);
-            int y = img.Y + Theme.S(this, 6);
-            int maxX = img.Right - Theme.S(this, 6);
-            foreach (var (text, color) in badges)
-            {
-                var size = TextRenderer.MeasureText(text, Theme.FontTiny, new Size(400, 40), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-                int w = size.Width + Theme.S(this, 18), h = Theme.S(this, 17);
+                var size = TextRenderer.MeasureText(text, v.FontTiny, new Size(2000, 80), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                int w = size.Width + S(18), h = S(17);
                 if (x + w > maxX) break;
                 var rect = new RectangleF(x, y, w, h);
-                Theme.FillRound(g, Color.FromArgb(190, 5, 8, 12), rect, Theme.S(this, 6));
-                float dot = Theme.F(this, 4.5f);
-                using (var db = new SolidBrush(color)) g.FillEllipse(db, x + Theme.S(this, 5), y + (h - dot) / 2f, dot, dot);
-                TextRenderer.DrawText(g, text, Theme.FontTiny, new Rectangle(x + Theme.S(this, 12), y, w - Theme.S(this, 12), h), color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-                x += w + Theme.S(this, 4);
+                Theme.FillRound(g, Color.FromArgb(190, 5, 8, 12), rect, F(6));
+                float dot = F(4.5f);
+                using (var db = new SolidBrush(color)) g.FillEllipse(db, x + S(5), y + (h - dot) / 2f, dot, dot);
+                TextRenderer.DrawText(g, text, v.FontTiny, new Rectangle(x + S(12), y, w - S(12), h), color, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                x += w + S(4);
             }
+            var ts = TextRenderer.MeasureText(v.DurationText, v.FontTiny, new Size(2000, 80), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            int bw = ts.Width + S(14), bh = S(19);
+            var badge = new RectangleF(img.Right - S(8) - bw, img.Bottom - S(8) - bh, bw, bh);
+            Theme.FillRound(g, Color.FromArgb(175, 5, 8, 12), badge, F(6));
+            TextRenderer.DrawText(g, v.DurationText, v.FontTiny, Rectangle.Round(badge), Color.White, Theme.CenterCenter);
+
+            // Title + metadata
+            int tx = S(12), tw = Math.Max(20, v.Width - S(24));
+            y = img.Bottom + S(8);
+            TextRenderer.DrawText(g, v.Title, v.FontButton, new Rectangle(tx, y, tw, S(22)), v.Untitled ? Theme.TextMuted : Theme.Text, Theme.LeftCenter);
+            y += S(22) + S(2);
+            float dotSz = F(5f);
+            using (var db = new SolidBrush(v.SourceColor)) g.FillEllipse(db, tx, y + (S(17) - dotSz) / 2f, dotSz, dotSz);
+            TextRenderer.DrawText(g, v.Meta1, v.FontTiny, new Rectangle(tx + S(11), y, tw - S(11), S(17)), Theme.TextMuted, Theme.LeftCenter);
+            y += S(17);
+            TextRenderer.DrawText(g, v.Meta2, v.FontTiny, new Rectangle(tx, y, tw, S(17)), Theme.TextDim, Theme.LeftCenter);
+
+            // Footer icons (hover highlight / hint are drawn as a light overlay)
+            foreach (var action in new[] { CardAction.Pin, CardAction.Rename, CardAction.Folder })
+            {
+                var r = ClipCard.FooterButtonRectRaw(v.Width, v.Height, sc, action);
+                var icon = action switch { CardAction.Pin => AppIcon.Check, CardAction.Rename => AppIcon.Pencil, _ => AppIcon.Folder };
+                Color col = action == CardAction.Pin ? v.PinColor : Theme.TextDim;
+                float ic = F(14);
+                Theme.DrawIcon(g, icon, new RectangleF(r.X + (r.Width - ic) / 2f, r.Y + (r.Height - ic) / 2f, ic, ic), col);
+            }
+            return bmp;
         }
 
         private static string CompactDuration(double seconds)
@@ -333,33 +273,724 @@ internal sealed class LibraryPage : Panel
             long t = Math.Max(0, (long)Math.Round(seconds));
             return t >= 3600 ? $"{t / 3600}:{t / 60 % 60:00}:{t % 60:00}" : $"{t / 60}:{t % 60:00}";
         }
+    }
+
+    /// <summary>
+    /// Virtualized, smoothly scrolling card grid. Only visible cards (plus one row of buffer) have models.
+    /// Each card is rendered off the UI thread into a cached bitmap and blitted with native GDI, so scrolling
+    /// does not run any GDI+ path/scaling work per frame. The slim vertical scrollbar is drawn by the grid itself;
+    /// there is no horizontal scrollbar. Scrolling is animated (wheel, scrollbar drag, keyboard).
+    /// </summary>
+    private sealed class SmoothClipGrid : Panel
+    {
+        private readonly Func<int, ClipCard> _createCard;
+        private readonly Dictionary<int, ClipCard> _cards = new();
+        private readonly System.Windows.Forms.Timer _anim = new() { Interval = 15 };
+        private readonly VideoSurface _surface;
+        private readonly SemaphoreSlim _renderSlots = new(2);
+        private readonly HashSet<CardVisual> _inFlight = new();
+        private int _itemCount;
+        private int _columns = 1, _cardWidth = 200, _cardHeight = 200, _gap = 14, _contentHeight;
+        private double _scroll, _target;
+        private int _firstIdx = -1, _lastIdx = -1;
+        private bool _dragging, _thumbHover, _scrollActive;
+        private int _dragOffset;
+        private Rectangle _trackRect = Rectangle.Empty, _thumbRect = Rectangle.Empty;
+        private int _hoverIndex = -1;
+        private CardAction _hoverAction = CardAction.None;
+        private int _pressIndex = -1;
+        private CardAction _pressAction = CardAction.None;
+        private int _previewIndex = -1;
+        private GdiBitmap? _cardBg;
+
+        public event Action? ViewportChanged;
+        public event Action? ScrollStarted;
+        public event Action? ScrollEnded;
+        public event Action<int>? CardOpenRequested;
+        public event Action<int, CardAction>? CardActionRequested;
+        public event Action<int>? HoverStart;
+        public event Action<int>? HoverEnd;
+
+        public IEnumerable<ClipCard> Cards => _cards.Values;
+        public double ScrollOffset => _scroll;
+        public bool IsScrolling => _dragging || _anim.Enabled;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style |= 0x02000000; // WS_CLIPCHILDREN – the hover-preview surface is an overlay child window
+                return cp;
+            }
+        }
+
+        public SmoothClipGrid(Func<int, ClipCard> createCard)
+        {
+            _createCard = createCard;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
+                     ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Theme.Bg;
+            TabStop = true;
+            _anim.Tick += (_, _) => OnAnimTick();
+            _surface = new VideoSurface { CornerRadius = 10, Enabled = false, Visible = false, BackColor = Theme.Card, FillColor = Theme.WaveBg, PlaceholderTitle = "" };
+            Controls.Add(_surface);
+        }
+
+        private int ScrollbarReserve => Theme.S(this, 14);
+        private int BottomPad => Theme.S(this, 8);
+        private int MaxScroll => Math.Max(0, _contentHeight - ClientSize.Height);
+
+        private void NotifyScrollStarted()
+        {
+            if (_scrollActive) return;
+            _scrollActive = true;
+            UpdateHover(-1, CardAction.None);
+            Cursor = Cursors.Default;
+            ScrollStarted?.Invoke();
+        }
+
+        private void NotifyScrollEnded()
+        {
+            if (!_scrollActive) return;
+            _scrollActive = false;
+            ScrollEnded?.Invoke();
+        }
+
+        private void UpdateMetrics()
+        {
+            _gap = Theme.S(this, 14);
+            int avail = Math.Max(1, ClientSize.Width - ScrollbarReserve);
+            int minW = Theme.S(this, 248);
+            _columns = Math.Max(1, (avail + _gap) / (minW + _gap));
+            _cardWidth = Math.Max(Theme.S(this, 160), (avail - _columns * _gap) / _columns);
+            _cardHeight = ClipCard.HeightForWidth(this, _cardWidth);
+            int rows = _itemCount <= 0 ? 0 : (_itemCount + _columns - 1) / _columns;
+            _contentHeight = rows == 0 ? 0 : rows * (_cardHeight + _gap) - _gap + BottomPad;
+            if (_cardBg == null || _cardBg.Width != _cardWidth || _cardBg.Height != _cardHeight)
+            {
+                _cardBg?.Dispose();
+                using var bg = RenderCardBackground(_cardWidth, _cardHeight, DeviceDpi / 96f);
+                _cardBg = new GdiBitmap(bg);
+            }
+        }
+
+        private static Bitmap RenderCardBackground(int w, int h, float scale)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Theme.Bg);
+                var rect = new RectangleF(0.5f, 0.5f, w - 1f, h - 1f);
+                using var path = Theme.RoundRect(rect, 14f * scale);
+                using var fill = new SolidBrush(Theme.Card);
+                g.FillPath(fill, path);
+                using var pen = new Pen(Theme.Border, 1f);
+                g.DrawPath(pen, path);
+            }
+            return bmp;
+        }
+
+        public void SetItems(int count, bool keepScroll)
+        {
+            double saved = keepScroll ? _scroll : 0;
+            _itemCount = Math.Max(0, count);
+            _anim.Stop();
+            _scrollActive = false;
+            _dragging = false;
+            _pressIndex = -1;
+            HidePreview();
+            _hoverIndex = -1;
+            _hoverAction = CardAction.None;
+            DisposeAllRenders();
+            _cards.Clear();
+            _firstIdx = _lastIdx = -1;
+            UpdateMetrics();
+            _scroll = _target = keepScroll ? Math.Clamp(saved, 0, MaxScroll) : 0;
+            UpdateCards(force: true);
+            LayoutScrollbar();
+            Invalidate();
+            ViewportChanged?.Invoke();
+        }
+
+        private void DisposeAllRenders()
+        {
+            foreach (var c in _cards.Values) { try { c.Render?.Dispose(); } catch { /* ignore */ } c.Render = null; }
+        }
+
+        private (int First, int Last) ComputeRange()
+        {
+            if (_itemCount <= 0) return (-1, -1);
+            int rowStride = Math.Max(1, _cardHeight + _gap);
+            // One row of buffer above/below the viewport: scrolling never shows an empty gap while only a
+            // handful of card models exist at any time, even in very large libraries.
+            int buffer = Math.Max(rowStride, Theme.S(this, 140));
+            int rows = (_itemCount + _columns - 1) / _columns;
+            int firstRow = Math.Max(0, (int)Math.Floor((_scroll - buffer) / rowStride));
+            int lastRow = Math.Min(rows - 1, (int)Math.Floor((_scroll + ClientSize.Height + buffer) / rowStride));
+            return (firstRow * _columns, Math.Min(_itemCount - 1, (lastRow + 1) * _columns - 1));
+        }
+
+        private void UpdateCards(bool force = false)
+        {
+            if (IsDisposed) return;
+            var (first, last) = ComputeRange();
+            if (!force && first == _firstIdx && last == _lastIdx) { PositionCards(); return; }
+            _firstIdx = first;
+            _lastIdx = last;
+            if (first < 0)
+            {
+                if (_previewIndex >= 0) HidePreview();
+                DisposeAllRenders();
+                _cards.Clear();
+                _hoverIndex = -1;
+                _hoverAction = CardAction.None;
+                return;
+            }
+            foreach (var key in _cards.Keys.ToList())
+            {
+                if (key < first || key > last)
+                {
+                    var removed = _cards[key];
+                    _cards.Remove(key);
+                    removed.Render?.Dispose();
+                    removed.Render = null;
+                    if (_previewIndex == key) HidePreview();
+                }
+            }
+            for (int i = first; i <= last && i < _itemCount; i++)
+            {
+                if (_cards.ContainsKey(i)) continue;
+                var card = _createCard(i);
+                if (card == null) continue;
+                card.Owner = this;
+                _cards[i] = card;
+            }
+            PositionCards();
+            if (_hoverIndex >= 0 && !_cards.ContainsKey(_hoverIndex)) UpdateHover(-1, CardAction.None);
+        }
+
+        private void PositionCards()
+        {
+            int rowStride = _cardHeight + _gap;
+            int scrollInt = (int)Math.Round(_scroll);
+            foreach (var kv in _cards)
+            {
+                int row = kv.Key / _columns, col = kv.Key % _columns;
+                kv.Value.Bounds = new Rectangle(col * (_cardWidth + _gap), row * rowStride - scrollInt, _cardWidth, _cardHeight);
+            }
+        }
+
+        // ------------------------------------------------------------------ Card bitmap cache / background render
+
+        private void EnsureRendered(ClipCard card)
+        {
+            if (card.RenderQueued || card.Owner == null || IsDisposed) return;
+            card.RenderQueued = true;
+            CardVisual visual;
+            try { visual = CardVisual.Create(this, card, _cardWidth, _cardHeight); }
+            catch (Exception ex) { Log.Warn("Card snapshot failed", ex); card.RenderQueued = false; return; }
+            _inFlight.Add(visual);
+            _ = Task.Run(() => RenderCardCore(card, visual));
+        }
+
+        private async Task RenderCardCore(ClipCard card, CardVisual visual)
+        {
+            var sw = Stopwatch.StartNew();
+            try { await _renderSlots.WaitAsync().ConfigureAwait(false); } catch { return; }
+            Bitmap? bmp = null;
+            try { bmp = CardVisual.Render(visual); }
+            catch (Exception ex) { Log.Warn("Card rendering failed", ex); }
+            finally { _renderSlots.Release(); }
+            if (sw.ElapsedMilliseconds > 400) Log.Warn($"Card rendering was slow ({sw.ElapsedMilliseconds} ms, clip #{card.Index}).");
+            if (IsDisposed) { bmp?.Dispose(); return; }
+            try
+            {
+                if (IsHandleCreated) BeginInvoke(new Action(() => CompleteRender(card, visual, bmp)));
+                else bmp?.Dispose();
+            }
+            catch { bmp?.Dispose(); }
+        }
+
+        private void CompleteRender(ClipCard card, CardVisual visual, Bitmap? bmp)
+        {
+            _inFlight.Remove(visual);
+            card.RenderQueued = false;
+            visual.DisposeFonts();
+            if (IsDisposed || bmp == null) { bmp?.Dispose(); return; }
+            if (!_cards.TryGetValue(card.Index, out var active) || !ReferenceEquals(active, card))
+            {
+                bmp.Dispose();
+                return;
+            }
+            if (visual.Version != card.Version)
+            {
+                // Content changed while this bitmap was rendering (e.g. thumbnail arrived) – render the new version.
+                bmp.Dispose();
+                EnsureRendered(card);
+                return;
+            }
+            card.Render?.Dispose();
+            card.Render = new GdiBitmap(bmp);
+            bmp.Dispose();
+            card.RenderVersion = card.Version;
+            InvalidateCardRect(card.Bounds);
+        }
+
+        public bool IsImageBusy(Image image)
+        {
+            foreach (var card in _cards.Values)
+                if (ReferenceEquals(card.ThumbnailImage, image)) return true;
+            foreach (var visual in _inFlight)
+                if (ReferenceEquals(visual.Thumbnail, image)) return true;
+            return false;
+        }
+
+        public void CardContentChanged(ClipCard card)
+        {
+            if (card.Owner == null || !_cards.TryGetValue(card.Index, out var active) || !ReferenceEquals(active, card)) return;
+            InvalidateCardRect(card.Bounds);
+            if (card.Render != null) EnsureRendered(card); // re-render in background; keep showing the old bitmap until ready
+        }
+
+        // ------------------------------------------------------------------ Scrollbar
+
+        private void LayoutScrollbar()
+        {
+            if (MaxScroll <= 0 || _itemCount <= 0)
+            {
+                _trackRect = _thumbRect = Rectangle.Empty;
+                return;
+            }
+            int w = Theme.S(this, 6);
+            int x = Width - Theme.S(this, 10);
+            int top = Theme.S(this, 4);
+            int bottom = Height - Theme.S(this, 4);
+            _trackRect = new Rectangle(x, top, w, Math.Max(10, bottom - top));
+            int thumbH = Math.Max(Theme.S(this, 40), (int)Math.Round(_trackRect.Height * (ClientSize.Height / (double)Math.Max(1, _contentHeight))));
+            thumbH = Math.Min(_trackRect.Height, thumbH);
+            int thumbY = _trackRect.Top + (int)Math.Round((_trackRect.Height - thumbH) * (_scroll / MaxScroll));
+            _thumbRect = new Rectangle(x, thumbY, w, thumbH);
+        }
+
+        // ------------------------------------------------------------------ Animation / scrolling
+
+        private void ApplyScroll()
+        {
+            UpdateCards();
+            LayoutScrollbar();
+            Invalidate();
+            ViewportChanged?.Invoke();
+        }
+
+        private void OnAnimTick()
+        {
+            double diff = _target - _scroll;
+            bool finished = Math.Abs(diff) < 0.35;
+            if (finished)
+            {
+                _scroll = _target;
+                _anim.Stop();
+            }
+            else
+            {
+                _scroll += diff * 0.28;
+            }
+            ApplyScroll();
+            if (finished && !_dragging)
+            {
+                UpdateHoverFromCursor();
+                NotifyScrollEnded();
+            }
+        }
+
+        public void ScrollByWheel(int delta)
+        {
+            if (MaxScroll <= 0) return;
+            NotifyScrollStarted();
+            _target = Math.Clamp(_target - delta * 1.25, 0, MaxScroll);
+            if (!_anim.Enabled) _anim.Start();
+        }
+
+        private void ScrollTo(double value, bool animate)
+        {
+            if (MaxScroll <= 0) return;
+            _target = Math.Clamp(value, 0, MaxScroll);
+            if (!animate)
+            {
+                _scroll = _target;
+                ApplyScroll();
+            }
+            else
+            {
+                NotifyScrollStarted();
+                if (!_anim.Enabled) _anim.Start();
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            ScrollByWheel(e.Delta);
+            if (e is HandledMouseEventArgs h) h.Handled = true;
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.PageDown) { ScrollTo(_target + ClientSize.Height * 0.85, animate: true); e.Handled = true; }
+            else if (e.KeyCode == Keys.PageUp) { ScrollTo(_target - ClientSize.Height * 0.85, animate: true); e.Handled = true; }
+            else if (e.KeyCode == Keys.Home) { ScrollTo(0, animate: true); e.Handled = true; }
+            else if (e.KeyCode == Keys.End) { ScrollTo(MaxScroll, animate: true); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down) { ScrollTo(_target + Theme.S(this, 110), animate: true); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { ScrollTo(_target - Theme.S(this, 110), animate: true); e.Handled = true; }
+        }
+
+        private double ScrollForThumbTop(int thumbTop)
+        {
+            if (MaxScroll <= 0) return 0;
+            int range = Math.Max(1, _trackRect.Height - _thumbRect.Height);
+            double ratio = Math.Clamp((thumbTop - _trackRect.Top) / (double)range, 0, 1);
+            return ratio * MaxScroll;
+        }
+
+        private bool IsOnScrollbar(Point p) =>
+            !_trackRect.IsEmpty && p.X >= Width - Theme.S(this, 17) && _trackRect.Contains(p.X, Math.Clamp(p.Y, _trackRect.Top, _trackRect.Bottom - 1));
+
+        // ------------------------------------------------------------------ Hit testing / hover
+
+        private int IndexAt(Point pt, out CardAction action)
+        {
+            action = CardAction.None;
+            if (_itemCount <= 0 || _columns <= 0) return -1;
+            int colStride = _cardWidth + _gap, rowStride = _cardHeight + _gap;
+            if (pt.X < 0 || pt.Y < 0) return -1;
+            int col = pt.X / colStride;
+            if (col >= _columns || pt.X - col * colStride > _cardWidth) return -1;
+            int vy = pt.Y + (int)Math.Round(_scroll);
+            int row = vy / rowStride;
+            if (vy - row * rowStride > _cardHeight) return -1;
+            int idx = row * _columns + col;
+            if (idx < 0 || idx >= _itemCount) return -1;
+            if (!_cards.TryGetValue(idx, out var card)) return -1;
+            var b = card.Bounds;
+            action = card.HitAction(new Point(pt.X - b.X, vy - b.Y));
+            return idx;
+        }
+
+        private void InvalidateCardRect(Rectangle b)
+        {
+            var r = Rectangle.Intersect(b, ClientRectangle);
+            if (!r.IsEmpty) Invalidate(r);
+        }
+
+        public void InvalidateCard(ClipCard card)
+        {
+            if (card.Owner == null) return;
+            InvalidateCardRect(card.Bounds);
+        }
+
+        private void InvalidateScrollbar()
+        {
+            if (_trackRect.IsEmpty) return;
+            var r = _trackRect;
+            r.Inflate(Theme.S(this, 4), 0);
+            InvalidateCardRect(r);
+        }
+
+        private void UpdateHover(int index, CardAction action)
+        {
+            if (index == _hoverIndex && action == _hoverAction) return;
+            int old = _hoverIndex;
+            _hoverIndex = index;
+            _hoverAction = action;
+            if (old >= 0 && _cards.TryGetValue(old, out var oldCard)) InvalidateCardRect(oldCard.Bounds);
+            if (index >= 0 && _cards.TryGetValue(index, out var newCard)) InvalidateCardRect(newCard.Bounds);
+            if (old != index)
+            {
+                if (old >= 0) HoverEnd?.Invoke(old);
+                if (index >= 0) HoverStart?.Invoke(index);
+            }
+        }
+
+        private void UpdateHoverFromCursor()
+        {
+            var p = PointToClient(Cursor.Position);
+            if (!ClientRectangle.Contains(p) || IsOnScrollbar(p)) { UpdateHover(-1, CardAction.None); return; }
+            int idx = IndexAt(p, out var action);
+            UpdateHover(idx, action);
+        }
+
+        public bool IsPointerOver(ClipCard card)
+        {
+            if (card.Index != _hoverIndex) return false;
+            var p = PointToClient(Cursor.Position);
+            return ClientRectangle.Contains(p) && IndexAt(p, out _) == card.Index;
+        }
+
+        public ClipCard? CardForIndex(int index) => _cards.TryGetValue(index, out var card) ? card : null;
+
+        // ------------------------------------------------------------------ Hover preview overlay
+
+        public void ShowPreview(ClipCard card, FfmpegMediaPlayer player)
+        {
+            if (!_cards.TryGetValue(card.Index, out var active) || !ReferenceEquals(active, card)) return;
+            _previewIndex = card.Index;
+            var img = ClipCard.ImageRectIn(this, card.Bounds);
+            _surface.Bounds = img;
+            _surface.Player = player;
+            _surface.Visible = true;
+            InvalidateCardRect(card.Bounds);
+        }
+
+        public void HidePreview()
+        {
+            if (_previewIndex < 0 && !_surface.Visible) return;
+            int idx = _previewIndex;
+            _previewIndex = -1;
+            _surface.Visible = false;
+            _surface.Player = null;
+            if (idx >= 0 && _cards.TryGetValue(idx, out var card)) InvalidateCardRect(card.Bounds);
+        }
+
+        public void RefreshPreview() => _surface.RefreshFrame();
+
+        // ------------------------------------------------------------------ Mouse
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            if (IsOnScrollbar(e.Location))
+            {
+                _anim.Stop();
+                _dragging = true;
+                NotifyScrollStarted();
+                if (_thumbRect.Contains(e.Location)) _dragOffset = e.Y - _thumbRect.Top;
+                else
+                {
+                    _dragOffset = _thumbRect.Height / 2;
+                    _scroll = _target = ScrollForThumbTop(e.Y - _dragOffset);
+                    ApplyScroll();
+                }
+                Capture = true;
+                InvalidateScrollbar();
+                return;
+            }
+            _pressIndex = IndexAt(e.Location, out _pressAction);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_dragging)
+            {
+                _scroll = _target = ScrollForThumbTop(e.Y - _dragOffset);
+                ApplyScroll();
+                return;
+            }
+            bool nearBar = IsOnScrollbar(e.Location);
+            if (nearBar != _thumbHover)
+            {
+                _thumbHover = nearBar;
+                InvalidateScrollbar();
+            }
+            if (nearBar)
+            {
+                UpdateHover(-1, CardAction.None);
+                Cursor = Cursors.Hand;
+                return;
+            }
+            int idx = IndexAt(e.Location, out var action);
+            UpdateHover(idx, action);
+            Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+                InvalidateScrollbar();
+                if (!_anim.Enabled)
+                {
+                    UpdateHoverFromCursor();
+                    NotifyScrollEnded();
+                }
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
+            int idx = IndexAt(e.Location, out var action);
+            int pressIdx = _pressIndex;
+            var pressAction = _pressAction;
+            _pressIndex = -1;
+            _pressAction = CardAction.None;
+            if (idx >= 0 && idx == pressIdx && action == pressAction)
+            {
+                if (action == CardAction.None) CardOpenRequested?.Invoke(idx);
+                else CardActionRequested?.Invoke(idx, action);
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (_thumbHover && !_dragging)
+            {
+                _thumbHover = false;
+                InvalidateScrollbar();
+            }
+            if (!_dragging) UpdateHover(-1, CardAction.None);
+            Cursor = Cursors.Default;
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (_itemCount <= 0)
+            {
+                HidePreview();
+                _trackRect = _thumbRect = Rectangle.Empty;
+                return;
+            }
+            double saved = _scroll;
+            UpdateMetrics();
+            _scroll = _target = Math.Clamp(saved, 0, MaxScroll);
+            if (_previewIndex >= 0) ScrollStarted?.Invoke(); // let the page stop the preview player (calls HidePreview)
+            UpdateCards(force: true);
+            LayoutScrollbar();
+            Invalidate();
+            ViewportChanged?.Invoke();
+        }
+
+        // ------------------------------------------------------------------ Painting
+
+        private static string HintFor(ClipCard card, CardAction action) => action switch
+        {
+            CardAction.Pin => card.Clip.IsCloudOnly ? "Save to this PC" : "Pin: keep on this PC",
+            CardAction.Rename => "Rename",
+            CardAction.Folder => "Show in folder",
+            _ => "Click to open"
+        };
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            if (_cardBg == null) return;
+            var clipRect = e.ClipRectangle;
+            var pendingTitles = new List<ClipCard>();
+            ClipCard? hovered = null;
+            IntPtr hDst = g.GetHdc();
+            try
+            {
+                if (_cards.Count > 0)
+                {
+                    foreach (var kv in _cards)
+                    {
+                        var card = kv.Value;
+                        var b = card.Bounds;
+                        if (!b.IntersectsWith(clipRect)) continue;
+                        if (card.Render != null)
+                        {
+                            FastGdi.Blit(hDst, b.X, b.Y, card.Render.Width, card.Render.Height, card.Render.Hdc);
+                        }
+                        else
+                        {
+                            FastGdi.Blit(hDst, b.X, b.Y, _cardBg.Width, _cardBg.Height, _cardBg.Hdc);
+                            pendingTitles.Add(card);
+                        }
+                        if (card.Render == null || card.RenderVersion != card.Version) EnsureRendered(card);
+                        if (kv.Key == _hoverIndex) hovered = card;
+                    }
+                }
+                if (hovered != null)
+                {
+                    var b = hovered.Bounds;
+                    if (_hoverAction != CardAction.None)
+                    {
+                        var r = ClipCard.FooterButtonRect(this, b.Width, b.Height, _hoverAction);
+                        FastGdi.FillRound(hDst, new Rectangle(b.X + r.X, b.Y + r.Y, r.Width, r.Height), Theme.CardAlt, Theme.S(this, 8));
+                    }
+                    // Clear the footer hint area (the cached card bitmap has no hint text)
+                    int pinX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Pin).X;
+                    int hx = b.X + Theme.S(this, 10);
+                    int hy = b.Y + b.Height - Theme.S(this, 8) - Theme.S(this, 28);
+                    FastGdi.Fill(hDst, hx, hy, Math.Max(0, pinX - Theme.S(this, 14) - hx), Theme.S(this, 28), Theme.Card);
+                }
+                if (MaxScroll > 0 && !_trackRect.IsEmpty)
+                {
+                    int radius = _trackRect.Width / 2;
+                    FastGdi.FillRound(hDst, _trackRect, Theme.Blend(Theme.Bg, Theme.Border, 90f / 255f), radius);
+                    Color thumbColor = _dragging || _thumbHover ? Theme.Accent : Theme.Blend(Theme.Bg, Theme.Accent, 165f / 255f);
+                    FastGdi.FillRound(hDst, _thumbRect, thumbColor, radius);
+                }
+            }
+            finally { g.ReleaseHdc(hDst); }
+
+            // Placeholder titles for cards still rendering in the background
+            foreach (var card in pendingTitles)
+            {
+                var b = card.Bounds;
+                int imgH = (int)Math.Round(Math.Max(20, b.Width - Theme.S(this, 12)) * 9.0 / 16.0);
+                int ty = b.Y + Theme.S(this, 6) + imgH + Theme.S(this, 8);
+                string title = ClipTitles.DisplayTitle(card.Clip);
+                bool untitled = ClipTitles.IsUntitled(card.Clip);
+                if (untitled && ClipTitles.SplitMonitors(card.Clip.Monitors).Length > 0) title += "  ·  " + ClipTitles.AutoTitle(card.Clip.Monitors);
+                TextRenderer.DrawText(g, title, Theme.FontButton, new Rectangle(b.X + Theme.S(this, 12), ty, b.Width - Theme.S(this, 24), Theme.S(this, 22)), untitled ? Theme.TextMuted : Theme.Text, Theme.LeftCenter);
+            }
+
+            // Hover overlay: accent border, hint text and the hovered footer icon (drawn directly – fast enough for a single card)
+            if (hovered != null)
+            {
+                var b = hovered.Bounds;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Theme.DrawRound(g, Theme.Alpha(Theme.Accent, 130), Theme.S(this, 1.6f), new RectangleF(b.X + 0.5f, b.Y + 0.5f, b.Width - 1f, b.Height - 1f), Theme.S(this, 14));
+                int hx = b.X + Theme.S(this, 12);
+                int pinX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Pin).X;
+                int hy = b.Y + b.Height - Theme.S(this, 8) - Theme.S(this, 28);
+                TextRenderer.DrawText(g, HintFor(hovered, _hoverAction), Theme.FontTiny, new Rectangle(hx, hy, Math.Max(10, pinX - hx - Theme.S(this, 6)), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
+                if (_hoverAction != CardAction.None)
+                {
+                    var r = ClipCard.FooterButtonRect(this, b.Width, b.Height, _hoverAction);
+                    var icon = _hoverAction switch { CardAction.Pin => AppIcon.Check, CardAction.Rename => AppIcon.Pencil, _ => AppIcon.Folder };
+                    Color col = _hoverAction == CardAction.Pin ? (hovered.Clip.Pinned ? Theme.Accent : Theme.Text) : Theme.Text;
+                    float ic = Theme.S(this, 14);
+                    Theme.DrawIcon(g, icon, new RectangleF(b.X + r.X + (r.Width - ic) / 2f, b.Y + r.Y + (r.Height - ic) / 2f, ic, ic), col);
+                }
+            }
+        }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
-                if (_ownsThumb) _thumb?.Dispose();
-                _thumb = null;
+                _anim.Stop();
+                _anim.Dispose();
+                DisposeAllRenders();
+                _cards.Clear();
+                _cardBg?.Dispose(); _cardBg = null;
+                _renderSlots.Dispose();
             }
             base.Dispose(disposing);
         }
     }
 
     private readonly MainForm _host;
-    private readonly TextBox _searchBox;
+    private readonly SearchBox _searchBox;
     private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _sortBox;
     private readonly FlatButton _refreshButton;
-    private readonly FlatButton _rebuildButton;
-    private readonly FlatButton _soundButton;
     private readonly Label _countLabel;
-    private readonly FlowLayoutPanel _grid;
+    private readonly SmoothClipGrid _grid;
     private readonly Label _emptyLabel;
-    private readonly ToolTip _tips;
     private readonly List<(string Label, int X, int Width)> _filterLabels = [];
 
     private List<LibraryClip> _allClips = [];
     private List<LibraryClip> _filteredClips = [];
-    private int _renderedCount;
     private string _librarySignature = string.Empty;
     private DateTime _lastAutoSyncUtc = DateTime.MinValue;
     private readonly Dictionary<string, Bitmap> _thumbCache = new(StringComparer.OrdinalIgnoreCase);
@@ -369,9 +1000,9 @@ internal sealed class LibraryPage : Panel
     private readonly List<string> _monitorValues = ["all"];
     private readonly List<string> _presenceValues = ["all", "local", "cloudOnly", "notInCloud", "both"];
     private readonly List<string> _deviceValues = ["all"];
-    private bool _syncing, _busy, _loadingMonitorOptions;
+    private bool _syncing, _loadingMonitorOptions;
 
-    // Hover-Vorschau
+    // Hover preview
     private readonly System.Windows.Forms.Timer _previewCue = new() { Interval = 380 };
     private readonly System.Windows.Forms.Timer _previewTimer = new() { Interval = 33 };
     private readonly SemaphoreSlim _thumbGate = new(3);
@@ -383,14 +1014,11 @@ internal sealed class LibraryPage : Panel
         _host = host;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
-        _tips = new ToolTip { AutoPopDelay = 10000, InitialDelay = 350, ShowAlways = true };
 
-        _searchBox = new TextBox
-        {
-            BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle,
-            Font = Theme.FontBase, PlaceholderText = "Search: title, monitor, source, date, “untitled” …"
-        };
+        _searchBox = new SearchBox { PlaceholderText = "Search clips: title, monitor, device, date, “untitled” …" };
         _searchBox.TextChanged += (_, _) => { _searchDebounce.Stop(); _searchDebounce.Start(); };
+        _searchBox.Submitted += (_, _) => { _searchDebounce.Stop(); ApplyFilter(); };
+        _searchBox.EscapePressed += (_, _) => { if (_grid != null && !_grid.IsDisposed) _grid.Focus(); };
         _searchDebounce.Tick += (_, _) => { _searchDebounce.Stop(); ApplyFilter(); };
         Controls.Add(_searchBox);
 
@@ -408,34 +1036,36 @@ internal sealed class LibraryPage : Panel
         _sortBox.SelectedIndexChanged += (_, _) => ApplyFilter();
         Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _sortBox]);
 
-        _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _refreshButton.Click += async (_, _) => await SyncAsync(true);
         Controls.Add(_refreshButton);
 
-        _rebuildButton = new FlatButton { Text = "Rebuild index from MKVs", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _rebuildButton.Click += async (_, _) => await RebuildIndexAsync();
-        Controls.Add(_rebuildButton);
-
-        _soundButton = new FlatButton { Text = "Preview sound: off", Icon = AppIcon.MusicNoteOff, IconSize = 13, Style = ButtonStyle.Dark, Radius = 10, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _soundButton.Click += (_, _) => TogglePreviewSound();
-        Controls.Add(_soundButton);
-        UpdateSoundButton();
-
-        _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleRight };
+        _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleLeft };
         Controls.Add(_countLabel);
 
-        _grid = new FlowLayoutPanel
+        _grid = new SmoothClipGrid(CreateCardAt);
+        _grid.ViewportChanged += () =>
         {
-            FlowDirection = FlowDirection.LeftToRight, WrapContents = true, AutoScroll = true,
-            BackColor = Theme.Bg, Padding = new Padding(0), TabStop = false
+            if (_previewPlayer != null) StopPreview();
+            // Do not start thumbnail extraction while the grid is animating – keeps scrolling buttery smooth.
+            if (!_grid.IsScrolling) LoadVisibleThumbs();
         };
-        _grid.Resize += (_, _) => { LayoutCards(); LoadVisibleThumbs(); MaybeLoadMoreCards(); };
-        _grid.Scroll += (_, _) => { StopPreview(); LoadVisibleThumbs(); MaybeLoadMoreCards(); };
-        _grid.MouseWheel += (_, _) =>
+        _grid.ScrollStarted += StopPreview;
+        _grid.ScrollEnded += () => LoadVisibleThumbs();
+        _grid.CardOpenRequested += idx => { if (idx >= 0 && idx < _filteredClips.Count) OpenViewer(_filteredClips[idx]); };
+        _grid.CardActionRequested += (idx, action) =>
         {
-            StopPreview();
-            try { BeginInvoke(new Action(() => { LoadVisibleThumbs(); MaybeLoadMoreCards(); })); } catch { /* ignore */ }
+            if (idx < 0 || idx >= _filteredClips.Count) return;
+            var clip = _filteredClips[idx];
+            switch (action)
+            {
+                case CardAction.Pin: _ = PinClipAsync(clip); break;
+                case CardAction.Rename: _ = RenameClipAsync(clip); break;
+                case CardAction.Folder: OpenClipInExplorer(clip); break;
+            }
         };
+        _grid.HoverStart += idx => { var card = _grid.CardForIndex(idx); if (card != null) OnCardHoverStart(card); };
+        _grid.HoverEnd += OnCardHoverEnd;
         Controls.Add(_grid);
 
         _emptyLabel = new Label
@@ -445,8 +1075,12 @@ internal sealed class LibraryPage : Panel
         };
         Controls.Add(_emptyLabel);
 
-        _previewCue.Tick += (_, _) => { _previewCue.Stop(); if (_cueCard != null && !_cueCard.IsDisposed && _cueCard.IsHovered) StartPreview(_cueCard); };
-        _previewTimer.Tick += (_, _) => { if (_previewCard != null && _previewPlayer != null) _previewCard.Surface.RefreshFrame(); };
+        _previewCue.Tick += (_, _) =>
+        {
+            _previewCue.Stop();
+            if (_cueCard != null && _grid.IsPointerOver(_cueCard)) StartPreview(_cueCard);
+        };
+        _previewTimer.Tick += (_, _) => { if (_previewCard != null && _previewPlayer != null) _grid.RefreshPreview(); };
         _ = SyncAsync(false);
     }
 
@@ -459,12 +1093,12 @@ internal sealed class LibraryPage : Panel
 
     public void OnActivated()
     {
-        // Kein Neuaufbau beim Tab-Wechsel: Karten, Bilder und Scrollposition bleiben; nur bei Bedarf still syncen.
+        // No rebuild on tab switch: cards, thumbnails and scroll position stay; sync quietly when needed.
         RefreshCloudBadges();
         if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds > 20) _ = SyncAsync(false);
     }
 
-    /// <summary>Startet einen Bibliotheks-Sync im Hintergrund (z. B. nach Datenordner-Wechsel).</summary>
+    /// <summary>Starts a background library sync (e.g. after the data folder changed).</summary>
     internal void TriggerSync() => _ = SyncAsync(false);
 
     protected override void OnVisibleChanged(EventArgs e)
@@ -473,7 +1107,7 @@ internal sealed class LibraryPage : Panel
         if (!Visible) StopPreview();
     }
 
-    // ------------------------------------------------------------------ Daten
+    // ------------------------------------------------------------------ Data
 
     private async Task SyncAsync(bool manual)
     {
@@ -491,7 +1125,7 @@ internal sealed class LibraryPage : Panel
             var res = await Task.Run(() => _host.Library.SyncAsync());
             _syncing = false;
             _lastAutoSyncUtc = DateTime.UtcNow;
-            // Nur neu aufbauen, wenn sich wirklich etwas geändert hat (lazy, kein Flackern beim Tab-Wechsel/Viewer-Schließen).
+            // Only rebuild when something really changed (lazy, no flicker on tab switch / viewer close).
             if (manual || res.Probed > 0 || res.Removed > 0) ReloadFromLibrary(force: manual);
             if (manual) _host.SetToast(res.Probed > 0 || res.Removed > 0 ? $"Library synchronized: {res.Probed} new/changed, {res.Removed} removed." : "Library is up to date.", ToastKind.Info, 3.5);
         }
@@ -503,48 +1137,18 @@ internal sealed class LibraryPage : Panel
         }
     }
 
-    private async Task RebuildIndexAsync()
-    {
-        if (_busy || _syncing) return;
-        var r = MessageBox.Show(this, "Rebuild the library index completely from the MKV files?\nThe MKVs themselves remain unchanged.", "Rebuild index", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (r != DialogResult.Yes) return;
-        _busy = true;
-        _rebuildButton.Enabled = false;
-        _refreshButton.Enabled = false;
-        StopPreview();
-        try
-        {
-            var progress = new Progress<SyncProgress>(p => _countLabel.Text = $"Rebuilding index: {p.Done}/{p.Total} – {p.Current}");
-            var res = await Task.Run(() => _host.Library.RebuildAsync(progress));
-            _host.SetToast($"Index rebuilt: {res.TotalFiles} MKVs, {res.Errors} errors.", res.Errors > 0 ? ToastKind.Warning : ToastKind.Info, 4);
-        }
-        catch (Exception ex)
-        {
-            Log.Error("Rebuilding the index failed", ex);
-            _host.SetToast("Rebuilding the index failed: " + ex.Message, ToastKind.Error, 6);
-        }
-        finally
-        {
-            _busy = false;
-            _rebuildButton.Enabled = true;
-            _refreshButton.Enabled = true;
-            ReloadFromLibrary();
-        }
-    }
-
     public void ReloadFromLibrary() => ReloadFromLibrary(force: false);
 
     /// <summary>
     /// Reloads the clip list lazily. When nothing changed (same ids/titles/presence/device), the grid is left untouched
-    /// (no flicker, scroll position and thumbnails stay); only real changes rebuild the visible page.
+    /// (no flicker, scroll position and thumbnails stay); only real changes rebuild the visible range.
     /// </summary>
-    private void ReloadFromLibrary(bool force)
+    public void ReloadFromLibrary(bool force)
     {
         if (IsDisposed) return;
         List<LibraryClip> merged;
         try { merged = _host.GetMergedLibraryClips(); }
         catch (Exception ex) { Log.Warn("Library could not be read", ex); merged = []; }
-        UpdateSoundButton();
         string signature = BuildLibrarySignature(merged);
         if (!force && signature == _librarySignature)
         {
@@ -574,19 +1178,6 @@ internal sealed class LibraryPage : Panel
         return sb.ToString();
     }
 
-    /// <summary>Zeigt den Vorschau-Ton-Zustand deutlich sichtbar in der Toolbar (gefüllt = AN, dunkel + durchgestrichene Note = AUS).</summary>
-    private void UpdateSoundButton()
-    {
-        if (_soundButton is null || _soundButton.IsDisposed) return;
-        bool on = _host.Settings.PreviewSoundEnabled;
-        _soundButton.Text = on ? "Preview sound: on" : "Preview sound: off";
-        _soundButton.Icon = on ? AppIcon.MusicNote : AppIcon.MusicNoteOff;
-        _soundButton.Style = on ? ButtonStyle.Primary : ButtonStyle.Dark;
-        _soundButton.AccentOverride = on ? Theme.Accent : null;
-        _soundButton.ForegroundOverride = on ? Theme.OnAccent : Theme.TextMuted;
-        _soundButton.Invalidate();
-    }
-
     private void UpdateDeviceOptions()
     {
         var devices = new List<string>();
@@ -610,20 +1201,24 @@ internal sealed class LibraryPage : Panel
         _loadingMonitorOptions = false;
     }
 
-    /// <summary>Updates presence/upload badges on existing cards without rebuilding the grid (called on queue progress).</summary>
+    /// <summary>Updates presence/upload badges on the active cards without rebuilding the grid (called on queue progress).</summary>
     public void RefreshCloudBadges()
     {
         if (IsDisposed || _grid is null || _grid.IsDisposed) return;
-        foreach (Control c in _grid.Controls)
+        foreach (var card in _grid.Cards)
         {
-            if (c is not ClipCard card || card.IsDisposed) continue;
-            var st = _host.CloudQueue.GetStatus(card.Clip.Id);
-            string? previous = card.Clip.PendingState;
-            bool wasPending = card.Clip.PendingUpload;
-            card.Clip.PendingUpload = st.Pending;
-            card.Clip.PendingState = st.State;
-            card.Clip.CloudError = st.Error;
-            if (wasPending != st.Pending || previous != st.State) card.Invalidate();
+            var clip = card.Clip;
+            var st = _host.CloudQueue.GetStatus(clip.Id);
+            string? previous = clip.PendingState;
+            bool wasPending = clip.PendingUpload;
+            clip.PendingUpload = st.Pending;
+            clip.PendingState = st.State;
+            clip.CloudError = st.Error;
+            if (wasPending != st.Pending || previous != st.State)
+            {
+                card.Version++;
+                _grid.CardContentChanged(card);
+            }
         }
     }
 
@@ -675,84 +1270,23 @@ internal sealed class LibraryPage : Panel
             _countLabel.Text = left;
         }
 
-        int savedScroll = 0;
-        if (keepScroll)
-        {
-            try { savedScroll = Math.Max(0, -_grid.AutoScrollPosition.Y); } catch { savedScroll = 0; }
-        }
-
-        _grid.SuspendLayout();
-        foreach (Control c in _grid.Controls.Cast<Control>().ToList()) c.Dispose();
-        _grid.Controls.Clear();
-        _renderedCount = 0;
+        bool keep = keepScroll && _grid.Visible;
         _grid.Visible = _filteredClips.Count > 0;
         _emptyLabel.Visible = _filteredClips.Count == 0;
         if (_filteredClips.Count == 0)
             _emptyLabel.Text = total == 0 && !filteredActive
                 ? "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
                 : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
-        _grid.ResumeLayout(false);
-
-        LoadNextBatch();
-        if (keepScroll && savedScroll > 0)
-        {
-            try
-            {
-                _grid.AutoScrollPosition = new Point(0, savedScroll);
-                _grid.PerformLayout();
-                _grid.AutoScrollPosition = new Point(0, savedScroll);
-            }
-            catch { /* ignore */ }
-            MaybeLoadMoreCards();
-        }
-        else
-        {
-            try { _grid.AutoScrollPosition = Point.Empty; } catch { /* ignore */ }
-        }
+        _grid.SetItems(_filteredClips.Count, keep);
         LoadVisibleThumbs();
     }
 
-    /// <summary>Creates and adds the next page of cards (lazy loading – only as many as needed).</summary>
-    private void LoadNextBatch()
+    /// <summary>Factory for the virtualized grid: creates the card model for a filtered clip index.</summary>
+    private ClipCard CreateCardAt(int index)
     {
-        if (_renderedCount >= _filteredClips.Count) return;
-        bool soundOn = _host.Settings.PreviewSoundEnabled;
-        int end = Math.Min(_filteredClips.Count, _renderedCount + PageSize);
-        _grid.SuspendLayout();
-        for (int i = _renderedCount; i < end; i++)
-        {
-            var clip = _filteredClips[i];
-            var card = new ClipCard(clip, _tips);
-            card.SetPreviewSoundState(soundOn);
-            AttachThumbFromCache(card);
-            var captured = clip;
-            card.OpenRequested += (_, _) => OpenViewer(captured);
-            card.RenameRequested += (_, _) => _ = RenameClipAsync(captured);
-            card.FolderRequested += (_, _) => OpenClipInExplorer(captured);
-            card.PinRequested += (_, _) => _ = PinClipAsync(captured);
-            card.PreviewSoundToggleRequested += (_, _) => TogglePreviewSound();
-            card.HoverStart += (_, _) => OnCardHoverStart(card);
-            card.HoverEnd += (_, _) => OnCardHoverEnd(card);
-            _grid.Controls.Add(card);
-        }
-        _renderedCount = end;
-        _grid.ResumeLayout(true);
-        LayoutCards();
-        LoadVisibleThumbs();
-    }
-
-    /// <summary>Loads the next page when the scroll position approaches the end of the rendered cards.</summary>
-    private void MaybeLoadMoreCards()
-    {
-        if (IsDisposed || _grid is null || !_grid.Visible) return;
-        if (_renderedCount >= _filteredClips.Count) return;
-        try
-        {
-            int viewportBottom = _grid.VerticalScroll.Value + _grid.ClientSize.Height;
-            int contentBottom = _grid.DisplayRectangle.Height;
-            if (viewportBottom + Theme.S(this, 500) >= contentBottom) LoadNextBatch();
-        }
-        catch { /* ignore */ }
+        var card = new ClipCard(_filteredClips[index], index);
+        AttachThumbFromCache(card);
+        return card;
     }
 
     private static string? ThumbCacheKey(LibraryClip clip)
@@ -769,7 +1303,7 @@ internal sealed class LibraryPage : Panel
         if (key == null) return;
         if (_thumbCache.TryGetValue(key, out var cached) && cached != null)
         {
-            card.SetThumbnailImage(cached);
+            card.ThumbnailImage = cached;
             card.HasThumbRequest = true;
             TouchThumbOrder(key);
         }
@@ -791,36 +1325,10 @@ internal sealed class LibraryPage : Panel
             string oldKey = _thumbOrder.First.Value;
             _thumbOrder.RemoveFirst();
             if (!_thumbCache.Remove(oldKey, out var evicted) || evicted == null) continue;
-            bool inUse = false;
-            foreach (Control c in _grid.Controls)
-            {
-                if (c is ClipCard card && ReferenceEquals(card.ThumbnailImage, evicted)) { inUse = true; break; }
-            }
-            // In-use bitmaps stay alive until the library page is disposed; unused ones are released immediately.
-            if (inUse) _retiredThumbs.Add(evicted);
+            // Bitmaps still shown by a card or used by an in-flight card render stay alive until the page is disposed.
+            if (_grid != null && !_grid.IsDisposed && _grid.IsImageBusy(evicted)) _retiredThumbs.Add(evicted);
             else evicted.Dispose();
         }
-    }
-
-    private void LayoutCards()
-    {
-        if (_grid is null || _grid.Controls.Count == 0) return;
-        int gap = Theme.S(this, 12);
-        int avail = _grid.ClientSize.Width;
-        if (avail < Theme.S(this, 120)) return;
-        int minW = Theme.S(this, 236);
-        int cols = Math.Max(1, (avail + gap) / (minW + gap));
-        int cardW = Math.Max(Theme.S(this, 150), (avail - cols * gap) / cols);
-        _grid.SuspendLayout();
-        foreach (Control c in _grid.Controls)
-        {
-            if (c is not ClipCard card) continue;
-            int h = card.CardHeightForWidth(cardW);
-            if (card.Width != cardW || card.Height != h) card.Size = new Size(cardW, h);
-            var m = new Padding(0, 0, gap, gap);
-            if (card.Margin != m) card.Margin = m;
-        }
-        _grid.ResumeLayout(true);
     }
 
     private string CloudIndexSummary()
@@ -830,15 +1338,15 @@ internal sealed class LibraryPage : Panel
         return _host.CloudIndex.Clips.Count + " in cloud";
     }
 
-    /// <summary>Lädt Vorschaubilder nur für sichtbare Karten (plus etwas Vorlauf) – wichtig bei großen Bibliotheken.</summary>
+    /// <summary>Loads thumbnails only for visible cards (plus some look-ahead) – important for large libraries.</summary>
     private void LoadVisibleThumbs()
     {
-        if (_grid is null || !_grid.Visible) return;
+        if (_grid is null || _grid.IsDisposed || !_grid.Visible) return;
         var view = _grid.ClientRectangle;
-        view.Inflate(Theme.S(this, 12), Theme.S(this, 220));
-        foreach (Control c in _grid.Controls)
+        view.Inflate(Theme.S(this, 12), Theme.S(this, 260));
+        foreach (var card in _grid.Cards.ToList())
         {
-            if (c is not ClipCard card || card.HasThumbRequest || card.IsDisposed) continue;
+            if (card.HasThumbRequest) continue;
             if (card.Clip.VideoTracks <= 0) continue;
             if (card.ThumbnailImage != null) { card.HasThumbRequest = true; continue; }
             if (!card.Bounds.IntersectsWith(view)) continue;
@@ -859,7 +1367,7 @@ internal sealed class LibraryPage : Panel
                 try { await _thumbGate.WaitAsync(); } catch { return; }
                 try
                 {
-                    if (card.IsDisposed) return;
+                    if (IsDisposed) return;
                     path = await CloudThumbs.EnsureAsync(_host.CloudApi, card.Clip, AppPaths.DataDir);
                 }
                 catch { path = null; }
@@ -876,7 +1384,7 @@ internal sealed class LibraryPage : Panel
                 try { await _thumbGate.WaitAsync(); } catch { return; }
                 try
                 {
-                    if (card.IsDisposed) return;
+                    if (IsDisposed) return;
                     path = await Task.Run(() => ThumbnailService.EnsureAsync(card.Clip, AppPaths.DataDir, _host.FfmpegPath));
                 }
                 catch { path = null; }
@@ -884,59 +1392,79 @@ internal sealed class LibraryPage : Panel
             }
         }
         if (path == null) return;
-        if (_thumbCache.TryGetValue(path, out var cachedImg) && cachedImg != null) TouchThumbOrder(path);
-        ApplyThumb(card, path);
-    }
-
-    private void ApplyThumb(ClipCard card, string path)
-    {
-        if (IsDisposed || card.IsDisposed) return;
-        if (InvokeRequired)
+        Bitmap? img = null;
+        if (_thumbCache.TryGetValue(path, out var cachedImg) && cachedImg != null)
         {
-            try { BeginInvoke(new Action(() => ApplyThumb(card, path))); } catch { /* Fenster wird geschlossen */ }
-            return;
-        }
-        if (!_thumbCache.TryGetValue(path, out var img) || img == null)
-        {
-            try
-            {
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var tmp = Image.FromStream(fs);
-                img = new Bitmap(tmp);
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("Thumbnail could not be loaded: " + path, ex);
-                return;
-            }
-            PutCachedThumb(path, img);
+            TouchThumbOrder(path);
+            img = cachedImg;
         }
         else
         {
-            TouchThumbOrder(path);
+            string p = path;
+            Bitmap? decoded = await Task.Run(() =>
+            {
+                try
+                {
+                    using var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var tmp = Image.FromStream(fs);
+                    return new Bitmap(tmp);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("Thumbnail could not be loaded: " + p, ex);
+                    return null;
+                }
+            });
+            if (decoded == null) return;
+            if (_thumbCache.TryGetValue(path, out cachedImg) && cachedImg != null)
+            {
+                decoded.Dispose();
+                img = cachedImg;
+            }
+            else
+            {
+                PutCachedThumb(path, decoded);
+                img = decoded;
+            }
         }
-        card.SetThumbnailImage(img);
+        ApplyThumb(card, img);
     }
 
-    // ------------------------------------------------------------------ Hover-Vorschau
+    private void ApplyThumb(ClipCard card, Bitmap image)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => ApplyThumb(card, image))); } catch { /* window is closing */ }
+            return;
+        }
+        if (ReferenceEquals(card.ThumbnailImage, image)) return;
+        card.ThumbnailImage = image;
+        card.HasThumbRequest = true;
+        card.Version++;
+        _grid.CardContentChanged(card);
+    }
+
+    // ------------------------------------------------------------------ Hover preview
 
     private void OnCardHoverStart(ClipCard card)
     {
+        if (_grid.IsScrolling) return;
         if (card.Clip.VideoTracks <= 0) return;
         _cueCard = card;
         _previewCue.Stop();
         _previewCue.Start();
     }
 
-    private void OnCardHoverEnd(ClipCard card)
+    private void OnCardHoverEnd(int index)
     {
-        if (ReferenceEquals(_cueCard, card)) { _previewCue.Stop(); _cueCard = null; }
-        if (ReferenceEquals(_previewCard, card)) StopPreview();
+        if (_cueCard != null && _cueCard.Index == index) { _previewCue.Stop(); _cueCard = null; }
+        if (_previewCard != null && _previewCard.Index == index) StopPreview();
     }
 
     private void StartPreview(ClipCard card)
     {
-        if (card.IsDisposed || card.Clip.VideoTracks <= 0) return;
+        if (card.Clip.VideoTracks <= 0) return;
         string ff = _host.FfmpegPath;
         if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff)) return;
         var source = ClipSourceResolver.Resolve(_host.Settings, card.Clip, _host.CloudIndex.BaseUrl);
@@ -947,17 +1475,14 @@ internal sealed class LibraryPage : Panel
         try
         {
             bool sound = _host.Settings.PreviewSoundEnabled;
-            // Mit Ton: ClipStudio-Master spielen ihren Mix (Spur 0), Medal-Multi-Track-Clips werden komplett gemischt.
+            // With sound: ClipStudio masters play their mix (track 0), Medal multi-track clips are mixed completely.
             List<AudioMixStem>? stems = sound ? MediaCommands.BuildPreviewStems(card.Clip, 1.0) : null;
             var p = new FfmpegMediaPlayer(ff, source.Input, 0, 384, 216, 24, loop: true, audioEnabled: sound && stems is { Count: > 0 }, card.Clip.DurationSeconds, stems, source.Headers);
-            card.Surface.Player = p;
-            card.Surface.Visible = true;
-            card.Previewing = true;
             _previewPlayer = p;
             _previewCard = card;
+            _grid.ShowPreview(card, p);
             p.Play(Math.Min(0.4, Math.Max(0, card.Clip.DurationSeconds * 0.1)));
             _previewTimer.Start();
-            card.Invalidate();
         }
         catch (Exception ex)
         {
@@ -979,32 +1504,10 @@ internal sealed class LibraryPage : Panel
         {
             try { p.Dispose(); } catch { /* ignore */ }
         }
-        if (card != null && !card.IsDisposed)
-        {
-            card.Previewing = false;
-            card.Surface.Visible = false;
-            card.Surface.Player = null;
-            card.Invalidate();
-        }
+        if (card != null && _grid != null && !_grid.IsDisposed) _grid.HidePreview();
     }
 
-    private void TogglePreviewSound()
-    {
-        _host.Settings.PreviewSoundEnabled = !_host.Settings.PreviewSoundEnabled;
-        _host.MarkSettingsDirty();
-        bool on = _host.Settings.PreviewSoundEnabled;
-        foreach (Control c in _grid.Controls) if (c is ClipCard card) card.SetPreviewSoundState(on);
-        UpdateSoundButton();
-        _host.SetToast(on ? "Preview sound ON – hover previews now play audio." : "Preview sound OFF – hover previews are muted.", on ? ToastKind.Info : ToastKind.Warning, 3);
-        if (_previewCard != null && _previewPlayer != null)
-        {
-            var card = _previewCard;
-            StopPreview();
-            StartPreview(card);
-        }
-    }
-
-    // ------------------------------------------------------------------ Aktionen
+    // ------------------------------------------------------------------ Actions
 
     private void OpenViewer(LibraryClip clip)
     {
@@ -1080,30 +1583,37 @@ internal sealed class LibraryPage : Panel
         }
     }
 
-    // ------------------------------------------------------------------ Layout / Zeichnung
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.F))
+        {
+            _searchBox.FocusInput();
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    // ------------------------------------------------------------------ Layout / painting
 
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null || _refreshButton is null || _rebuildButton is null || _soundButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
+        if (_searchBox is null || _refreshButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
             _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
-        int h = Theme.S(this, 28);
-        int searchW = Math.Min(Theme.S(this, 230), Math.Max(Theme.S(this, 150), Width / 4));
-        _searchBox.Bounds = new Rectangle(pad, top + 1, searchW, h);
-        int soundW = Theme.S(this, 172);
-        _soundButton.Bounds = new Rectangle(pad + searchW + Theme.S(this, 8), top, soundW, h);
-        int countX = _soundButton.Right + Theme.S(this, 10);
+        int h = Theme.S(this, 34);
+        int searchW = Math.Min(Theme.S(this, 360), Math.Max(Theme.S(this, 220), Width / 3));
+        _searchBox.Bounds = new Rectangle(pad, top, searchW, h);
+        int countX = _searchBox.Right + Theme.S(this, 14);
         int rx = Width - pad;
-        _rebuildButton.Bounds = new Rectangle(rx - Theme.S(this, 196), top, Theme.S(this, 196), h); rx -= Theme.S(this, 202);
-        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 108), top, Theme.S(this, 108), h); rx -= Theme.S(this, 114);
-        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), rx - countX), h);
+        _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 112), top, Theme.S(this, 112), h);
+        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), _refreshButton.Left - Theme.S(this, 10) - countX), h);
 
-        int fy = top + h + Theme.S(this, 8);
+        int fy = top + h + Theme.S(this, 12);
         int labelH = Theme.S(this, 14);
-        int fh = Theme.S(this, 27);
-        int gap = Theme.S(this, 8);
+        int fh = Theme.S(this, 30);
+        int gap = Theme.S(this, 10);
         int avail = Width - pad * 2;
         int colW = Math.Max(Theme.S(this, 90), (avail - gap * 5) / 6);
         var filters = new (DropdownBox Box, string Label)[]
@@ -1120,8 +1630,8 @@ internal sealed class LibraryPage : Panel
             x += colW + gap;
         }
 
-        int gridTop = fy + labelH + Theme.S(this, 2) + fh + Theme.S(this, 8);
-        _grid.Bounds = new Rectangle(pad, gridTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - gridTop - Theme.S(this, 8)));
+        int gridTop = fy + labelH + Theme.S(this, 2) + fh + Theme.S(this, 10);
+        _grid.Bounds = new Rectangle(pad, gridTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - gridTop - Theme.S(this, 6)));
         _emptyLabel.Bounds = _grid.Bounds;
     }
 
@@ -1144,7 +1654,6 @@ internal sealed class LibraryPage : Panel
             _previewTimer.Dispose();
             _searchDebounce.Dispose();
             _thumbGate.Dispose();
-            _tips.Dispose();
             foreach (var bmp in _thumbCache.Values) { try { bmp.Dispose(); } catch { /* ignore */ } }
             _thumbCache.Clear();
             foreach (var bmp in _retiredThumbs) { try { bmp.Dispose(); } catch { /* ignore */ } }

@@ -34,7 +34,6 @@ internal sealed class MainForm : Form
     private bool _cloudRefreshing;
     private bool _cloudWasOffline;
     private DateTime _lastRetentionUtc = DateTime.MinValue;
-    private CloudSettingsDialog? _cloudDialog;
 
     private Icon? _appIcon;
     private int _activeTab;
@@ -628,24 +627,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    internal void OpenStorageManager()
-    {
-        if (CapturePageControl != null && (CapturePageControl.IsCapturing || CapturePageControl.IsBusy))
-        {
-            SetToast("Please stop the recording before changing the storage.", ToastKind.Warning, 4);
-            return;
-        }
-        if (ImportPageControl != null && ImportPageControl.IsImporting)
-        {
-            SetToast("Please stop the import before changing the storage.", ToastKind.Warning, 4);
-            return;
-        }
-        using var dlg = new StorageManagerDialog(this);
-        if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.ResultDataDir))
-            ApplyDataDirChange(dlg.ResultDataDir!);
-    }
-
-    /// <summary>Übernimmt einen neuen Datenordner (nach Move/Wechsel im Storage-Manager): Zeiger, Library, Seiten.</summary>
+    /// <summary>Übernimmt einen neuen Datenordner (nach Move/Wechsel in den Einstellungen): Zeiger, Library, Seiten.</summary>
     internal void ApplyDataDirChange(string newDir)
     {
         try
@@ -721,8 +703,7 @@ internal sealed class MainForm : Form
             ReloadMergedUi();
             UpdateFooterCloud();
             SettingsPageControl?.RefreshCloudStatus();
-            _cloudDialog?.RefreshStatus();
-            if (manual || (ok && _cloudWasOffline))
+                if (manual || (ok && _cloudWasOffline))
                 SetToast(ok ? $"Cloud library updated ({CloudIndex.Clips.Count} clip(s))." : "Cloud refresh failed: " + err, ok ? ToastKind.Info : ToastKind.Warning, 4);
             else if (!ok && !_cloudWasOffline)
                 SetToast("Cloud not reachable – showing local + cached clips.", ToastKind.Warning, 5);
@@ -754,7 +735,6 @@ internal sealed class MainForm : Form
         LibraryPageControl?.RefreshCloudBadges();
         UpdateFooterCloud();
         SettingsPageControl?.RefreshCloudStatus();
-        _cloudDialog?.RefreshStatus();
     }
 
     private async Task HandleCloudUploadCompletedAsync(CloudUploadCompleted e)
@@ -782,7 +762,6 @@ internal sealed class MainForm : Form
     {
         await RefreshCloudAsync(false);
         ReloadMergedUi();
-        _cloudDialog?.RefreshStatus();
     }
 
     private async Task<RetentionResult> RunRetentionAsync(bool freeUpAll)
@@ -807,8 +786,7 @@ internal sealed class MainForm : Form
                 SettingsPageControl?.UpdateStorageInfo();
                 _lastFreeSpaceCheckUtc = DateTime.MinValue;
                 UpdateFreeSpace();
-                _cloudDialog?.RefreshStatus();
-                SetToast(result.ToString(), ToastKind.Info, 5);
+                        SetToast(result.ToString(), ToastKind.Info, 5);
             });
         }
         return result;
@@ -849,8 +827,7 @@ internal sealed class MainForm : Form
             ReloadMergedUi();
             UpdateFooterCloud();
             SettingsPageControl?.RefreshCloudStatus();
-            _cloudDialog?.RefreshStatus();
-        }
+            }
     }
 
     /// <summary>Recreates cloud state/queue after the data folder changed (queue/cache files live in the data folder).</summary>
@@ -868,27 +845,7 @@ internal sealed class MainForm : Form
         WireCloudQueue();
         ReloadMergedUi();
         SettingsPageControl?.RefreshCloudStatus();
-        _cloudDialog?.RefreshStatus();
         if (_formReady) StartCloudIfEnabled();
-    }
-
-    internal void OpenCloudSettings()
-    {
-        using var dlg = new CloudSettingsDialog(this);
-        _cloudDialog = dlg;
-        try { dlg.ShowDialog(this); }
-        finally
-        {
-            _cloudDialog = null;
-            try { Settings.Save(); } catch { /* ignore */ }
-            CloudApi.UpdateSettings(Settings);
-            ApplyCloudSettingsChanged();
-            if (_formReady)
-            {
-                ReloadMergedUi();
-                SettingsPageControl?.RefreshFromSettings();
-            }
-        }
     }
 
     /// <summary>Renames a clip: local replica via MKV retag, cloud copy via PATCH (queued offline; cloud-only clips are renamed via PATCH only).</summary>
@@ -932,7 +889,6 @@ internal sealed class MainForm : Form
         clip.Pinned = pinned;
         ReloadMergedUi();
         SettingsPageControl?.RefreshCloudStatus();
-        _cloudDialog?.RefreshStatus();
         SetToast(pinned ? "Pinned – this clip stays on this PC." : "Unpinned – the retention policy applies again.", ToastKind.Info, 3);
     }
 
@@ -960,8 +916,7 @@ internal sealed class MainForm : Form
             SettingsPageControl?.UpdateStorageInfo();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
-            _cloudDialog?.RefreshStatus();
-            SetToast("Saved to this PC and pinned: " + ClipTitles.DisplayTitle(probed), ToastKind.Info, 4);
+                SetToast("Saved to this PC and pinned: " + ClipTitles.DisplayTitle(probed), ToastKind.Info, 4);
             return true;
         }
         catch (Exception ex)
@@ -1007,8 +962,7 @@ internal sealed class MainForm : Form
             await RefreshCloudAsync(false);
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
-            _cloudDialog?.RefreshStatus();
-            return true;
+                return true;
         }
         catch (Exception ex)
         {

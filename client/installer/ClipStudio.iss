@@ -1,4 +1,4 @@
-; ClipStudio – Inno Setup installer script (English)
+﻿; ClipStudio – Inno Setup installer script (English)
 ; Build steps:
 ;   1. Publish the app (from the repository root):  dotnet publish client\src\ClipStudio.App\ClipStudio.App.csproj -c Release -r win-x64 --self-contained true ^
 ;        -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=false ^
@@ -8,7 +8,7 @@
 ; cache, logs, config) is chosen on first start in the setup assistant and is never touched by the uninstaller.
 
 #define AppName "ClipStudio"
-#define AppVersion "2.2.0"
+#define AppVersion "2.3.0"
 #define AppPublisher "BenGhosti"
 #define AppCopyright "Copyright (c) 2026 BenGhosti"
 #define AppExeName "ClipStudio.exe"
@@ -37,7 +37,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0.19041
-VersionInfoVersion=2.2.0.0
+VersionInfoVersion=2.3.0.0
 VersionInfoProductName={#AppName}
 VersionInfoDescription=ClipStudio setup
 VersionInfoCompany={#AppPublisher}

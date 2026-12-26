@@ -88,6 +88,7 @@ internal sealed class ClipViewerForm : Form
     private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
 
     private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended;
+    private bool _showFolderButton, _showPinButton, _showDeleteButton;
     private string? _lastExportPath;
     private DateTime _lastUiUpdate = DateTime.MinValue;
     private int _selectedVideoTrack;
@@ -312,9 +313,12 @@ internal sealed class ClipViewerForm : Form
         string presence = _host.Settings.Cloud.Enabled ? "  ·  " + CloudLibraryState.DescribePresence(_clip) : string.Empty;
         _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip) + presence;
         Text = "ClipStudio – " + ClipTitles.DisplayTitle(_clip);
-        _folderButton.Visible = _clip.IsLocal;
-        _deleteButton.Visible = _clip.IsLocal || _clip.IsCloud;
-        _pinButton.Visible = _clip.IsLocal || _clip.IsCloudOnly;
+        _showFolderButton = _clip.IsLocal;
+        _showDeleteButton = _clip.IsLocal || _clip.IsCloud;
+        _showPinButton = _clip.IsLocal || _clip.IsCloudOnly;
+        _folderButton.Visible = _showFolderButton;
+        _deleteButton.Visible = _showDeleteButton;
+        _pinButton.Visible = _showPinButton;
         _pinButton.Text = _clip.Pinned ? "Pinned" : (_clip.IsCloudOnly ? "Save to PC" : "Pin");
         _pinButton.ForegroundOverride = _clip.Pinned ? Theme.Accent : null;
         _tips.SetToolTip(_pinButton, _clip.IsCloudOnly ? "Save to this PC (download from cloud and pin)" : "Pin: keep on this PC (never evicted by the local retention policy)");
@@ -483,15 +487,18 @@ internal sealed class ClipViewerForm : Form
         int top = Theme.S(this, 10);
         int btnH = Theme.S(this, 32);
         int bx = ClientSize.Width - pad;
-        void PlaceTop(FlatButton b, int w)
+        void PlaceTop(FlatButton b, bool shown, int w)
         {
-            if (!b.Visible) return;
+            // Control.Visible is false while the form itself is still hidden (e.g. during OnHandleCreated), so use our
+            // own logical visibility flags – otherwise buttons would keep their default bounds at (0, 0).
+            b.Visible = shown;
+            if (!shown) return;
             b.Bounds = new Rectangle(bx - w, top, w, btnH);
             bx -= w + Theme.S(this, 6);
         }
-        PlaceTop(_folderButton, Theme.S(this, 114));
-        PlaceTop(_deleteButton, Theme.S(this, 42));
-        PlaceTop(_pinButton, Theme.S(this, 108));
+        PlaceTop(_folderButton, _showFolderButton, Theme.S(this, 114));
+        PlaceTop(_deleteButton, _showDeleteButton, Theme.S(this, 42));
+        PlaceTop(_pinButton, _showPinButton, Theme.S(this, 108));
         int titleMax = Math.Max(Theme.S(this, 80), bx - pad - Theme.S(this, 42));
         int titleW = Math.Min(titleMax, Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + Theme.S(this, 16)));
         // +14 logisch: Label-Innenabstand, damit der Titel nicht abgeschnitten wird ("Untit...")
