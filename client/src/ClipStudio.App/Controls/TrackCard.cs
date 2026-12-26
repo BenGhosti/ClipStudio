@@ -21,6 +21,7 @@ internal sealed class TrackCard : RoundedPanel
     private float _level;
     private float _peakHold;
     private DateTime _peakHoldAt = DateTime.MinValue;
+    private bool _showMeter;
 
     public event EventHandler? EnabledChangedByUser;
     public event EventHandler? GainChanged;
@@ -115,6 +116,15 @@ internal sealed class TrackCard : RoundedPanel
         UpdateEnabledVisuals();
     }
 
+    /// <summary>Shows the live level meter bar at the card bottom only while capture is running (hidden when idle).</summary>
+    public void SetMeterVisible(bool visible)
+    {
+        if (_showMeter == visible) return;
+        _showMeter = visible;
+        if (!visible) { _level = 0f; _peakHold = 0f; }
+        Invalidate();
+    }
+
     private void UpdateEnabledVisuals()
     {
         bool en = _toggle.Checked;
@@ -180,7 +190,7 @@ internal sealed class TrackCard : RoundedPanel
             _dropdown.Bounds = new Rectangle(Theme.S(this, 54), Theme.S(this, 37), w, Theme.S(this, 27));
         }
 
-        int sliderW = Math.Max(Theme.S(this, 60), Width - Theme.S(this, 54) - Theme.S(this, 62) - pad);
+        int sliderW = Math.Max(Theme.S(this, 60), Width - Theme.S(this, 54) - Theme.S(this, 52) - pad);
         _slider.Bounds = new Rectangle(Theme.S(this, 54), Theme.S(this, 68), sliderW, Theme.S(this, 22));
     }
 
@@ -233,16 +243,16 @@ internal sealed class TrackCard : RoundedPanel
         }
 
         // Prozentwert
-        string percent = _slider.Value + " %";
-        var pctRect = new Rectangle(Width - pad - Theme.S(this, 52), Theme.S(this, 68), Theme.S(this, 52), Theme.S(this, 22));
+        string percent = _slider.Value + "%";
+        var pctRect = new Rectangle(Width - pad - Theme.S(this, 46), Theme.S(this, 68), Theme.S(this, 46), Theme.S(this, 22));
         TextRenderer.DrawText(g, percent, Theme.FontLabel, pctRect, en ? Theme.TextMuted : Theme.TextDim, Theme.RightCenter);
 
-        // VU-Balken
+        // Live-Pegelbalken nur während der Aufnahme (im Idle-Zustand kein leerer Balken am Kartenboden)
         int left = Theme.S(this, 54);
         int right = Width - pad;
-        int barY = Height - Theme.S(this, 9);
-        int barH = Math.Max(3, Theme.S(this, 4));
-        if (right - left > 10)
+        int barY = Height - Theme.S(this, 7);
+        int barH = Math.Max(3, Theme.S(this, 3));
+        if (_showMeter && right - left > 10)
         {
             var barRect = new RectangleF(left, barY, right - left, barH);
             Theme.FillRound(g, en ? Theme.Input : Theme.Blend(Theme.Input, Theme.Card, 0.35f), barRect, barH / 2f);

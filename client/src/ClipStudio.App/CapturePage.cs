@@ -412,8 +412,13 @@ internal sealed class CapturePage : Panel
     {
         if (IsDisposed) return;
         var meters = _host.Engine.ConsumeMeters();
-        for (int t = 0; t < 3; t++) _audioCards[t].SetMeter(_isCapturing && _uiState == CaptureUiState.Capturing ? meters.MeterPeak[t] : 0f);
-        if (_isCapturing && _uiState == CaptureUiState.Capturing)
+        bool showMeters = _isCapturing && _uiState == CaptureUiState.Capturing;
+        for (int t = 0; t < 3; t++)
+        {
+            _audioCards[t].SetMeterVisible(showMeters);
+            _audioCards[t].SetMeter(showMeters ? meters.MeterPeak[t] : 0f);
+        }
+        if (showMeters)
         {
             _captureCard.Waveform.AddColumn(meters.WavePeak[0], meters.WavePeak[1], meters.WavePeak[2]);
             var live = _host.Engine.GetLiveStatus();
