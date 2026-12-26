@@ -7,7 +7,7 @@ namespace ClipStudio.App;
 internal sealed class CapturePage : Panel
 {
     private readonly MainForm _host;
-    private readonly TrackCard[] _audioCards = new TrackCard[3];
+    private readonly TrackCard[] _audioCards = new TrackCard[AudioConst.SourceTrackCount];
     private readonly VideoSourceCard _videoCard;
     private readonly CaptureCard _captureCard;
     private readonly QualityCard _qualityCard;
@@ -32,8 +32,9 @@ internal sealed class CapturePage : Panel
 
         _audioCards[(int)TrackKind.Mic] = new TrackCard(TrackKind.Mic);
         _audioCards[(int)TrackKind.Discord] = new TrackCard(TrackKind.Discord);
+        _audioCards[(int)TrackKind.Spotify] = new TrackCard(TrackKind.Spotify);
         _audioCards[(int)TrackKind.Pc] = new TrackCard(TrackKind.Pc);
-        foreach (var c in _audioCards) { c.Height = Theme.S(this, 96); Controls.Add(c); }
+        foreach (var c in _audioCards) { c.Height = Theme.S(this, 94); Controls.Add(c); }
 
         _videoCard = new VideoSourceCard();
         Controls.Add(_videoCard);
@@ -46,6 +47,7 @@ internal sealed class CapturePage : Panel
 
         WireAudioCard(_audioCards[(int)TrackKind.Mic]);
         WireAudioCard(_audioCards[(int)TrackKind.Discord]);
+        WireAudioCard(_audioCards[(int)TrackKind.Spotify]);
         WireAudioCard(_audioCards[(int)TrackKind.Pc]);
 
         _videoCard.Changed += (_, _) =>
@@ -118,6 +120,7 @@ internal sealed class CapturePage : Panel
         var s = _host.Settings;
         var mic = _audioCards[(int)TrackKind.Mic];
         var discord = _audioCards[(int)TrackKind.Discord];
+        var spotify = _audioCards[(int)TrackKind.Spotify];
         var pc = _audioCards[(int)TrackKind.Pc];
 
         var labels = new List<string>();
@@ -138,7 +141,9 @@ internal sealed class CapturePage : Panel
         mic.InitializeState(s.MicEnabled && _micDevices.Count > 0, s.MicGain);
         discord.SetInfo("Searching …", Theme.TextMuted, false);
         discord.InitializeState(s.DiscordEnabled, s.DiscordGain);
-        pc.SetInfo("All other apps & system sounds", Theme.TextMuted, false);
+        spotify.SetInfo("Searching …", Theme.TextMuted, false);
+        spotify.InitializeState(s.SpotifyEnabled, s.SpotifyGain);
+        pc.SetInfo("All other apps & system sounds (without Discord/Spotify)", Theme.TextMuted, false);
         pc.InitializeState(s.PcEnabled, s.PcGain);
 
         // Video/Monitore: gespeicherte Indizes auf vorhandene Monitore filtern
@@ -194,14 +199,24 @@ internal sealed class CapturePage : Panel
         else card.SetInfo("Not running – track stays silent", Theme.Amber, true, Theme.Amber);
     }
 
+    public void UpdateSpotifyInfo(DiscordProcessInfo? info, bool switching = false)
+    {
+        var card = _audioCards[(int)TrackKind.Spotify];
+        if (switching) card.SetInfo("Connecting to Spotify …", Theme.Amber, true, Theme.Amber);
+        else if (info != null) card.SetInfo($"Detected · {info.DisplayName}.exe · PID {info.Pid}", Theme.TextMuted, true, Theme.Green);
+        else card.SetInfo("Not running – track stays silent", Theme.Amber, true, Theme.Amber);
+    }
+
     private void ApplyGains()
     {
         var mic = _audioCards[(int)TrackKind.Mic];
         var discord = _audioCards[(int)TrackKind.Discord];
+        var spotify = _audioCards[(int)TrackKind.Spotify];
         var pc = _audioCards[(int)TrackKind.Pc];
         _host.Engine.SetGains(
             mic.IsTrackEnabled ? mic.GainPercent / 100f : 0f,
             discord.IsTrackEnabled ? discord.GainPercent / 100f : 0f,
+            spotify.IsTrackEnabled ? spotify.GainPercent / 100f : 0f,
             pc.IsTrackEnabled ? pc.GainPercent / 100f : 0f);
     }
 
@@ -211,12 +226,15 @@ internal sealed class CapturePage : Panel
         var s = _host.Settings;
         var mic = _audioCards[(int)TrackKind.Mic];
         var discord = _audioCards[(int)TrackKind.Discord];
+        var spotify = _audioCards[(int)TrackKind.Spotify];
         var pc = _audioCards[(int)TrackKind.Pc];
         s.MicEnabled = mic.IsTrackEnabled;
         s.DiscordEnabled = discord.IsTrackEnabled;
+        s.SpotifyEnabled = spotify.IsTrackEnabled;
         s.PcEnabled = pc.IsTrackEnabled;
         s.MicGain = mic.GainPercent;
         s.DiscordGain = discord.GainPercent;
+        s.SpotifyGain = spotify.GainPercent;
         s.PcGain = pc.GainPercent;
         int mi = mic.SelectedDeviceIndex;
         if (_micDevices.Count > 0 && mi >= 0 && mi < _micDevices.Count) s.MicDeviceId = _micDevices[mi].Id;
@@ -267,11 +285,12 @@ internal sealed class CapturePage : Panel
         var s = _host.Settings;
         var mic = _audioCards[(int)TrackKind.Mic];
         var discord = _audioCards[(int)TrackKind.Discord];
+        var spotify = _audioCards[(int)TrackKind.Spotify];
         var pc = _audioCards[(int)TrackKind.Pc];
         bool videoOn = _videoCard.VideoEnabled;
         var selectedMonitors = _videoCard.GetSelectedMonitors();
 
-        if (!mic.IsTrackEnabled && !discord.IsTrackEnabled && !pc.IsTrackEnabled && !videoOn)
+        if (!mic.IsTrackEnabled && !discord.IsTrackEnabled && !spotify.IsTrackEnabled && !pc.IsTrackEnabled && !videoOn)
         {
             _host.SetToast("Please enable at least one audio or video source.", ToastKind.Warning, 4);
             return;
@@ -299,8 +318,10 @@ internal sealed class CapturePage : Panel
         {
             MicEnabled = mic.IsTrackEnabled,
             DiscordEnabled = discord.IsTrackEnabled,
+            SpotifyEnabled = spotify.IsTrackEnabled,
             PcEnabled = pc.IsTrackEnabled,
             MicNoiseGate = _host.Settings.MicNoiseGateEnabled,
+            MicNoiseGateThresholdDb = _host.Settings.MicNoiseGateThresholdDb,
             MicDeviceId = micId,
             ClipLengthFrames = clipFrames
         };
@@ -412,18 +433,30 @@ internal sealed class CapturePage : Panel
     private void OnTick(object? sender, EventArgs e)
     {
         if (IsDisposed) return;
+        // While another tab is open and nothing is recording there is nothing to animate or consume.
+        if (!Visible && !_isCapturing) return;
         var meters = _host.Engine.ConsumeMeters();
         bool showMeters = _isCapturing && _uiState == CaptureUiState.Capturing;
-        for (int t = 0; t < 3; t++)
+        for (int t = 0; t < _audioCards.Length; t++)
         {
             _audioCards[t].SetMeterVisible(showMeters);
             _audioCards[t].SetMeter(showMeters ? meters.MeterPeak[t] : 0f);
         }
         if (showMeters)
         {
-            _captureCard.Waveform.AddColumn(meters.WavePeak[0], meters.WavePeak[1], meters.WavePeak[2]);
+            _captureCard.Waveform.AddColumn(meters.WavePeak[0], meters.WavePeak[1], meters.WavePeak[2], meters.WavePeak[3]);
             var live = _host.Engine.GetLiveStatus();
             if (live.IsRunning) _captureCard.UpdateLive(live);
+        }
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED – flicker-free child controls
+            return cp;
         }
     }
 
@@ -433,17 +466,17 @@ internal sealed class CapturePage : Panel
         // Während des Konstruktors löst Controls.Add bereits Layout aus, bevor alle Karten existieren.
         if (_videoCard is null || _captureCard is null || _qualityCard is null) return;
         int pad = Theme.S(this, 16);
-        int top = Theme.S(this, 4);
+        int top = Theme.S(this, 2);
         int leftW = Theme.S(this, 384);
         int gap = Theme.S(this, 14);
-        int cardH = Theme.S(this, 96), cardGap = Theme.S(this, 6);
-        for (int i = 0; i < 3; i++)
+        int cardH = Theme.S(this, 94), cardGap = Theme.S(this, 5);
+        for (int i = 0; i < _audioCards.Length; i++)
         {
             _audioCards[i].Bounds = new Rectangle(pad, top + i * (cardH + cardGap), leftW, cardH);
         }
-        int videoY = top + 3 * cardH + 2 * cardGap + Theme.S(this, 8);
+        int videoY = top + _audioCards.Length * cardH + (_audioCards.Length - 1) * cardGap + Theme.S(this, 6);
         int bottom = Height - Theme.S(this, 4);
-        _videoCard.Bounds = new Rectangle(pad, videoY, leftW, Math.Max(Theme.S(this, 160), bottom - videoY));
+        _videoCard.Bounds = new Rectangle(pad, videoY, leftW, Math.Max(Theme.S(this, 128), bottom - videoY));
 
         int rx = pad + leftW + gap;
         int rw = Math.Max(Theme.S(this, 420), Width - pad - rx);

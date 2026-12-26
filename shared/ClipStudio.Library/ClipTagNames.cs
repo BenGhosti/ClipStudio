@@ -20,6 +20,9 @@ public static class ClipTagNames
     public const string Audio = "CLIPSTUDIO_AUDIO";
     public const string AudioTracks = "CLIPSTUDIO_AUDIO_TRACKS";
     public const string AudioBitrate = "CLIPSTUDIO_AUDIO_BITRATE";
+    public const string Category = "CLIPSTUDIO_CATEGORY";
+    public const string Tags = "CLIPSTUDIO_TAGS";
+    public const string Hidden = "CLIPSTUDIO_HIDDEN";
     public const string MedalSourceId = "MEDAL_SOURCE_ID";
     public const string MedalOriginalFileName = "MEDAL_ORIGINAL_FILENAME";
     public const string MedalOriginalPath = "MEDAL_ORIGINAL_PATH";

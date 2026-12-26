@@ -43,6 +43,7 @@ internal sealed class MainForm : Form
     private float _pulsePhase;
     private bool _monitorBusy;
     private bool _discordSwitching;
+    private bool _spotifySwitching;
     private bool _hotkeyRegistered;
     private uint _registeredMods;
     private uint _registeredKey;
@@ -197,6 +198,7 @@ internal sealed class MainForm : Form
         _formReady = true;
         LayoutUi();
         CapturePageControl.UpdateDiscordInfo(ProcessDetector.FindDiscord());
+        CapturePageControl.UpdateSpotifyInfo(ProcessDetector.FindSpotify());
         UpdateFreeSpace();
         if (_hotkeyInitialFailed)
         {
@@ -665,8 +667,10 @@ internal sealed class MainForm : Form
         try
         {
             var info = ProcessDetector.FindDiscord();
+            var spotify = ProcessDetector.FindSpotify();
             if (IsDisposed || !IsHandleCreated) return;
             if (!_discordSwitching) CapturePageControl?.UpdateDiscordInfo(info, false);
+            if (!_spotifySwitching) CapturePageControl?.UpdateSpotifyInfo(spotify, false);
 
             bool capturing = CapturePageControl != null && CapturePageControl.IsCapturing;
             if (capturing && !_discordSwitching)
@@ -695,10 +699,36 @@ internal sealed class MainForm : Form
                     if (!IsDisposed) CapturePageControl?.UpdateDiscordInfo(ProcessDetector.FindDiscord(), false);
                 }
             }
+            if (capturing && !_spotifySwitching)
+            {
+                int? currentPid = Engine.SpotifyPid;
+                if ((spotify?.Pid) != currentPid)
+                {
+                    _spotifySwitching = true;
+                    CapturePageControl?.UpdateSpotifyInfo(spotify, true);
+                    try
+                    {
+                        bool ok = await Engine.SwitchSpotifyTargetAsync(spotify);
+                        if (ok && !IsDisposed)
+                        {
+                            SetToast(spotify != null
+                                ? $"Spotify connected ({spotify.DisplayName}.exe, PID {spotify.Pid})."
+                                : "Spotify closed – the Spotify track stays silent.", ToastKind.Info, 4);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Error("Switching the Spotify source failed", ex);
+                        SetToast("Spotify source could not be updated.", ToastKind.Warning, 5);
+                    }
+                    finally { _spotifySwitching = false; }
+                    if (!IsDisposed) CapturePageControl?.UpdateSpotifyInfo(ProcessDetector.FindSpotify(), false);
+                }
+            }
         }
         catch (Exception ex)
         {
-            Log.Warn("Discord monitoring failed", ex);
+            Log.Warn("Process monitoring failed", ex);
         }
         finally
         {
@@ -1063,23 +1093,7 @@ internal sealed class MainForm : Form
         CloudQueue.Start();
     }
 
-    internal async Task TogglePinAsync(LibraryClip clip)
-    {
-        if (clip.IsCloudOnly)
-        {
-            await DownloadCloudClipAsync(clip);
-            return;
-        }
-        if (!clip.IsLocal) return;
-        bool pinned = !clip.Pinned;
-        Library.SetPinned(clip.Id, pinned);
-        clip.Pinned = pinned;
-        ReloadMergedUi();
-        SettingsPageControl?.RefreshCloudStatus();
-        SetToast(pinned ? "Pinned – this clip stays on this PC." : "Unpinned – the retention policy applies again.", ToastKind.Info, 3);
-    }
-
-    /// <summary>Downloads a cloud-only clip to this PC (verified stream), stores it in the local library and pins it.</summary>
+    /// <summary>Downloads a cloud-only clip to this PC (verified stream) and stores it in the local library.</summary>
     internal async Task<bool> DownloadCloudClipAsync(LibraryClip clip)
     {
         if (!clip.IsCloud || !Settings.Cloud.Enabled || !Settings.Cloud.IsConfigured)
@@ -1098,12 +1112,11 @@ internal sealed class MainForm : Form
             File.Move(tmp, target, overwrite: true);
             var probed = await Library.ProbeFileAsync(target);
             if (probed == null) throw new InvalidOperationException("The downloaded clip could not be read.");
-            Library.SetPinned(clip.Id, true);
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
             UpdateFreeSpace();
-                SetToast("Saved to this PC and pinned: " + ClipTitles.DisplayTitle(probed), ToastKind.Info, 4);
+            SetToast("Saved to this PC: " + ClipTitles.DisplayTitle(probed), ToastKind.Info, 4);
             return true;
         }
         catch (Exception ex)

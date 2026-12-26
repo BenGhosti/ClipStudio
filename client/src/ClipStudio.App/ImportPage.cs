@@ -102,6 +102,16 @@ internal sealed class ImportPage : Panel
         RecomputeAssessment();
     }
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED – flicker-free cards and log box
+            return cp;
+        }
+    }
+
     public bool IsImporting => _importing;
 
     /// <summary>Bricht einen laufenden Import ab (z. B. beim Schließen der App) – FFmpeg wird sofort beendet.</summary>

@@ -58,7 +58,7 @@ public static class QualityAdvisor
     }
 
     public static QualityAssessment Evaluate(VideoCodecKind codec, int width, int height, int fps, double videoBitrateMbps,
-        int audioBitrateKbps = 128, AudioCodecKind audioCodec = AudioCodecKind.Opus, int clipLengthSeconds = 300, int videoTrackCount = 1)
+        int audioBitrateKbps = 128, AudioCodecKind audioCodec = AudioCodecKind.Opus, int clipLengthSeconds = 300, int videoTrackCount = 1, bool includeVideoRam = true)
     {
         width = Math.Max(2, width);
         height = Math.Max(2, height);
@@ -95,11 +95,22 @@ public static class QualityAdvisor
             text = "Reasonable – good quality at a sensible size";
         }
 
-        double audioTotalMbps = audioCodec == AudioCodecKind.Flac ? 1.5 : audioBitrateKbps * 4 / 1000.0; // 4 Audiospuren
+        double audioTotalMbps = audioCodec == AudioCodecKind.Flac ? 1.9 : audioBitrateKbps * 5 / 1000.0; // 5 Audiospuren
         double total = videoBitrateMbps + audioTotalMbps;
         double gbPerMin = total * 60.0 / 8.0 / 1024.0;
-        double ramMb = (videoBitrateMbps * clipLengthSeconds / 8.0) * Math.Max(1, videoTrackCount) * 1.08 + 25;
-        if (audioCodec != AudioCodecKind.Flac) ramMb += 25;
+
+        // Realistic RAM footprint: every audio source is buffered as raw float32 stereo (48 kHz) in RAM for the whole
+        // clip length, the video GOP ring keeps the encoded stream (+ TS packetization overhead), and the process
+        // (UI, .NET, FFmpeg encoders/decoders, GPU staging) adds a fixed working-set overhead.
+        double seconds = Math.Max(1, clipLengthSeconds);
+        double audioRamMb = seconds * AudioConst.SampleRate * AudioConst.Channels * 4.0 * AudioConst.SourceTrackCount / (1024.0 * 1024.0);
+        double perVideoTrackMb = includeVideoRam
+            ? videoBitrateMbps * 1_000_000.0 * seconds / 8.0 / (1024.0 * 1024.0) * 1.12
+            : 0;
+        double videoRamMb = perVideoTrackMb * Math.Max(0, videoTrackCount);
+        double overheadMb = 300 + (includeVideoRam ? Math.Max(0, videoTrackCount - 1) * 80 : 0);
+        double bufferMb = audioRamMb + videoRamMb;
+        double ramMb = bufferMb + overheadMb;
 
         return new QualityAssessment
         {
@@ -108,7 +119,11 @@ public static class QualityAdvisor
             VideoBitrateMbps = videoBitrateMbps,
             TotalBitrateMbps = total,
             GbPerMinute = gbPerMin,
-            EstimatedRamMb = ramMb
+            EstimatedRamMb = ramMb,
+            BufferRamMb = bufferMb,
+            AudioRamMb = audioRamMb,
+            VideoRamMb = videoRamMb,
+            AppOverheadMb = overheadMb
         };
     }
 

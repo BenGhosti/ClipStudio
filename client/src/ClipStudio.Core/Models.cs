@@ -4,7 +4,8 @@ public enum TrackKind
 {
     Mic = 0,
     Discord = 1,
-    Pc = 2
+    Spotify = 2,
+    Pc = 3
 }
 
 public static class AudioConst
@@ -18,9 +19,10 @@ public static class AudioConst
     /// <summary>Kürzeste Länge, die als eigener Clip gespeichert wird (0,5 Sekunden).</summary>
     public const long MinClipFrames = 24000;
 
-    public static readonly string[] TrackDisplayNames = ["Microphone", "Discord", "PC Audio"];
-    public static readonly string[] AudioTrackTitles = ["Mix", "Microphone", "Discord", "PC Audio"];
-    public static readonly string[] StemFileNames = ["mikrofon.wav", "discord.wav", "pc-audio.wav"];
+    public const int SourceTrackCount = 4;
+    public static readonly string[] TrackDisplayNames = ["Microphone", "Discord", "Spotify", "PC Audio"];
+    public static readonly string[] AudioTrackTitles = ["Mix", "Microphone", "Discord", "Spotify", "PC Audio"];
+    public static readonly string[] StemFileNames = ["mikrofon.wav", "discord.wav", "spotify.wav", "pc-audio.wav"];
 }
 
 public sealed class CaptureOptions
@@ -29,14 +31,19 @@ public sealed class CaptureOptions
     public string? MicDeviceId { get; set; }
     public bool MicEnabled { get; set; } = true;
     public bool DiscordEnabled { get; set; } = true;
+    public bool SpotifyEnabled { get; set; } = true;
     public bool PcEnabled { get; set; } = true;
     public bool MicNoiseGate { get; set; } = false;
+    /// <summary>Noise gate threshold in dBFS (-70..-5); the gate closes 10 dB below this value.</summary>
+    public int MicNoiseGateThresholdDb { get; set; } = -42;
 
     /// <summary>Länge eines Clips in Frames bei 48 kHz. Standard: 5 Minuten.</summary>
     public long ClipLengthFrames { get; set; } = 5 * AudioConst.FramesPerMinute;
 
     /// <summary>Nur für Tests: Name des Prozesses, der als "Discord" behandelt wird.</summary>
     public string? ProcessNameOverride { get; set; }
+    /// <summary>Nur für Tests: Name des Prozesses, der als "Spotify" behandelt wird.</summary>
+    public string? SpotifyProcessNameOverride { get; set; }
 }
 
 public sealed class OutputOptions
@@ -83,6 +90,7 @@ public sealed class LiveStatus
     public int CompletedClips { get; init; }
     public int PendingFinalizations { get; init; }
     public int? DiscordPid { get; init; }
+    public int? SpotifyPid { get; init; }
     public long RamBytes { get; init; }
     public int VideoTrackCount { get; init; }
 }

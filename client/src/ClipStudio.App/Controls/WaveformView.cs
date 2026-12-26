@@ -1,12 +1,14 @@
 using System.Drawing.Drawing2D;
+using ClipStudio.Core;
 
 namespace ClipStudio.App.Controls;
 
 internal sealed class WaveformView : Control
 {
     private const int ColumnCount = 300;
-    private readonly float[][] _columns = [new float[ColumnCount], new float[ColumnCount], new float[ColumnCount]];
-    private readonly float[] _smooth = new float[3];
+    private const int TrackCount = AudioConst.SourceTrackCount;
+    private readonly float[][] _columns = [.. Enumerable.Range(0, TrackCount).Select(_ => new float[ColumnCount])];
+    private readonly float[] _smooth = new float[TrackCount];
     private int _head;
     private bool _hasData;
     private bool _active;
@@ -20,7 +22,7 @@ internal sealed class WaveformView : Control
 
     public void BeginRecording()
     {
-        for (int t = 0; t < 3; t++)
+        for (int t = 0; t < TrackCount; t++)
         {
             Array.Clear(_columns[t]);
             _smooth[t] = 0f;
@@ -37,10 +39,10 @@ internal sealed class WaveformView : Control
         Invalidate();
     }
 
-    public void AddColumn(float micPeak, float discordPeak, float pcPeak)
+    public void AddColumn(float micPeak, float discordPeak, float spotifyPeak, float pcPeak)
     {
-        Span<float> peaks = [micPeak, discordPeak, pcPeak];
-        for (int t = 0; t < 3; t++)
+        Span<float> peaks = [micPeak, discordPeak, spotifyPeak, pcPeak];
+        for (int t = 0; t < TrackCount; t++)
         {
             float target = Math.Clamp(peaks[t], 0f, 1.5f);
             float s = _smooth[t];
@@ -91,17 +93,17 @@ internal sealed class WaveformView : Control
         int padTop = Theme.S(this, 5);
         int padBottom = Theme.S(this, 5);
         int labelW = Theme.S(this, 64);
-        float laneH = (Height - padTop - padBottom) / 3f;
+        float laneH = (Height - padTop - padBottom) / (float)TrackCount;
         float waveLeft = padL + labelW + Theme.S(this, 8);
         float waveRight = Width - padR;
         float waveW = Math.Max(10f, waveRight - waveLeft);
         float step = waveW / (ColumnCount - 1);
         float lineW = Math.Max(1.25f, Theme.F(this, 1.45f));
-        string[] labels = ["Mic", "Discord", "PC"];
+        string[] labels = ["Mic", "Discord", "Spotify", "PC"];
 
         g.SmoothingMode = SmoothingMode.None;
 
-        for (int t = 0; t < 3; t++)
+        for (int t = 0; t < TrackCount; t++)
         {
             float laneTop = padTop + t * laneH;
             float centerY = laneTop + laneH / 2f;
@@ -152,6 +154,6 @@ internal sealed class WaveformView : Control
         var titleRect = new Rectangle(0, Height / 2 - Theme.S(this, 17), Width, Theme.S(this, 18));
         var subRect = new Rectangle(0, Height / 2 + Theme.S(this, 2), Width, Theme.S(this, 16));
         TextRenderer.DrawText(g, "Live waveform", Theme.FontLabel, titleRect, Theme.TextMuted, Theme.CenterCenter);
-        TextRenderer.DrawText(g, "Microphone, Discord and PC Audio appear while recording", Theme.FontTiny, subRect, Theme.TextDim, Theme.CenterEllipsis);
+        TextRenderer.DrawText(g, "Microphone, Discord, Spotify and PC Audio appear while recording", Theme.FontTiny, subRect, Theme.TextDim, Theme.CenterEllipsis);
     }
 }

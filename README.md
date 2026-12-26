@@ -9,7 +9,7 @@
 ## Why ClipStudio?
 
 - **Instant replay like Medal – but it is yours.** The clip buffer lives only in RAM; nothing is written to your SSD until you press the hotkey. No account, no subscription, no telemetry, no forced cloud.
-- **Multi-track recordings, not flat screen captures.** Microphone, Discord and PC audio are saved as separate stems (+ a Mix track) in one MKV; multiple monitors become separate video tracks.
+- **Multi-track recordings, not flat screen captures.** Microphone, Discord, Spotify and PC audio (all other apps & system sounds) are saved as separate stems (+ a Mix track) in one MKV; multiple monitors become separate video tracks.
 - **Studio tools built in.** Play back, remix (mute / 0–200 % gain per track) and export straight from the app – no external editor needed.
 - **A library that is just files.** One flat folder of master MKVs with all metadata embedded as Matroska tags. `library.db` is only a rebuildable cache – copy, move or rename the files freely and ClipStudio rebuilds the index.
 - **Real Medal import.** Brings over Medal clips including all audio tracks and custom clip names (read from Medal v4's own database), remuxed or compressed with hardware encoders, duplicate-free.
@@ -21,9 +21,10 @@
 ### 🎬 Instant replay & recording
 - **Clip Buffer** (default off): continuously keeps the last X minutes of audio and video in RAM; press **F9** (or your custom hotkey) to save a clip – the buffer keeps running.
 - **Continuous Recording**: records the whole session and writes exactly one master MKV when you stop (F9 is disabled while recording).
-- **Audio**: Microphone (selectable device), Discord (auto-detected, even when it starts later) and PC Audio – always 4 tracks: `Mix`, `Microphone`, `Discord`, `PC Audio`. Codecs: Opus (default), AAC, FLAC.
+- **Audio**: Microphone (selectable device), Discord (auto-detected, even when it starts later), **Spotify** (own process-loopback stem, auto-detected) and **PC Audio** (all other apps & system sounds; Spotify/Discord are not duplicated in it) – always 5 tracks: `Mix`, `Microphone`, `Discord`, `Spotify`, `PC Audio`. Codecs: Opus (default), AAC, FLAC.
+- **Microphone noise gate**: optional gate with an adjustable threshold in dBFS (−70 to −5 dB; opens above the threshold, closes 10 dB below), plus **Live test** (level meter with threshold/peak markers) and **Clap test** (3-second peak measurement) in Settings → Preview & Microphone.
 - **Video**: primary monitor by default; multiple monitors become separate video tracks in the same MKV. H.264, HEVC, AV1; 30 or 60 fps; hardware encoders (AMF / NVENC / QSV) or software x264 / x265 / SVT-AV1. Low-latency encoder settings and a capture-time anchor (FFmpeg `showinfo` on frame 0) keep audio and video in sync in the recorded MKV.
-- **Quality advisor**: presets *Space-saving*, *Balanced*, *High quality*, *Custom* with a red/yellow/green traffic light, GB/min and expected RAM buffer size.
+- **Quality advisor**: presets *Space-saving*, *Balanced*, *High quality*, *Custom* with a red/yellow/green traffic light, GB/min and a realistic RAM estimate (5 raw float32 audio tracks + video GOP ring + app/encoder overhead).
 
 ### 🎥 Viewer, mixer & export
 ![ClipStudio Viewer – playback, multi-track audio mixer and export panel](docs/screenshots/viewer.png)
@@ -32,15 +33,15 @@
 - **Audio mixer**: per-track on/off and 0–200 % gain, applied live to playback and to the export. For Medal multi-track imports the `All Audio` mix track is skipped when real stems exist, so muting/gain is immediately audible.
 - **Trim / cutter** (filmstrip editor in the viewer, below playback): a **filmstrip timeline** with generated thumbnails, a playhead and **two draggable handles** – pull the handles to cut the start/end (the range outside is dimmed, the selected area outlined), click or drag on the strip to scrub. The **Start / End** fields (`m:ss.f` or seconds) stay in sync and can be filled from the current playback position with **Start = here** / **End = here**. **Trim & overwrite** cuts the clip frame-accurately (H.264/AAC re-encode, all audio/video tracks and Matroska tags kept) and the **original MKV is overwritten** in place after verification; duration, library index, thumbnail and the cloud copy (re-upload) follow automatically. The viewer waits until trimming has finished (no closing/exporting during the encode).
 - **Export** (from the viewer): **MP4** (video copy + AAC) or **MKV** (video copy + Opus, optionally all video tracks), or **audio only** soundboard clips as **WAV / MP3 / OGG / FLAC / M4A** with an exact time range (whole clip default). The export never modifies the master MKV (only **Trim & overwrite** does).
-- **Shortcuts** (viewer): `Space` play/pause, `←`/`→` seek ±1 s (`Shift` = ±0.1 s), `Home`/`End` jump to start/end, `I`/`O` set trim start/end at the playhead, `Esc` closes the viewer, `Del` moves a local clip to the Windows Recycle Bin (cloud-only clips go to cloud trash); the red trash-can button opens the delete menu.
-- **Pin / Favorites** (viewer): keep a local clip on this PC (never evicted by cloud retention) or save a cloud-only clip to this PC. Pinned clips can be filtered in the library with **Favorites → Favorites only**.
+- **Shortcuts** (viewer): `Space` play/pause (instant, non-blocking), `←`/`→` seek ±1 s (`Shift` = ±0.1 s), `Home`/`End` jump to start/end, `I`/`O` set trim start/end at the playhead, `Esc` closes the viewer, `Del` moves a local clip to the Windows Recycle Bin (cloud-only clips go to cloud trash); the red trash-can button opens the delete menu.
+- **Organize** (viewer, local clips): assign a **category** and comma-separated **tags** or mark a clip as **hidden**. Hidden clips disappear from the normal gallery and are available again via Library → Visibility → *Hidden clips*. Category, tags and the hidden flag are stored as MKV tags (`CLIPSTUDIO_CATEGORY`, `CLIPSTUDIO_TAGS`, `CLIPSTUDIO_HIDDEN`) and survive rebuilds, renames and trimming. Cloud-only clips keep a **Save to PC** button.
 
 ### 🗂️ Library
-- **Virtualized smooth grid / list**: only visible cards exist, rendered in the background and blitted natively – smooth animated scrolling with mouse wheel, slim vertical scrollbar drag or keyboard. No horizontal scrollbar. Toggle **List view** for compact single-column rows with larger thumbnails, and switch the grid card size between **S / M / L** (saved in settings).
+- **Virtualized smooth grid / list**: only visible cards exist, rendered in the background and blitted natively – smooth animated scrolling with mouse wheel, slim vertical scrollbar drag or keyboard. No horizontal scrollbar. One **view dropdown** switches between *Grid – Small / Medium / Large cards* and compact single-column **List view** (saved in settings).
 - **Hover preview refinements**: adjustable hover delay (Instant 0.15 s, Fast 0.3 s, Normal 0.5 s, Relaxed 0.9 s) and preview audio volume (global mute toggle on every card footer).
 - **Inline rename**: click the pencil on a card, type the name directly on the card, `Enter` or clicking elsewhere saves instantly (MKV tag + file name + cloud copy), `Esc` cancels. No dialogs.
 - **Thumbnails** are generated asynchronously for visible cards and cached on disk (`cache\thumbs`) and in RAM.
-- **Search & filters**: full text (title, monitor, source, date, resolution, `untitled`, `favorite`, …), source (ClipStudio / Medal Import / External), titles (All / Untitled only / Named only), monitor, presence and device (cloud mode), favorites (All clips / Favorites only = pinned clips), sorting (newest, oldest, title A–Z, largest, longest). `Ctrl+F` focuses search.
+- **Search & filters**: full text (title, monitor, source, date, resolution, category, tags, `untitled`, `hidden`, …), source (ClipStudio / Medal Import / External), titles (All / Untitled only / Named only), monitor, presence and device (cloud mode), category (All categories / Uncategorized / your categories), visibility (Visible clips / Hidden clips / All clips), sorting (newest, oldest, title A–Z, largest, longest). `Ctrl+F` focuses search. Hidden clips are excluded from the default gallery.
 - **Master MKV** per clip in the flat `clips\` folder: `YYYY-MM-DD_HH-MM-SS_Title_shortID.mkv`, metadata as Matroska tags (`CLIPSTUDIO_ID`, `RECORDED_AT`, `CLIPSTUDIO_MODE`, `CLIPSTUDIO_MONITORS`, `MEDAL_SOURCE_ID`, …). No JSON sidecars, no folder-per-clip.
 
 ### 🎮 Medal import
@@ -52,9 +53,9 @@
 ### ⚙️ Settings & quality of life
 ![ClipStudio Settings – clip sound, overlay and cloud options inline](docs/screenshots/settings.png)
 
-- **One scrollable inline Settings page** – no sub-windows: General (click-to-capture hotkey field, autostart, automatic updates, FFmpeg status, encoder test), Preview & Microphone (hover-preview sound, hover delay, preview volume, **microphone noise gate**), Library & Storage (disk usage, data folder switch/move, **Rebuild index from MKVs**, clear cache, open folder), **Storage Analyzer**, Clip Sound, Overlay, ClipStudio Cloud and About & license.
-- **Microphone noise gate**: optional gate on the microphone stem (opens above −42 dBFS, closes below −52 dBFS with hysteresis, 8 ms attack / 160 ms release) so keyboard, fans and room noise stay out of speech pauses.
-- **Storage Analyzer**: scans the local library for the **10 largest clips** (show in folder or move to the Recycle Bin right from the list) and real duplicates (same file size + identical SHA-256), plus total library size and free disk space.
+- **One scrollable inline Settings page** – no sub-windows: General (click-to-capture hotkey field, autostart, automatic updates, FFmpeg status, encoder test), Preview & Microphone (hover-preview sound, hover delay, preview volume, **microphone noise gate** with dB threshold slider, live level meter and clap test), Library & Storage (disk usage, data folder switch/move, **Rebuild index from MKVs**, clear cache, open folder), **Storage Analyzer**, Clip Sound, Overlay, ClipStudio Cloud and About & license. Smooth double-buffered scrolling.
+- **Microphone noise gate**: optional gate on the microphone stem with an adjustable threshold in dBFS (−42 dBFS default; opens above the threshold, closes 10 dB below, 8 ms attack / 160 ms release) so keyboard, fans and room noise stay out of speech pauses. **Live test** shows the current mic level against the threshold; **Clap test** measures the peak of a 3-second clap/speech test and reports whether the gate opens.
+- **Storage Analyzer**: scans the local library for the **10 largest clips** (show in folder or move to the Recycle Bin right from the list) and real duplicates (same file size + identical SHA-256), plus total library size and free disk space. Runs once on demand (and again after deleting), not on every tab switch.
 - **Clip sound**: optional short confirmation sound on save (built-in pop or custom WAV / MP3 / OGG / FLAC / M4A, volume adjustable). PC Audio capture is muted while it plays so it never ends up in a clip.
 - **Overlay**: optional click-through top-most "Clipped!" overlay (default off, no game hooks).
 - **First-run setup assistant**: data folder, sources, video/quality with encoder test, hotkey, clip sound, overlay, autostart. Runs whenever setup is not completed (for example after deleting `config\settings.json`); the library is rebuilt from the MKVs in `clips\`.
@@ -65,7 +66,7 @@
 - **Configured inline** in Settings → ClipStudio Cloud: public URL + optional LAN URL (LAN preferred when reachable), device token (DPAPI-encrypted), auto-upload, local retention policy (*Keep everything*, *Keep last N days*, *Keep up to N GB*, *Cloud only – evict after verified upload*), test connection, upload all, free up local space, clear playback cache, retry queue.
 - **Cloud queue dashboard**: a dedicated status panel shows the connection state, base URL, cloud index freshness, per-upload rows with live progress bars (uploading %, retry countdown, queued), pending renames, paused state, last error and local library / playback cache size.
 - **Persistent upload/rename queue** with retries (5 s / 30 s / 2 min / 10 min); offline the library falls back to the cached cloud index.
-- **Safe eviction**: only clips verified in the cloud with matching SHA-256 are evicted; pinned clips, pending uploads and queued renames are never touched.
+- **Safe eviction**: only clips verified in the cloud with matching SHA-256 are evicted; pending uploads and queued renames are never touched.
 - **Cloud viewer/export** streams and exports cloud-only clips through the authenticated server URL; the server (ASP.NET Core .NET 10 + SQLite + FFmpeg, Docker Compose for Unraid behind your reverse proxy) offers a responsive admin web UI, browser preview proxies (NVENC or CPU), and **view-only share links with expiry, optional PIN, X revoke and a moving watermark**.
 
 ## Quick start
@@ -151,7 +152,7 @@ iscc client\installer\ClipStudio.iss   # output: client\dist\installer\ClipStudi
 
 ### Silent tests
 
-`client\src\ClipStudio.Tests` runs fully silent integration tests (never plays audible tones): settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, real passive replay with video+audio into RAM buffer → master MKV with tags → `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection, thumbnails, FFmpeg preview/audio-mix commands, audio-only export in all formats, storage stats/cache clearing/data-folder moves, new settings defaults/normalization + storage analyzer (largest clips, duplicate detection) + favorites filter, Medal import/checkup (uses `CLIPSTUDIO_TEST_MEDAL`, default `C:\Medal`; skipped if missing) and multi-track Medal import, plus cloud tests (DPAPI token protection, merged library filters, retention rules, clip sources and a full client integration run against the real server: upload with SHA-256 verification, list, thumbnail, stream, cloud-only export, PATCH retag, DELETE tombstone, persistent upload queue).
+`client\src\ClipStudio.Tests` runs fully silent integration tests (never plays audible tones): settings/paths, quality advisor, naming, encoder detection, DXGI monitors, Medal scanner filters, real passive replay with video+audio into RAM buffer → master MKV with tags → `library.db`, library rebuild/move/rename/retag, external MKV fallback, MP4/MKV export, continuous recording, “Untitled” detection, thumbnails, FFmpeg preview/audio-mix commands, audio-only export in all formats, storage stats/cache clearing/data-folder moves, category/tags/hidden metadata (MKV tags, filters, survival through trim), new settings defaults/normalization + storage analyzer (largest clips, duplicate detection), Spotify stem separation (PC Audio excludes Spotify), Medal import/checkup (uses `CLIPSTUDIO_TEST_MEDAL`, default `C:\Medal`; skipped if missing) and multi-track Medal import, plus cloud tests (DPAPI token protection, merged library filters, retention rules, clip sources and a full client integration run against the real server: upload with SHA-256 verification, list, thumbnail, stream, cloud-only export, PATCH retag, DELETE tombstone, persistent upload queue).
 
 `server\ClipStudio.Cloud.Tests` runs the silent server integration suite (bootstrap, auth/CSRF/device tokens, upload pipeline, Range streaming, rename, thumbnails + proxy, delete/tombstone/restore/trash, share links incl. expiry/PIN/revoke, storage/cache/reindex). The client integration tests need a real desktop session and FFmpeg, so they run locally; GitHub CI runs the server tests, the Docker build and a Windows client Release build.
 
@@ -180,8 +181,8 @@ Two GitHub Actions workflows live in `.github\workflows`:
 Release checklist: run the silent client and server tests locally, bump the version in both files, commit, then:
 
 ```powershell
-git tag v2.5.0
-git push origin v2.5.0
+git tag v2.6.0
+git push origin v2.6.0
 ```
 
 The app checks the latest GitHub release via `GET https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest` (see `client\src\ClipStudio.Core\UpdateService.cs`). A tag pushed to GitHub is the update signal for installed apps.

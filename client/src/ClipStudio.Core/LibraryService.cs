@@ -70,7 +70,8 @@ public sealed class LibraryService
             fps REAL NOT NULL, bitrate REAL NOT NULL, size_bytes INTEGER NOT NULL, mtime_ticks INTEGER NOT NULL,
             medal_source_id TEXT, original_file_name TEXT, original_path TEXT,
             extra_json TEXT NOT NULL DEFAULT '{}', updated_utc TEXT NOT NULL,
-            sha256 TEXT, pinned INTEGER NOT NULL DEFAULT 0
+            sha256 TEXT, pinned INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', hidden INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS idx_clips_recorded ON clips(recorded_utc);
         CREATE INDEX IF NOT EXISTS idx_clips_medal ON clips(medal_source_id);
@@ -125,6 +126,24 @@ public sealed class LibraryService
             alter.CommandText = "ALTER TABLE clips ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;";
             alter.ExecuteNonQuery();
         }
+        if (!cols.Contains("category"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE clips ADD COLUMN category TEXT NOT NULL DEFAULT '';";
+            alter.ExecuteNonQuery();
+        }
+        if (!cols.Contains("tags"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE clips ADD COLUMN tags TEXT NOT NULL DEFAULT '';";
+            alter.ExecuteNonQuery();
+        }
+        if (!cols.Contains("hidden"))
+        {
+            using var alter = conn.CreateCommand();
+            alter.CommandText = "ALTER TABLE clips ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;";
+            alter.ExecuteNonQuery();
+        }
     }
 
     public void Upsert(LibraryClip c)
@@ -142,10 +161,10 @@ public sealed class LibraryService
         cmd.CommandText = """
             INSERT INTO clips (id, file_name, title, recorded_utc, offset_min, duration, mode, source, monitors,
                 video_tracks, audio_tracks, video_titles, audio_titles, video_codec, audio_codec, encoder,
-                width, height, fps, bitrate, size_bytes, mtime_ticks, medal_source_id, original_file_name, original_path, extra_json, updated_utc, sha256, pinned)
+                width, height, fps, bitrate, size_bytes, mtime_ticks, medal_source_id, original_file_name, original_path, extra_json, updated_utc, sha256, pinned, category, tags, hidden)
             VALUES ($id, $file_name, $title, $recorded_utc, $offset_min, $duration, $mode, $source, $monitors,
                 $video_tracks, $audio_tracks, $video_titles, $audio_titles, $video_codec, $audio_codec, $encoder,
-                $width, $height, $fps, $bitrate, $size_bytes, $mtime_ticks, $medal_source_id, $original_file_name, $original_path, $extra_json, $updated_utc, $sha256, $pinned)
+                $width, $height, $fps, $bitrate, $size_bytes, $mtime_ticks, $medal_source_id, $original_file_name, $original_path, $extra_json, $updated_utc, $sha256, $pinned, $category, $tags, $hidden)
             ON CONFLICT(id) DO UPDATE SET
                 file_name=excluded.file_name, title=excluded.title, recorded_utc=excluded.recorded_utc, offset_min=excluded.offset_min,
                 duration=excluded.duration, mode=excluded.mode, source=excluded.source, monitors=excluded.monitors,
@@ -154,7 +173,8 @@ public sealed class LibraryService
                 encoder=excluded.encoder, width=excluded.width, height=excluded.height, fps=excluded.fps, bitrate=excluded.bitrate,
                 size_bytes=excluded.size_bytes, mtime_ticks=excluded.mtime_ticks, medal_source_id=excluded.medal_source_id,
                 original_file_name=excluded.original_file_name, original_path=excluded.original_path, extra_json=excluded.extra_json, updated_utc=excluded.updated_utc,
-                sha256=CASE WHEN excluded.sha256 IS NOT NULL AND excluded.sha256 <> '' THEN excluded.sha256 ELSE sha256 END;
+                sha256=CASE WHEN excluded.sha256 IS NOT NULL AND excluded.sha256 <> '' THEN excluded.sha256 ELSE sha256 END,
+                category=excluded.category, tags=excluded.tags, hidden=excluded.hidden;
             """;
         cmd.Parameters.AddWithValue("$id", c.Id);
         cmd.Parameters.AddWithValue("$file_name", c.FileName);
@@ -185,6 +205,9 @@ public sealed class LibraryService
         cmd.Parameters.AddWithValue("$updated_utc", DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture));
         cmd.Parameters.AddWithValue("$sha256", (object?)c.Sha256 ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$pinned", c.Pinned ? 1 : 0);
+        cmd.Parameters.AddWithValue("$category", c.Category ?? string.Empty);
+        cmd.Parameters.AddWithValue("$tags", c.Tags ?? string.Empty);
+        cmd.Parameters.AddWithValue("$hidden", c.Hidden ? 1 : 0);
         cmd.ExecuteNonQuery();
     }
 
@@ -480,7 +503,10 @@ public sealed class LibraryService
             OriginalPath = StrN(r, "original_path"),
             ExtraJson = Str(r, "extra_json") is { Length: > 0 } extra ? extra : "{}",
             Sha256 = StrN(r, "sha256"),
-            Pinned = Int(r, "pinned") != 0
+            Pinned = Int(r, "pinned") != 0,
+            Category = Str(r, "category"),
+            Tags = Str(r, "tags"),
+            Hidden = Int(r, "hidden") != 0
         };
     }
 
@@ -619,6 +645,52 @@ public sealed class LibraryService
         updated.FilePath = newPath;
         Upsert(updated);
         return updated;
+    }
+
+    /// <summary>
+    /// Stores category, tags and the hidden flag in the MKV tags (stream copy, original overwritten in place after
+    /// verification) and updates the library index.
+    /// </summary>
+    public async Task<LibraryClip> UpdateClipMetadataAsync(LibraryClip clip, string? category, string? tags, bool hidden, CancellationToken ct = default)
+    {
+        if (clip == null) throw new ArgumentNullException(nameof(clip));
+        if (string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath)) throw new InvalidOperationException("FFmpeg was not found.");
+        string categoryNorm = ClipOrganization.NormalizeCategory(category);
+        string tagsNorm = ClipOrganization.NormalizeTags(tags);
+        string currentPath = Path.Combine(_clipsDir, clip.FileName);
+        if (!File.Exists(currentPath) && !string.IsNullOrWhiteSpace(clip.FilePath) && File.Exists(clip.FilePath)) currentPath = clip.FilePath;
+        if (!File.Exists(currentPath)) throw new FileNotFoundException("Clip file not found.", currentPath);
+        string tempPath = Path.Combine(_clipsDir, "." + clip.FileName + ".meta.tmp.mkv");
+        var args = new List<string>
+        {
+            "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-i", currentPath,
+            "-map", "0", "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+            "-metadata", ClipTagNames.Category + "=" + categoryNorm,
+            "-metadata", ClipTagNames.Tags + "=" + tagsNorm,
+            "-metadata", ClipTagNames.Hidden + "=" + (hidden ? "1" : "0"),
+            "-f", "matroska", tempPath
+        };
+        try
+        {
+            await ClipFinalizer.RunFfmpegAsync(_ffmpegPath, args, "Updating category and tags", ct).ConfigureAwait(false);
+            if (!File.Exists(tempPath) || new FileInfo(tempPath).Length == 0) throw new InvalidOperationException("Metadata update failed.");
+            File.Move(tempPath, currentPath, overwrite: true);
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { /* ignore */ }
+        }
+
+        var fi = new FileInfo(currentPath);
+        clip.FilePath = currentPath;
+        clip.Category = categoryNorm;
+        clip.Tags = tagsNorm;
+        clip.Hidden = hidden;
+        clip.SizeBytes = fi.Length;
+        clip.MtimeUtcTicks = fi.LastWriteTimeUtc.Ticks;
+        Upsert(clip);
+        return clip;
     }
 
     private sealed class InfoLite

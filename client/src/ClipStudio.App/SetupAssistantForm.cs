@@ -179,7 +179,7 @@ internal sealed class SetupAssistantForm : Form
     {
         var card = AddCard(0, 0, 712, 300);
         AddCardLabel(card, "Welcome to ClipStudio", 20, 16, 660, 30, new Font(Theme.FontFamilySemibold, 14f, FontStyle.Regular, GraphicsUnit.Point), Theme.Text);
-        AddCardLabel(card, "ClipStudio records audio (microphone, Discord, PC) and optionally video (one or more monitors as separate video tracks).\n" +
+        AddCardLabel(card, "ClipStudio records audio (microphone, Discord, Spotify, PC) and optionally video (one or more monitors as separate video tracks).\n" +
                            "The clip buffer lives in RAM and is saved as a master MKV with the hotkey (default F9). Default mode after start: Off.\n" +
                            "Installation and data folder are separate – the data folder is freely selectable and can simply be moved later.",
             20, 54, 670, 76, Theme.FontSmall, Theme.TextMuted);
@@ -328,7 +328,7 @@ internal sealed class SetupAssistantForm : Form
         _qualityLabel = AddCardLabel(card, "", 20, 164, 672, 54, Theme.FontLabel, Theme.Text);
         _qualityLabel.TextAlign = ContentAlignment.TopLeft;
         AddCardLabel(card, "The traffic light rates the bitrate per pixel/frame (green = reasonable, yellow = borderline, red = not recommended).\n" +
-                            "Master MKV: video is copied + 4 audio tracks (Mix, Microphone, Discord, PC Audio). “Balanced” is the default.\n" +
+                            "Master MKV: video is copied + 5 audio tracks (Mix, Microphone, Discord, Spotify, PC Audio). \"Balanced\" is the default.\n" +
                             "RAM usage: video and audio buffers live in RAM – no continuous SSD writes. Buffer size = clip length.",
             20, 232, 672, 66, Theme.FontSmall, Theme.TextMuted);
         AddCardLabel(card, "Note: Opus is the most space-saving; AAC is more widely compatible; FLAC is lossless (larger).", 20, 310, 672, 22, Theme.FontTiny, Theme.TextDim);
@@ -478,7 +478,7 @@ internal sealed class SetupAssistantForm : Form
             $"FFmpeg: {(string.IsNullOrWhiteSpace(_ffmpegPath) || !File.Exists(_ffmpegPath) ? "not found (audio works, video/export require FFmpeg)" : _ffmpegPath)}";
         AddCardLabel(card, text, 20, 60, 672, 172, Theme.FontSmall, Theme.Text);
         AddCardLabel(card, "The default mode after start is “Off” – on the Capture page you select “Clip Buffer” or “Continuous Recording” and then start.\n" +
-                            "The buffer runs in RAM; F9 saves the last minutes as one master MKV (video + 4 audio tracks + metadata tags).\n" +
+                            "The buffer runs in RAM; F9 saves the last minutes as one master MKV (video + 5 audio tracks + metadata tags).\n" +
                             "Export (remix tracks, MP4/MKV) and Medal import (Clips\\ + Edits\\) are available in the Library and on the Import page.\n" +
                             "You can change all settings later via “Settings” or this setup assistant.",
             20, 246, 672, 116, Theme.FontSmall, Theme.TextMuted);

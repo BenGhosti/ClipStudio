@@ -170,7 +170,8 @@ internal sealed class QualityCard : RoundedPanel
                   ?? new MonitorInfo { Width = 1920, Height = 1080, Label = "Main Monitor" };
         var (w, h) = QualityAdvisor.GetOutputSize(mon, v.Scale);
         double bitrate = QualityAdvisor.GetBitrateMbps(v.Codec, v.Preset, v.CustomBitrateMbps, w, h, v.Fps);
-        _assessment = QualityAdvisor.Evaluate(v.Codec, w, h, v.Fps, bitrate, v.AudioBitrateKbps, v.AudioCodec, SelectedClipSeconds, Math.Max(1, _monitors.Count));
+        _assessment = QualityAdvisor.Evaluate(v.Codec, w, h, v.Fps, bitrate, v.AudioBitrateKbps, v.AudioCodec, SelectedClipSeconds,
+            _videoEnabled ? Math.Max(1, _monitors.Count) : 0, includeVideoRam: _videoEnabled);
         Invalidate();
     }
 
@@ -281,10 +282,10 @@ internal sealed class QualityCard : RoundedPanel
 
         int hy = Theme.S(this, 154);
         string hint = _videoEnabled
-            ? "Master: 1 MKV · video (stream copy) + 4 audio tracks (Mix, Microphone, Discord, PC Audio) · buffer in RAM"
-            : "Video is disabled (audio only): master MKV with 4 audio tracks · buffer in RAM";
+            ? "Master: 1 MKV · video (stream copy) + 5 audio tracks (Mix, Microphone, Discord, Spotify, PC Audio) · buffer in RAM"
+            : "Video is disabled (audio only): master MKV with 5 audio tracks · buffer in RAM";
         TextRenderer.DrawText(g, hint, Theme.FontTiny, new Rectangle(pad, hy, Width - pad * 2, Theme.S(this, 16)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "“Balanced” is the default preset; Custom lets you set your own bitrate. The traffic light rates bitrate per pixel/frame.", Theme.FontTiny, new Rectangle(pad, hy + Theme.S(this, 18), Width - pad * 2, Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
+        TextRenderer.DrawText(g, "RAM estimate = 5 raw audio tracks (float32) + video ring + app/encoder overhead. Traffic light rates bitrate per pixel/frame.", Theme.FontTiny, new Rectangle(pad, hy + Theme.S(this, 18), Width - pad * 2, Theme.S(this, 16)), Theme.TextDim, Theme.LeftCenter);
     }
 
     private static void DrawLabel(Graphics g, string text, int x, int y, int w, int h) =>

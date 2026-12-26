@@ -12,14 +12,22 @@ namespace ClipStudio.Core;
 public static class ProcessDetector
 {
     public const string ProcessNameEnvironmentVariable = "CLIPSTUDIO_DISCORD_PROCESS";
+    public const string SpotifyProcessNameEnvironmentVariable = "CLIPSTUDIO_SPOTIFY_PROCESS";
 
     private static readonly string[] DefaultCandidates = ["Discord", "DiscordPTB", "DiscordCanary"];
+    private static readonly string[] DefaultSpotifyCandidates = ["Spotify"];
     private const uint Th32csSnapProcess = 0x00000002;
     private static readonly IntPtr InvalidHandleValue = new(-1);
 
-    public static DiscordProcessInfo? FindDiscord(string? processNameOverride = null)
+    public static DiscordProcessInfo? FindDiscord(string? processNameOverride = null) =>
+        FindProcess(DefaultCandidates, ProcessNameEnvironmentVariable, processNameOverride);
+
+    public static DiscordProcessInfo? FindSpotify(string? processNameOverride = null) =>
+        FindProcess(DefaultSpotifyCandidates, SpotifyProcessNameEnvironmentVariable, processNameOverride);
+
+    private static DiscordProcessInfo? FindProcess(string[] defaults, string envVar, string? processNameOverride)
     {
-        var candidates = GetCandidateNames(processNameOverride);
+        var candidates = GetCandidateNames(processNameOverride, envVar, defaults);
         if (candidates.Count == 0) return null;
 
         var snapshot = TakeSnapshot();
@@ -68,17 +76,18 @@ public static class ProcessDetector
         return new DiscordProcessInfo((int)best.Entry.Pid, rawName, rawName, best.Start);
     }
 
-    public static List<string> GetCandidateNames(string? processNameOverride = null)
+    public static List<string> GetCandidateNames(string? processNameOverride = null, string? environmentVariable = null, string[]? defaults = null)
     {
+        var defaultNames = defaults ?? DefaultCandidates;
         string? raw = processNameOverride;
         if (string.IsNullOrWhiteSpace(raw))
         {
-            raw = Environment.GetEnvironmentVariable(ProcessNameEnvironmentVariable);
+            raw = Environment.GetEnvironmentVariable(environmentVariable ?? ProcessNameEnvironmentVariable);
         }
 
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return [.. DefaultCandidates];
+            return [.. defaultNames];
         }
 
         var result = new List<string>();
@@ -90,7 +99,7 @@ public static class ProcessDetector
                 result.Add(name);
             }
         }
-        return result.Count > 0 ? result : [.. DefaultCandidates];
+        return result.Count > 0 ? result : [.. defaultNames];
     }
 
     private static bool NameMatches(List<string> candidates, string exeName)

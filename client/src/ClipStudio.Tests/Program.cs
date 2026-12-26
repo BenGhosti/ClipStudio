@@ -71,6 +71,7 @@ internal static class Program
             await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
             await RunTest("Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed", TestMedalMultiTrackImport);
             await RunTest("New settings defaults/normalization + storage analyzer (largest + duplicates)", TestNewSettingsAndStorageAnalyzer);
+            await RunTest("Spotify stem separation: PC Audio excludes the separately captured Spotify track", TestSpotifyStemSeparation);
         }
         catch (Exception ex)
         {
@@ -440,7 +441,7 @@ internal static class Program
         Equal("replay", res.Mode, "mode");
         Equal("clipstudio", res.Source, "source");
         Equal(1, res.VideoTrackCount, "video tracks");
-        Equal(4, res.AudioTrackCount, "audio tracks (Mix, Microphone, Discord, PC)");
+        Equal(5, res.AudioTrackCount, "audio tracks (Mix, Microphone, Discord, Spotify, PC)");
         Check(res.DurationSeconds >= 4.5 && res.DurationSeconds <= 9.5, $"clip duration plausible (5s + up to 1 GOP): {res.DurationSeconds:0.00}s");
         Equal(new FileInfo(res.MkvPath).Length, res.SizeBytes, "size");
         Check(System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(res.MkvPath), @"^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_.+_[0-9a-z]{4,8}\.mkv$"),
@@ -470,11 +471,11 @@ internal static class Program
         Equal("clipstudio", probe.Source, "CLIPSTUDIO_SOURCE");
         Equal(res.Monitors, probe.Monitors, "CLIPSTUDIO_MONITORS");
         Equal(1, probe.VideoTracks, "Video-Streams");
-        Equal(4, probe.AudioTracks, "Audio-Streams");
+        Equal(5, probe.AudioTracks, "Audio-Streams");
         Equal("hevc", probe.VideoCodec, "video codec (HEVC auto/AMF)");
         Equal("opus", probe.AudioCodec, "audio codec (Opus)");
         Equal("Main Monitor", probe.GetVideoTitleList().Single(), "video title");
-        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
+        Equal("Mix,Microphone,Discord,Spotify,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
         Check(Math.Abs(probe.Fps - 60) < 0.6, "60 fps expected: " + probe.Fps);
         Check(probe.Width >= 1280 && probe.Height >= 720, $"resolution: {probe.Width}×{probe.Height}");
         var rawTags = JsonDocument.Parse(probe.ExtraJson).RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "", StringComparer.OrdinalIgnoreCase);
@@ -484,7 +485,7 @@ internal static class Program
         Check(rawTags.TryGetValue("CLIPSTUDIO_ENCODER", out var encTag) && encTag.Length > 0 && encTag != "none", "CLIPSTUDIO_ENCODER tag missing");
         Check(rawTags.TryGetValue("CLIPSTUDIO_VIDEO", out var vTag) && System.Text.RegularExpressions.Regex.IsMatch(vTag, @"^\S+ \d+x\d+@60$"), "CLIPSTUDIO_VIDEO tag: " + vTag);
         Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO", out var aTag) && aTag == "opus", "CLIPSTUDIO_AUDIO tag: " + aTag);
-        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO_TRACKS", out var atTag) && atTag == "4", "CLIPSTUDIO_AUDIO_TRACKS tag: " + atTag);
+        Check(rawTags.TryGetValue("CLIPSTUDIO_AUDIO_TRACKS", out var atTag) && atTag == "5", "CLIPSTUDIO_AUDIO_TRACKS tag: " + atTag);
         Check(rawTags.ContainsKey("CLIPSTUDIO_VIDEO_BITRATE"), "CLIPSTUDIO_VIDEO_BITRATE tag missing");
         Check(rawTags.TryGetValue("RECORDED_AT_LOCAL", out var recLocal) && recLocal.Length > 10, "RECORDED_AT_LOCAL tag missing");
         Equal(res.StartedAt.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture),
@@ -502,7 +503,7 @@ internal static class Program
         Equal(res.Title, c.Title, "library title");
         Equal("replay", c.Mode, "library mode");
         Equal(1, c.VideoTracks, "library video tracks");
-        Equal(4, c.AudioTracks, "library audio tracks");
+        Equal(5, c.AudioTracks, "library audio tracks");
         Equal("hevc", c.VideoCodec, "video codec");
         Equal(Path.Combine(lib.ClipsDir, c.FileName), c.FilePath, "FilePath");
         Check(c.ResolutionLabel.Contains("60 fps"), "ResolutionLabel: " + c.ResolutionLabel);
@@ -540,8 +541,8 @@ internal static class Program
         Equal(_mainClipMonitors, clip.Monitors, "monitors after rebuild");
         Equal("replay", clip.Mode, "mode after rebuild");
         Equal(1, clip.VideoTracks, "video tracks after rebuild");
-        Equal(4, clip.AudioTracks, "audio tracks after rebuild");
-        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", clip.GetAudioTitleList()), "audio titles after rebuild");
+        Equal(5, clip.AudioTracks, "audio tracks after rebuild");
+        Equal("Mix,Microphone,Discord,Spotify,PC Audio", string.Join(",", clip.GetAudioTitleList()), "audio titles after rebuild");
         Equal(DateTimeOffset.UtcNow.Year, clip.RecordedAtLocal.Year, "recording time from tag");
 
         // 2) Datei frei umbenennen/verschieben → Sync findet sie über die ID wieder
@@ -587,7 +588,7 @@ internal static class Program
         Equal(2, fresh.GetAll().Count, "library still contains 2 clips (no duplicate)");
         var reparsed = await MkvProbe.ProbeAsync(_ffprobe, renamed.FilePath);
         Equal("My new title", reparsed!.Title, "title tag inside the MKV updated");
-        Check(reparsed.GetAudioTitleList().SequenceEqual(["Mix", "Microphone", "Discord", "PC Audio"]), "tracks survive the retag");
+        Check(reparsed.GetAudioTitleList().SequenceEqual(["Mix", "Microphone", "Discord", "Spotify", "PC Audio"]), "tracks survive the retag");
         Check(reparsed.DurationSeconds > 4.5, "duration survives the retag");
 
         _mainClipPath = renamed.FilePath;
@@ -629,6 +630,12 @@ internal static class Program
         var withEmoji = await lib.RetagAndRenameAsync(clip, emojiTitle);
         Equal(emojiTitle, withEmoji.Title, "emoji title stored in MKV tags");
         Check(withEmoji.FileName.Contains("🔥") && withEmoji.FileName.Contains("🎯"), "emoji title in file name: " + withEmoji.FileName);
+        withEmoji = await lib.UpdateClipMetadataAsync(withEmoji, "  Clips\nTest ", "clutch, #friends, clutch ; ranked ", hidden: true);
+        Equal("Clips Test", withEmoji.Category, "category normalized and saved to MKV tag");
+        Equal("clutch, #friends, ranked", withEmoji.Tags, "tags normalized, deduplicated and saved");
+        Check(withEmoji.Hidden, "hidden flag saved to MKV tag");
+        Equal(1, new LibraryQuery { HiddenMode = "hidden", Category = "clips test", Tag = "ranked" }.Apply([withEmoji]).Count, "hidden/category/tag filters match");
+        Equal(0, new LibraryQuery().Apply([withEmoji]).Count, "hidden clips are excluded from the default visible query");
         double originalDuration = withEmoji.DurationSeconds;
         long originalSize = new FileInfo(withEmoji.FilePath).Length;
 
@@ -648,9 +655,14 @@ internal static class Program
         Equal(withEmoji.Id, trimmed.Id, "clip ID survives trimming");
         Equal(withEmoji.VideoTracks, trimmed.VideoTracks, "video tracks survive trimming");
         Equal(withEmoji.AudioTracks, trimmed.AudioTracks, "all audio tracks survive trimming");
+        Equal("Clips Test", trimmed.Category, "category survives trimming");
+        Equal("clutch, #friends, ranked", trimmed.Tags, "tags survive trimming");
+        Check(trimmed.Hidden, "hidden flag survives trimming");
         Check(Directory.GetFiles(trimClips, "*trim.tmp*").Length == 0, "no temp files left after trimming");
         var again = lib.GetAll().Single();
         Check(Math.Abs(again.DurationSeconds - trimmed.DurationSeconds) < 0.2, "library index updated to the trimmed duration");
+        Equal("Clips Test", again.Category, "category persisted in library.db");
+        Check(again.Hidden, "hidden flag persisted in library.db");
         Console.WriteLine($"       trimmed '{trimmed.Title}': {originalDuration:0.00}s -> {trimmed.DurationSeconds:0.00}s, {originalSize / 1024} KB -> {trimmed.SizeBytes / 1024} KB, {trimmed.VideoTracks} video / {trimmed.AudioTracks} audio tracks");
     }
 
@@ -672,7 +684,7 @@ internal static class Program
         Directory.CreateDirectory(outDir);
 
         var titles = clip.GetAudioTitleList();
-        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", titles), "audio titles in master");
+        Equal("Mix,Microphone,Discord,Spotify,PC Audio", string.Join(",", titles), "audio titles in master");
         var tracks = new List<ExportAudioTrack>
         {
             new() { StreamIndex = 1, Title = "Microphone", Enabled = false, Gain = 0 },
@@ -757,7 +769,7 @@ internal static class Program
         Equal("continuous", res.Mode, "continuous recording mode");
         Equal("Audio", res.Title, "title without video");
         Equal(0, res.VideoTrackCount, "no video track");
-        Equal(4, res.AudioTrackCount, "four audio tracks");
+        Equal(5, res.AudioTrackCount, "five audio tracks");
         Check(res.DurationSeconds >= 3.5 && res.DurationSeconds <= 6.5, "duration matches recording time: " + res.DurationSeconds);
         Check(!waiter.TryTake(out _), "exactly one clip per session");
         Equal(0, Directory.GetDirectories(AppPaths.WorkRoot).Length, "work folder cleaned up after continuous recording");
@@ -765,8 +777,8 @@ internal static class Program
 
         var probe = await MkvProbe.ProbeAsync(_ffprobe, res.MkvPath);
         Equal("continuous", probe!.Mode, "CLIPSTUDIO_MODE=continuous");
-        Equal(4, probe.AudioTracks, "Audio-Streams");
-        Equal("Mix,Microphone,Discord,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
+        Equal(5, probe.AudioTracks, "Audio-Streams");
+        Equal("Mix,Microphone,Discord,Spotify,PC Audio", string.Join(",", probe.GetAudioTitleList()), "audio track titles");
         var sync = await lib.SyncAsync();
         Equal(before + 1, lib.GetAll().Count, "continuous clip in the library");
         Check(sync.Probed >= 1, "new MKV is probed");
@@ -1283,7 +1295,7 @@ internal static class Program
         // 4) Eigene ClipStudio-Master (Mix + Stems): Vorschau nutzt nur die Mix-Spur
         var mainLib = new LibraryService(_dataDir, _ffmpeg, _ffprobe);
         var own = mainLib.GetById(_mainClipId) ?? throw new TestFailure("main clip missing");
-        Equal(4, own.AudioTracks, "master clip has 4 audio tracks");
+        Equal(5, own.AudioTracks, "master clip has 5 audio tracks");
         Equal("0", string.Join(",", MediaCommands.BuildPreviewStems(own).Select(s => s.StreamIndex)), "master clip preview uses the mix track only");
     }
 
@@ -1776,6 +1788,51 @@ internal static class Program
         ]);
         Equal(1, fav.Count, "favorites filter only pinned clips");
         Equal("fav", fav[0].Id, "favorites filter keeps pinned clip");
+    }
+
+    private static async Task TestSpotifyStemSeparation()
+    {
+        string dir = Path.Combine(_testRoot, "spotify-test");
+        Directory.CreateDirectory(dir);
+        await using var engine = new AudioEngine();
+        var waiter = new ClipWaiter();
+        engine.ClipFinalized += waiter.OnClip;
+        engine.ClipFailed += waiter.OnError;
+        var cap = new CaptureOptions { MicEnabled = false, DiscordEnabled = false, SpotifyEnabled = true, PcEnabled = true, ClipLengthFrames = 2 * 48000 };
+        var outOpt = new OutputOptions { OutputDirectory = dir, FfmpegPath = _ffmpeg, FfprobePath = _ffprobe, AudioCodec = AudioCodecKind.Flac, AudioBitrateKbps = 192 };
+        await engine.StartSyntheticAsync(cap, outOpt);
+        int frames = 2 * 48000;
+        float[] spotify = new float[frames * 2], pc = new float[frames * 2];
+        Array.Fill(spotify, 0.25f);
+        Array.Fill(pc, 0.75f); // 0.25 Spotify + 0.50 other apps
+        engine.InjectSyntheticAtFrame(TrackKind.Spotify, 0, spotify);
+        engine.InjectSyntheticAtFrame(TrackKind.Pc, 0, pc);
+        await Task.Delay(1400);
+        Check(engine.SaveReplayClipNow(), "synthetic clip requested");
+        var res = await waiter.NextAsync(20, "Spotify separation");
+        await engine.StopAsync();
+        Equal(5, res.AudioTrackCount, "five audio tracks (Mix, Mic, Discord, Spotify, PC)");
+        static async Task<double> MeanAbsAsync(string ffmpeg, string path, int audioStream)
+        {
+            var psi = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+            foreach (var a in new[] { "-v", "error", "-i", path, "-map", $"0:a:{audioStream}", "-f", "s16le", "-ac", "1", "-ar", "48000", "-" }) psi.ArgumentList.Add(a);
+            using var p = Process.Start(psi) ?? throw new TestFailure("ffmpeg could not be started");
+            using var ms = new MemoryStream();
+            await p.StandardOutput.BaseStream.CopyToAsync(ms);
+            await p.WaitForExitAsync();
+            if (p.ExitCode != 0) throw new TestFailure("audio extract failed: " + await p.StandardError.ReadToEndAsync());
+            byte[] raw = ms.ToArray();
+            int n = raw.Length / 2;
+            if (n == 0) throw new TestFailure("no audio decoded");
+            double sum = 0;
+            for (int i = 0; i < n; i++) sum += Math.Abs(BitConverter.ToInt16(raw, i * 2) / 32768.0);
+            return sum / n;
+        }
+        double spotAvg = await MeanAbsAsync(_ffmpeg, res.MkvPath, 3);
+        double pcAvg = await MeanAbsAsync(_ffmpeg, res.MkvPath, 4);
+        Console.WriteLine($"       stem levels: spotify={spotAvg:0.000}, pc(other)={pcAvg:0.000} (expected ~0.25 / ~0.50)");
+        Check(Math.Abs(spotAvg - 0.25) < 0.03, "Spotify stem contains only Spotify");
+        Check(Math.Abs(pcAvg - 0.50) < 0.04, "PC Audio stem has Spotify subtracted");
     }
 
     private static async Task RunFfmpegAsync(string[] args, string what)

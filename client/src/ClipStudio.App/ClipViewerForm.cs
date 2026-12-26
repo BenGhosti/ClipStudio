@@ -73,7 +73,7 @@ internal sealed class ClipViewerForm : Form
     private readonly ContextMenuStrip _deleteMenu = new();
 
     private readonly Label _titleLabel, _metaLabel, _timeLabel, _volumePctLabel, _exportStatus;
-    private readonly FlatButton _playButton, _nameButton, _folderButton, _volumeMuteButton, _pinButton, _deleteButton;
+    private readonly FlatButton _playButton, _nameButton, _folderButton, _organizeButton, _volumeMuteButton, _pinButton, _deleteButton;
     private readonly ToolTip _tips = new() { AutoPopDelay = 8000, InitialDelay = 350, ShowAlways = true };
     private readonly FlatButton _changeFolderButton, _exportButton, _openFolderButton, _doneButton;
     private readonly VideoSurface _surface;
@@ -82,7 +82,7 @@ internal sealed class ClipViewerForm : Form
     private readonly DrawCard _mixCard, _exportCard, _trimCard;
     private readonly TrimTimeline _trimTimeline;
     private readonly TextBox _trimStartBox, _trimEndBox;
-    private readonly FlatButton _trimStartButton, _trimEndButton, _trimApplyButton;
+    private readonly FlatButton _trimApplyButton;
     private readonly Label _trimStatus;
     private CancellationTokenSource? _stripCts;
     private bool _trimSync;
@@ -94,7 +94,7 @@ internal sealed class ClipViewerForm : Form
     private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
 
     private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended, _trimBusy;
-    private bool _showFolderButton, _showPinButton, _showDeleteButton;
+    private bool _showFolderButton, _showOrganizeButton, _showPinButton, _showDeleteButton;
     private string? _lastExportPath;
     private DateTime _lastUiUpdate = DateTime.MinValue;
     private int _selectedVideoTrack;
@@ -149,15 +149,19 @@ internal sealed class ClipViewerForm : Form
         _folderButton = new FlatButton { Text = "Open folder", Icon = AppIcon.Folder, IconSize = 13, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _folderButton.Click += (_, _) => OpenInExplorer(_clip.FilePath);
         _tips.SetToolTip(_folderButton, "Show clip in Explorer");
-        _pinButton = new FlatButton { Text = "Pin", Icon = AppIcon.Check, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _pinButton.Click += (_, _) => _ = TogglePinAsync();
-        _tips.SetToolTip(_pinButton, "Keep on this PC (never evicted by the local retention policy)");
+        _organizeButton = new FlatButton { Text = "Organize", Icon = AppIcon.Tag, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _organizeButton.Click += (_, _) => _ = OrganizeAsync();
+        _tips.SetToolTip(_organizeButton, "Category, tags and hide clip from the gallery");
+        _pinButton = new FlatButton { Text = "Save to PC", Icon = AppIcon.Save, IconSize = 12, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _pinButton.Click += (_, _) => _ = SaveCloudClipToPcAsync();
+        _tips.SetToolTip(_pinButton, "Download this cloud-only clip to this PC");
         _deleteButton = new FlatButton { Icon = AppIcon.Trash, IconSize = 15, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, ForegroundOverride = Theme.Red };
         _deleteButton.Click += (_, _) => ShowDeleteMenu();
         _tips.SetToolTip(_deleteButton, "Delete (Del) – move to the Recycle Bin / cloud trash; click for more options");
         BuildDeleteMenu();
-        Controls.AddRange([_nameButton, _folderButton, _pinButton, _deleteButton]);
+        Controls.AddRange([_nameButton, _folderButton, _organizeButton, _pinButton, _deleteButton]);
         _nameButton.BringToFront();
+        _organizeButton.BringToFront();
         _pinButton.BringToFront();
         _deleteButton.BringToFront();
 
@@ -205,14 +209,10 @@ internal sealed class ClipViewerForm : Form
         _trimEndBox = MakeTrimBox();
         _trimStartBox.Text = "0:00.0";
         _trimEndBox.Text = FormatTrimTime(clip.DurationSeconds);
-        _trimStartButton = new FlatButton { Text = "Start = here", Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
-        _trimStartButton.Click += (_, _) => SetTrimBoundary(start: true);
-        _trimEndButton = new FlatButton { Text = "End = here", Style = ButtonStyle.Dark, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
-        _trimEndButton.Click += (_, _) => SetTrimBoundary(start: false);
         _trimApplyButton = new FlatButton { Text = "Trim & overwrite", Icon = AppIcon.Scissors, IconSize = 12, Style = ButtonStyle.Primary, AccentOverride = Theme.Accent, Radius = 8, BackColor = Theme.Card, Font = Theme.FontButtonSmall };
         _trimApplyButton.Click += async (_, _) => await ApplyTrimAsync();
-        _trimStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Drag the handles to cut the clip, then save - the original MKV is overwritten." };
-        _trimCard.Controls.AddRange([_trimTimeline, _trimStartBox, _trimEndBox, _trimStartButton, _trimEndButton, _trimApplyButton, _trimStatus]);
+        _trimStatus = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontTiny, AutoEllipsis = true, UseMnemonic = false, Text = "Drag the handles or type times (I / O set start / end at the playhead) - saving overwrites the original MKV." };
+        _trimCard.Controls.AddRange([_trimTimeline, _trimStartBox, _trimEndBox, _trimApplyButton, _trimStatus]);
         _trimStartBox.TextChanged += (_, _) => OnTrimBoxesChanged();
         _trimEndBox.TextChanged += (_, _) => OnTrimBoxesChanged();
 
@@ -350,40 +350,59 @@ internal sealed class ClipViewerForm : Form
         _metaLabel.Text = auto + UiFormat.ClipTitle(_clip.RecordedAtLocal) + "  ·  " + UiFormat.ClipMeta(_clip) + presence;
         Text = "ClipStudio – " + ClipTitles.DisplayTitle(_clip);
         _showFolderButton = _clip.IsLocal;
+        _showOrganizeButton = _clip.IsLocal && !_clip.IsCloudOnly;
         _showDeleteButton = _clip.IsLocal || _clip.IsCloud;
-        _showPinButton = _clip.IsLocal || _clip.IsCloudOnly;
+        _showPinButton = _clip.IsCloudOnly;
         _folderButton.Visible = _showFolderButton;
+        _organizeButton.Visible = _showOrganizeButton;
         _deleteButton.Visible = _showDeleteButton;
         _pinButton.Visible = _showPinButton;
-        _pinButton.Text = _clip.Pinned ? "Pinned" : (_clip.IsCloudOnly ? "Save to PC" : "Pin");
-        _pinButton.ForegroundOverride = _clip.Pinned ? Theme.Accent : null;
-        _tips.SetToolTip(_pinButton, _clip.IsCloudOnly ? "Save to this PC (download from cloud and pin)" : "Pin: keep on this PC (never evicted by the local retention policy)");
         if (_built) LayoutChildren();
     }
 
-    private async Task TogglePinAsync()
+    private async Task SaveCloudClipToPcAsync()
     {
-        if (_clip.IsCloudOnly)
+        if (!_clip.IsCloudOnly) return;
+        bool wasPlaying = _player?.IsPlaying == true;
+        double pos = _player?.PositionSeconds ?? 0;
+        if (!await _host.DownloadCloudClipAsync(_clip)) return;
+        var local = _host.GetMergedLibraryClips().FirstOrDefault(c => string.Equals(c.Id, _clip.Id, StringComparison.OrdinalIgnoreCase));
+        if (local != null)
         {
-            bool wasPlaying = _player?.IsPlaying == true;
-            double pos = _player?.PositionSeconds ?? 0;
-            if (!await _host.DownloadCloudClipAsync(_clip)) return;
-            var local = _host.GetMergedLibraryClips().FirstOrDefault(c => string.Equals(c.Id, _clip.Id, StringComparison.OrdinalIgnoreCase));
-            if (local != null)
-            {
-                StopAndDropPlayer();
-                _clip = local;
-                ResolveSource();
-                UpdateHeader();
-                CreatePlayer(pos, autoplay: wasPlaying);
-                UpdateTransport();
-                SetExportStatus("Saved to this PC and pinned.", Theme.Green);
-            }
-            return;
+            StopAndDropPlayer();
+            _clip = local;
+            ResolveSource();
+            UpdateHeader();
+            CreatePlayer(pos, autoplay: wasPlaying);
+            UpdateTransport();
+            SetExportStatus("Saved to this PC.", Theme.Green);
         }
-        await _host.TogglePinAsync(_clip);
-        UpdateHeader();
-        SetExportStatus(_clip.Pinned ? "Pinned – this clip stays on this PC." : "Unpinned – the retention policy applies again.", Theme.Green);
+    }
+
+    private async Task OrganizeAsync()
+    {
+        if (_clip.IsCloudOnly || !_clip.IsLocal) return;
+        try
+        {
+            var all = _host.Library.GetAll();
+            var categories = all.Select(c => c.Category).Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+            var tags = all.SelectMany(c => ClipOrganization.SplitTags(c.Tags))
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
+            using var dlg = new OrganizeClipDialog(_host, _clip, categories, tags);
+            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+            SetExportStatus("Saving category and tags …", Theme.Amber);
+            _clip = await _host.Library.UpdateClipMetadataAsync(_clip, dlg.Category, dlg.Tags, dlg.Hidden);
+            UpdateHeader();
+            string extra = _clip.Hidden ? " · hidden from library" : string.Empty;
+            SetExportStatus($"Organized{(string.IsNullOrEmpty(_clip.Category) ? string.Empty : " · " + _clip.Category)}{extra}.", Theme.Green);
+            _host.SetToast("Clip details saved.", ToastKind.Info, 3);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Organizing clip failed", ex);
+            SetExportStatus("Could not save category/tags: " + ex.Message, Theme.Red);
+        }
     }
 
     private async Task RemoveFromThisPcAsync()
@@ -577,7 +596,8 @@ internal sealed class ClipViewerForm : Form
         }
         PlaceTop(_folderButton, _showFolderButton, Theme.S(this, 114));
         PlaceTop(_deleteButton, _showDeleteButton, Theme.S(this, 42));
-        PlaceTop(_pinButton, _showPinButton, Theme.S(this, 108));
+        PlaceTop(_pinButton, _showPinButton, Theme.S(this, 116));
+        PlaceTop(_organizeButton, _showOrganizeButton, Theme.S(this, 104));
         int titleMax = Math.Max(Theme.S(this, 80), bx - pad - Theme.S(this, 42));
         int titleW = Math.Min(titleMax, Math.Min(Theme.S(this, 660), TextRenderer.MeasureText(_titleLabel.Text, _titleLabel.Font, new Size(4000, 100), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + Theme.S(this, 16)));
         // +14 logisch: Label-Innenabstand, damit der Titel nicht abgeschnitten wird ("Untit...")
@@ -610,11 +630,9 @@ internal sealed class ClipViewerForm : Form
         _trimCard.Bounds = new Rectangle(pad, trimY, leftW, trimH);
         int innerW0 = leftW - Theme.S(this, 24);
         _trimTimeline.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 30), innerW0, Theme.S(this, 64));
-        _trimStartBox.Bounds = new Rectangle(Theme.S(this, 48), Theme.S(this, 102), Theme.S(this, 78), Theme.S(this, 26));
-        _trimEndBox.Bounds = new Rectangle(Theme.S(this, 148), Theme.S(this, 102), Theme.S(this, 78), Theme.S(this, 26));
-        _trimStartButton.Bounds = new Rectangle(Theme.S(this, 234), Theme.S(this, 102), Theme.S(this, 90), Theme.S(this, 26));
-        _trimEndButton.Bounds = new Rectangle(Theme.S(this, 332), Theme.S(this, 102), Theme.S(this, 84), Theme.S(this, 26));
-        _trimApplyButton.Bounds = new Rectangle(Theme.S(this, 424), Theme.S(this, 102), Math.Max(Theme.S(this, 120), leftW - Theme.S(this, 436)), Theme.S(this, 26));
+        _trimStartBox.Bounds = new Rectangle(Theme.S(this, 48), Theme.S(this, 102), Theme.S(this, 86), Theme.S(this, 26));
+        _trimEndBox.Bounds = new Rectangle(Theme.S(this, 152), Theme.S(this, 102), Theme.S(this, 86), Theme.S(this, 26));
+        _trimApplyButton.Bounds = new Rectangle(Theme.S(this, 254), Theme.S(this, 102), Math.Max(Theme.S(this, 120), leftW - Theme.S(this, 266)), Theme.S(this, 26));
         _trimStatus.Bounds = new Rectangle(Theme.S(this, 12), Theme.S(this, 136), innerW0, Theme.S(this, 16));
 
         int mixH = Theme.S(this, 70) + Math.Max(1, _mixRows.Count) * Theme.S(this, 40) + Theme.S(this, 10);
@@ -668,7 +686,7 @@ internal sealed class ClipViewerForm : Form
     {
         TextRenderer.DrawText(g, "TRIM CLIP", Theme.FontSection, new Rectangle(Theme.S(c, 12), Theme.S(c, 10), c.Width - Theme.S(c, 24), Theme.S(c, 16)), Theme.TextMuted, Theme.LeftCenter);
         TextRenderer.DrawText(g, "Trim", Theme.FontSmall, new Rectangle(Theme.S(c, 12), Theme.S(c, 102), Theme.S(c, 34), Theme.S(c, 26)), Theme.TextMuted, Theme.LeftCenter);
-        TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 128), Theme.S(c, 102), Theme.S(c, 18), Theme.S(c, 26)), Theme.TextMuted, Theme.CenterCenter);
+        TextRenderer.DrawText(g, "to", Theme.FontSmall, new Rectangle(Theme.S(c, 134), Theme.S(c, 102), Theme.S(c, 18), Theme.S(c, 26)), Theme.TextMuted, Theme.CenterCenter);
     }
 
     // ---------------------------------------------------------------- Trim / cutter
@@ -689,14 +707,12 @@ internal sealed class ClipViewerForm : Form
 
     private void RefreshTrimAvailability()
     {
-        if (_trimStartBox == null || _trimStartButton == null || _trimApplyButton == null) return;
+        if (_trimStartBox == null || _trimApplyButton == null) return;
         bool local = _clip.IsLocal && !_clip.IsCloudOnly && !string.IsNullOrEmpty(_clip.FilePath) && File.Exists(_clip.FilePath);
         bool ff = !string.IsNullOrWhiteSpace(_ffmpegPath) && File.Exists(_ffmpegPath);
         bool enabled = local && ff && !_trimBusy;
         _trimStartBox.Enabled = enabled;
         _trimEndBox.Enabled = enabled;
-        _trimStartButton.Enabled = enabled;
-        _trimEndButton.Enabled = enabled;
         _trimApplyButton.Enabled = enabled;
         if (_trimBusy) return;
         if (!local) { SetTrimStatus("Trimming is only available for local clip files.", Theme.TextMuted); return; }

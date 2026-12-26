@@ -41,8 +41,14 @@ internal sealed class SettingsPage : Panel
     // Preview & microphone
     private readonly ToggleSwitch _previewSoundToggle, _micGateToggle;
     private readonly DropdownBox _previewDelayBox;
-    private readonly GainSlider _previewVolumeSlider;
-    private readonly Label _previewVolumePct;
+    private readonly GainSlider _previewVolumeSlider, _gateSlider;
+    private readonly Label _previewVolumePct, _gateValueLabel, _micTestLabel;
+    private readonly FlatButton _micLiveButton, _micClapButton;
+    private readonly MicLevelBar _micLevelBar;
+    private readonly System.Windows.Forms.Timer _micTestTimer = new() { Interval = 45 };
+    private MicLevelMonitor? _micMonitor;
+    private bool _micLive, _clapMeasuring;
+    private int _clapTestId;
 
     // Storage analyzer
     private readonly AnalyzerList _analyzerList;
@@ -188,6 +194,30 @@ internal sealed class SettingsPage : Panel
         _previewCard.Controls.Add(_previewVolumeSlider);
         _previewVolumePct = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontLabel, TextAlign = ContentAlignment.MiddleRight, Text = "100%" };
         _previewCard.Controls.Add(_previewVolumePct);
+        _gateSlider = new GainSlider { BackColor = Theme.Card, AccentColor = Theme.Accent, Minimum = -70, Maximum = -5 };
+        _gateSlider.SetValueSilent(-42);
+        _gateSlider.ValueChanged += (_, _) =>
+        {
+            if (_cloudLoading) return;
+            int db = Math.Clamp(_gateSlider.Value, -70, -5);
+            _host.Settings.MicNoiseGateThresholdDb = db;
+            _host.MarkSettingsDirty();
+            if (_gateValueLabel != null) _gateValueLabel.Text = db + " dB";
+            if (_micLevelBar != null) _micLevelBar.ThresholdDb = db;
+        };
+        _previewCard.Controls.Add(_gateSlider);
+        _gateValueLabel = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontLabel, TextAlign = ContentAlignment.MiddleRight, Text = "-42 dB" };
+        _previewCard.Controls.Add(_gateValueLabel);
+        _micLiveButton = MakeButton("Live test", AppIcon.Mic, ButtonStyle.Dark);
+        _micLiveButton.Click += (_, _) => ToggleMicLiveTest();
+        _micClapButton = MakeButton("Clap test", AppIcon.Waveform, ButtonStyle.Dark);
+        _micClapButton.Click += async (_, _) => await RunClapTestAsync();
+        _micTestLabel = MakeCardLabel(Theme.FontTiny, Theme.TextDim);
+        _micTestLabel.AutoEllipsis = true;
+        _micTestLabel.Text = "Start Live test or Clap test – nothing is recorded.";
+        _micLevelBar = new MicLevelBar { BackColor = Theme.Card, ThresholdDb = -42 };
+        _previewCard.Controls.AddRange([_micLiveButton, _micClapButton, _micTestLabel, _micLevelBar]);
+        _micTestTimer.Tick += (_, _) => OnMicTestTick();
 
         // ---------- Library & storage (inline storage manager + rebuild index) ----------
         _pathBox = new TextBox { BackColor = Theme.Input, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontBase };
@@ -410,7 +440,7 @@ internal sealed class SettingsPage : Panel
                 y += card.Height + gap;
             }
             Place(_generalCard, 232);
-            Place(_previewCard, 180);
+            Place(_previewCard, 292);
             Place(_storageCard, 232);
             Place(_analyzerCard, 440);
             Place(_soundCard, 180);
@@ -448,6 +478,13 @@ internal sealed class SettingsPage : Panel
         _previewDelayBox.Bounds = new Rectangle(rx, Theme.S(this, 64), Math.Min(Theme.S(this, 190), pCol), Theme.S(this, 30));
         _previewVolumeSlider.Bounds = new Rectangle(rx, Theme.S(this, 126), Math.Max(Theme.S(this, 80), pCol - Theme.S(this, 56)), Theme.S(this, 22));
         _previewVolumePct.Bounds = new Rectangle(rx + pCol - Theme.S(this, 46), Theme.S(this, 126), Theme.S(this, 44), Theme.S(this, 22));
+        _gateSlider.Bounds = new Rectangle(lx, Theme.S(this, 148), Math.Max(Theme.S(this, 80), pCol - Theme.S(this, 62)), Theme.S(this, 22));
+        _gateValueLabel.Bounds = new Rectangle(lx + pCol - Theme.S(this, 56), Theme.S(this, 148), Theme.S(this, 54), Theme.S(this, 22));
+        int testBtnW = Math.Min(Theme.S(this, 104), (pCol - Theme.S(this, 8)) / 2);
+        _micLiveButton.Bounds = new Rectangle(rx, Theme.S(this, 178), testBtnW, Theme.S(this, 30));
+        _micClapButton.Bounds = new Rectangle(rx + testBtnW + Theme.S(this, 8), Theme.S(this, 178), testBtnW, Theme.S(this, 30));
+        _micTestLabel.Bounds = new Rectangle(rx, Theme.S(this, 214), pCol, Theme.S(this, 18));
+        _micLevelBar.Bounds = new Rectangle(rx, Theme.S(this, 238), pCol, Theme.S(this, 22));
 
         // Storage analyzer
         c = _analyzerCard; cw = c.Width;
@@ -539,7 +576,7 @@ internal sealed class SettingsPage : Panel
         int lx = 18, rx = lx + half + 24;
         DrawText(g, c, "Global clip hotkey", lx, 42, half, 18, Theme.TextMuted);
         DrawText(g, c, "Start with Windows (autostart)", rx + 46, 46, half - 46, 22, Theme.Text);
-        DrawText(g, c, "Opens minimized to the tray after you sign in.", rx + 46, 68, half - 46, 16, Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Starts automatically when you sign in to Windows.", rx + 46, 68, half - 46, 16, Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Automatic updates", rx + 46, 84, half - 46, 22, Theme.Text);
         DrawText(g, c, _host.Settings.AutoUpdateEnabled ? "On – checks GitHub and downloads installers in the background." : "Off – check manually under About & license.", rx + 46, 106, half - 46, 16, _host.Settings.AutoUpdateEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Click the field, then press your key or key combination (e.g. F9 or Ctrl+Shift+F9). Saved immediately – Esc cancels. Letters/digits need Ctrl, Alt or Shift.", lx, 108, half - 12, 36, Theme.TextDim, Theme.FontTiny,
@@ -556,9 +593,118 @@ internal sealed class SettingsPage : Panel
         DrawText(g, c, _host.Settings.PreviewSoundEnabled ? "On – hover previews play audio." : "Off – hover previews are muted.", lx + 46, 68, half - 46, 16, _host.Settings.PreviewSoundEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Microphone noise gate", lx + 46, 86, half - 46, 22, Theme.Text);
         DrawText(g, c, _host.Settings.MicNoiseGateEnabled ? "On – mutes mic background noise in speech pauses (keyboard, fans)." : "Off – raw microphone signal.", lx + 46, 108, half - 46, 16, _host.Settings.MicNoiseGateEnabled ? Theme.Accent : Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Noise gate threshold", lx, 128, half, 18, Theme.TextMuted, Theme.FontTiny);
+        DrawText(g, c, "Opens above the threshold, closes 10 dB below it (live preview).", lx, 178, half, 18, Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Hover preview delay", rx, 46, half, 18, Theme.TextMuted, Theme.FontTiny);
         DrawText(g, c, "Preview volume", rx, 104, half - 56, 18, Theme.TextMuted, Theme.FontTiny);
-        DrawText(g, c, "Delay before the preview starts · volume of the preview audio.", rx, 152, half, 18, Theme.TextDim, Theme.FontTiny);
+        DrawText(g, c, "Microphone test", rx, 158, half, 18, Theme.TextMuted, Theme.FontTiny);
+        DrawText(g, c, "green = safe · yellow = near limit · red = clipping", rx, 264, half, 16, Theme.TextDim, Theme.FontTiny);
+    }
+
+    // ---------------------------------------------------------------- Microphone live/clap test
+
+    private void OnMicTestTick()
+    {
+        var m = _micMonitor;
+        if (m == null || !m.IsRunning) return;
+        double peak = m.PeakDb, rms = m.RmsDb;
+        _micLevelBar.SetValues(rms, _clapMeasuring ? m.MaxPeakDb : peak);
+        if (_clapMeasuring) return;
+        int threshold = _host.Settings.MicNoiseGateThresholdDb;
+        bool open = peak >= threshold;
+        _micTestLabel.ForeColor = open ? Theme.Green : Theme.TextDim;
+        _micTestLabel.Text = $"Live: {peak:0} dBFS peak ({rms:0} RMS) · gate would be {(open ? "OPEN" : "closed")}.";
+    }
+
+    private bool StartMicMonitor(bool live)
+    {
+        try
+        {
+            _micMonitor ??= new MicLevelMonitor();
+            if (!_micMonitor.IsRunning) _micMonitor.Start(_host.Settings.MicDeviceId);
+            _micLive = live;
+            _micLevelBar.Reset();
+            _micTestTimer.Start();
+            UpdateMicButtons();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Microphone test could not start", ex);
+            _micMonitor?.Stop();
+            _micLive = false;
+            _micTestTimer.Stop();
+            _micTestLabel.ForeColor = Theme.Amber;
+            _micTestLabel.Text = "Microphone test failed: " + ex.Message;
+            UpdateMicButtons();
+            return false;
+        }
+    }
+
+    private void UpdateMicButtons()
+    {
+        if (_micLiveButton == null || _micLiveButton.IsDisposed) return;
+        _micLiveButton.Text = _micLive ? "Stop test" : "Live test";
+        _micLiveButton.Icon = _micLive ? AppIcon.Stop : AppIcon.Mic;
+        _micLiveButton.Invalidate();
+    }
+
+    private void ToggleMicLiveTest()
+    {
+        if (_micLive) { StopMicTest(); return; }
+        if (!StartMicMonitor(live: true)) return;
+        _micTestLabel.ForeColor = Theme.TextDim;
+        _micTestLabel.Text = "Listening… speak normally, then be quiet to watch the gate.";
+    }
+
+    private async Task RunClapTestAsync()
+    {
+        if (_clapMeasuring) return;
+        bool wasLive = _micLive;
+        int id = ++_clapTestId;
+        _clapMeasuring = true;
+        _micClapButton.Enabled = false;
+        if (!StartMicMonitor(live: wasLive)) { _clapMeasuring = false; _micClapButton.Enabled = true; return; }
+        _micMonitor!.ResetPeak();
+        _micLevelBar.Reset();
+        _micTestLabel.ForeColor = Theme.TextMuted;
+        _micTestLabel.Text = "Clap or speak loudly – measuring peak for 3 seconds…";
+        try { await Task.Delay(3000); } catch { /* ignore */ }
+        if (IsDisposed || id != _clapTestId) return;
+        _clapMeasuring = false;
+        _micClapButton.Enabled = true;
+        double peak = _micMonitor.MaxPeakDb;
+        int threshold = _host.Settings.MicNoiseGateThresholdDb;
+        bool above = peak >= threshold;
+        _micLevelBar.SetValues(peak, peak);
+        _micTestLabel.ForeColor = above ? Theme.Green : Theme.Amber;
+        _micTestLabel.Text = above
+            ? $"Clap detected: {peak:0} dBFS peak – above {threshold} dB, gate opens."
+            : $"Peak {peak:0} dBFS – below {threshold} dB, gate stays closed (try a lower threshold).";
+        if (!wasLive)
+        {
+            _micTestTimer.Stop();
+            _micMonitor.Stop();
+            _micLive = false;
+            UpdateMicButtons();
+        }
+    }
+
+    private void StopMicTest()
+    {
+        _clapTestId++;
+        _clapMeasuring = false;
+        _micTestTimer.Stop();
+        try { _micMonitor?.Stop(); } catch { /* ignore */ }
+        _micLive = false;
+        _micLevelBar.Reset();
+        if (_micClapButton != null && !_micClapButton.IsDisposed) _micClapButton.Enabled = true;
+        if (_micTestLabel != null && !_micTestLabel.IsDisposed)
+        {
+            _micTestLabel.ForeColor = Theme.TextDim;
+            _micTestLabel.Text = "Start Live test or Clap test – nothing is recorded.";
+        }
+        UpdateMicButtons();
     }
 
     private void PaintAnalyzerCard(Graphics g, DrawCard c)
@@ -617,7 +763,7 @@ internal sealed class SettingsPage : Panel
         DrawText(g, c, "Retention days", rx, 100, colW / 3 - 6, 16, Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Max local GB", rx + (colW - 16) / 3 + 8, 100, colW / 3 - 6, 16, Theme.TextDim, Theme.FontTiny);
         DrawText(g, c, "Playback cache GB", rx + ((colW - 16) / 3 + 8) * 2, 100, colW / 3, 16, Theme.TextDim, Theme.FontTiny);
-        DrawText(g, c, "Applies only to clips verified in the cloud with matching SHA-256. Pinned clips, pending uploads and queued renames are never evicted.", rx, 152, colW, 32, Theme.TextDim, Theme.FontTiny,
+        DrawText(g, c, "Applies only to clips verified in the cloud with matching SHA-256. Pending uploads and queued renames are never evicted.", rx, 152, colW, 32, Theme.TextDim, Theme.FontTiny,
             TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         DrawText(g, c, "QUEUE & STORAGE", rx, 190, colW, 14, Theme.TextDim, Theme.FontTiny);
     }
@@ -629,8 +775,19 @@ internal sealed class SettingsPage : Panel
 
     // ------------------------------------------------------------------ State / refresh
 
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED – double-buffered children, no white boxes while scrolling
+            return cp;
+        }
+    }
+
     public void RefreshFromSettings()
     {
+        int scrollY = Math.Max(0, -AutoScrollPosition.Y);
         _cloudLoading = true;
         var s = _host.Settings;
         _hotkeyBox.SetHotkey(s.HotkeyModifiers, s.HotkeyKey);
@@ -640,6 +797,9 @@ internal sealed class SettingsPage : Panel
         _previewDelayBox.SelectIndexSilent(IndexFromPreviewDelay(s.PreviewHoverDelayMs));
         _previewVolumeSlider.SetValueSilent(s.PreviewSoundVolume);
         _previewVolumePct.Text = s.PreviewSoundVolume + "%";
+        _gateSlider.SetValueSilent(s.MicNoiseGateThresholdDb);
+        _gateValueLabel.Text = s.MicNoiseGateThresholdDb + " dB";
+        _micLevelBar.ThresholdDb = s.MicNoiseGateThresholdDb;
         _autostartToggle.SetCheckedSilent(s.AutostartWithWindows);
         _soundToggle.SetCheckedSilent(s.ClipSoundEnabled);
         _soundVolume.SetValueSilent(s.ClipSoundVolume);
@@ -672,15 +832,25 @@ internal sealed class SettingsPage : Panel
         RefreshCloudStatus();
         if (!_updateBusy) SetUpdateResult(_host.UpdateResult);
         foreach (var card in new[] { _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard }) card.Invalidate();
-        _analyzerScanned = false;
-        if (Visible) _ = ScanAnalyzerAsync();
-        PerformLayout();
+        if (scrollY > 0) AutoScrollPosition = new Point(0, scrollY);
     }
 
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
-        if (Visible && !_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
+        if (!Visible) StopMicTest();
+        else if (!_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            StopMicTest();
+            _micTestTimer.Dispose();
+            try { _micMonitor?.Dispose(); } catch { /* ignore */ }
+        }
+        base.Dispose(disposing);
     }
 
     // ------------------------------------------------------------------ Update checker UI
@@ -1367,7 +1537,7 @@ internal sealed class SettingsPage : Panel
         if (_cloudBusy) return;
         if (!_host.Settings.Cloud.IsConfigured) { SetCloudError("Save cloud settings first (URL + token).", Theme.Amber); return; }
         var r = MessageBox.Show(this,
-            "Free up local space?\n\nAll local clips that are verified in the cloud (matching SHA-256), not pinned and have no pending upload or rename are removed from this PC.\nThe cloud copies stay available; cloud-only clips can be saved back to this PC at any time.",
+            "Free up local space?\n\nAll local clips that are verified in the cloud (matching SHA-256) and have no pending upload or rename are removed from this PC.\nThe cloud copies stay available; cloud-only clips can be saved back to this PC at any time.",
             "Free up local space", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
         if (r != DialogResult.Yes) return;
         _cloudBusy = true;
@@ -1378,7 +1548,7 @@ internal sealed class SettingsPage : Panel
             var res = await _host.FreeUpLocalSpaceAsync();
             SetCloudError(res.EvictedCount > 0
                 ? $"{res.EvictedCount} clip(s) removed from this PC ({UiFormat.FileSize(res.BytesFreed)} freed). They remain in the cloud."
-                : "No clip could be freed (none verified + unpinned, or cloud offline).", res.EvictedCount > 0 ? Theme.Green : Theme.TextMuted);
+                : "No clip could be freed (none verified / idle, or cloud offline).", res.EvictedCount > 0 ? Theme.Green : Theme.TextMuted);
         }
         catch (Exception ex) { SetCloudError("Free up failed: " + ex.Message, Theme.Red); }
         finally

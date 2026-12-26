@@ -54,12 +54,14 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
     private CaptureStream? _micStream;
     private CaptureStream? _discordStream;
+    private CaptureStream? _spotifyStream;
     private CaptureStream? _pcStream;
     private int? _discordPid;
+    private int? _spotifyPid;
 
-    private readonly float[] _gains = [1f, 1f, 1f];
-    private readonly float[] _meterPeak = new float[3];
-    private readonly float[] _wavePeak = new float[3];
+    private readonly float[] _gains = [1f, 1f, 1f, 1f];
+    private readonly float[] _meterPeak = new float[AudioConst.SourceTrackCount];
+    private readonly float[] _wavePeak = new float[AudioConst.SourceTrackCount];
     private int _disposed;
 
     /// <summary>Wird nach erfolgreichem Speichern eines Clips ausgelöst (Hintergrund-Thread).</summary>
@@ -84,6 +86,14 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         get
         {
             lock (_gate) return _discordPid;
+        }
+    }
+
+    public int? SpotifyPid
+    {
+        get
+        {
+            lock (_gate) return _spotifyPid;
         }
     }
 
@@ -181,8 +191,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             var warnings = new List<string>();
             var built = new List<CaptureStream>();
 
-            CaptureStream? mic = null, discord = null, pc = null;
+            CaptureStream? mic = null, discord = null, spotify = null, pc = null;
             var discordInfo = ProcessDetector.FindDiscord(cap.ProcessNameOverride);
+            var spotifyInfo = ProcessDetector.FindSpotify(cap.SpotifyProcessNameOverride);
 
             if (cap.MicEnabled)
             {
@@ -212,6 +223,20 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 }
             }
 
+            if (cap.SpotifyEnabled && spotifyInfo != null)
+            {
+                try
+                {
+                    spotify = await BuildProcessStreamAsync(TrackKind.Spotify, (uint)spotifyInfo.Pid, ProcessLoopbackMode.IncludeTargetProcessTree).ConfigureAwait(false);
+                    built.Add(spotify);
+                }
+                catch (Exception ex)
+                {
+                    warnings.Add("Spotify audio could not be captured: " + ex.Message);
+                    Log.Error("Spotify stream could not be created", ex);
+                }
+            }
+
             if (cap.PcEnabled)
             {
                 uint excludePid = discordInfo != null ? (uint)discordInfo.Pid : 999999u;
@@ -227,7 +252,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     {
                         pc = BuildRenderLoopbackStream();
                         built.Add(pc);
-                        warnings.Add("PC Audio is captured as full device loopback; separating Discord is not possible in this mode.");
+                        warnings.Add("PC Audio is captured as full device loopback; separating Discord/Spotify is not possible in this mode.");
                     }
                     catch (Exception ex2)
                     {
@@ -256,6 +281,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _micGateOpen = false;
                 _micGateGain = 1f;
                 _discordPid = discordInfo?.Pid;
+                _spotifyPid = spotifyInfo?.Pid;
                 _captureMode = mode == CaptureMode.Continuous ? CaptureMode.Continuous : CaptureMode.Replay;
                 ResetRollingStateLocked();
                 _running = true;
@@ -288,6 +314,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
                 _micStream = started.FirstOrDefault(s => s.Track == TrackKind.Mic);
                 _discordStream = started.FirstOrDefault(s => s.Track == TrackKind.Discord);
+                _spotifyStream = started.FirstOrDefault(s => s.Track == TrackKind.Spotify);
                 _pcStream = started.FirstOrDefault(s => s.Track == TrackKind.Pc);
 
                 if (vset is { Enabled: true })
@@ -305,7 +332,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 throw;
             }
 
-            Log.Info($"Recording started: mode={_captureMode}, microphone={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, PC={(pc != null)}, video={_videoTracks.Count} track(s), clip length={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
+            Log.Info($"Recording started: mode={_captureMode}, microphone={(mic != null)}, DiscordPID={(discordInfo != null ? discordInfo.Pid.ToString() : "-")}, SpotifyPID={(spotifyInfo != null ? spotifyInfo.Pid.ToString() : "-")}, PC={(pc != null)}, video={_videoTracks.Count} track(s), clip length={cap.ClipLengthFrames / (double)AudioConst.SampleRate:F1}s");
             foreach (var w in warnings) EmitNotice(EngineNoticeLevel.Warning, w);
         }
         finally
@@ -422,6 +449,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     CompletedClips = _completedClips,
                     PendingFinalizations = _pendingFinalizations,
                     DiscordPid = _discordPid,
+                    SpotifyPid = _spotifyPid,
                     RamBytes = ramBytes
                 };
             }
@@ -442,6 +470,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 CompletedClips = _completedClips,
                 PendingFinalizations = _pendingFinalizations,
                 DiscordPid = _discordPid,
+                SpotifyPid = _spotifyPid,
                 RamBytes = ramBytes,
                 VideoTrackCount = _videoTracks.Count
             };
@@ -452,9 +481,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         lock (_gate)
         {
-            var meter = new float[3];
-            var wave = new float[3];
-            for (int i = 0; i < 3; i++)
+            var meter = new float[AudioConst.SourceTrackCount];
+            var wave = new float[AudioConst.SourceTrackCount];
+            for (int i = 0; i < AudioConst.SourceTrackCount; i++)
             {
                 meter[i] = _meterPeak[i];
                 wave[i] = _wavePeak[i];
@@ -465,13 +494,14 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
     }
 
-    public void SetGains(float mic, float discord, float pc)
+    public void SetGains(float mic, float discord, float spotify, float pc)
     {
         lock (_gate)
         {
-            _gains[0] = ClampGain(mic);
-            _gains[1] = ClampGain(discord);
-            _gains[2] = ClampGain(pc);
+            _gains[(int)TrackKind.Mic] = ClampGain(mic);
+            _gains[(int)TrackKind.Discord] = ClampGain(discord);
+            _gains[(int)TrackKind.Spotify] = ClampGain(spotify);
+            _gains[(int)TrackKind.Pc] = ClampGain(pc);
         }
     }
 
@@ -617,6 +647,89 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         }
     }
 
+    /// <summary>
+    /// Switches the Spotify process-loopback stream when Spotify starts, closes or restarts. The timeline keeps
+    /// running; PC Audio continues to capture all other processes (the Spotify stem is subtracted at finalization).
+    /// </summary>
+    public async Task<bool> SwitchSpotifyTargetAsync(DiscordProcessInfo? info)
+    {
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            CaptureOptions cap;
+            int? oldPid;
+            lock (_gate)
+            {
+                if (!_running)
+                {
+                    _spotifyPid = info?.Pid;
+                    return false;
+                }
+                oldPid = _spotifyPid;
+                cap = _captureOptions;
+            }
+            if (oldPid == info?.Pid) return false;
+
+            bool needSpotify = cap.SpotifyEnabled && info != null;
+            if (!needSpotify)
+            {
+                CaptureStream? oldS;
+                lock (_gate)
+                {
+                    oldS = _spotifyStream;
+                    _spotifyStream = null;
+                    _spotifyPid = info?.Pid;
+                }
+                try { oldS?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old Spotify stream could not be stopped", ex); }
+                Log.Info($"Spotify target updated: {oldPid?.ToString() ?? "none"} -> {info?.Pid.ToString() ?? "none"}");
+                return true;
+            }
+
+            CaptureStream? newSpotify = null;
+            try
+            {
+                newSpotify = await BuildProcessStreamAsync(TrackKind.Spotify, (uint)info!.Pid, ProcessLoopbackMode.IncludeTargetProcessTree).ConfigureAwait(false);
+                newSpotify.Start();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("Spotify stream (switch) failed: " + ex.Message, ex);
+                try { newSpotify?.Dispose(); } catch { /* ignore */ }
+                EmitNotice(EngineNoticeLevel.Warning, "Spotify audio could not be connected: " + ex.Message);
+                return false;
+            }
+
+            CaptureStream? oldSpotify;
+            bool stateOk;
+            lock (_gate)
+            {
+                stateOk = _running;
+                if (stateOk)
+                {
+                    oldSpotify = _spotifyStream;
+                    _spotifyStream = newSpotify;
+                    _spotifyPid = info.Pid;
+                }
+                else
+                {
+                    oldSpotify = null;
+                }
+            }
+            if (!stateOk)
+            {
+                try { newSpotify.StopAndDispose(); } catch { /* ignore */ }
+                return false;
+            }
+            try { oldSpotify?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old Spotify stream could not be stopped", ex); }
+            Log.Info($"Spotify target updated: {oldPid?.ToString() ?? "none"} -> {info.Pid}");
+            return true;
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
     public async Task StopAsync()
     {
         await _lifecycleGate.WaitAsync().ConfigureAwait(false);
@@ -629,9 +742,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 continuous = _captureMode == CaptureMode.Continuous;
             }
 
-            var streams = new List<CaptureStream?> { _micStream, _discordStream, _pcStream };
+            var streams = new List<CaptureStream?> { _micStream, _discordStream, _spotifyStream, _pcStream };
             _micStream = null;
             _discordStream = null;
+            _spotifyStream = null;
             _pcStream = null;
             foreach (var stream in streams)
             {
@@ -761,6 +875,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _sessionStartLocal = DateTime.Now;
                 _t0 = Stopwatch.GetTimestamp();
                 _discordPid = null;
+                _spotifyPid = null;
                 _captureMode = CaptureMode.Replay;
                 ResetRollingStateLocked();
                 _running = true;
@@ -983,15 +1098,17 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             float[] gains;
             OutputOptions outOpt;
             string? ffmpegPath;
+            bool separateSpotify;
             lock (_gate)
             {
-                gains = [_gains[0], _gains[1], _gains[2]];
+                gains = [_gains[0], _gains[1], _gains[2], _gains[3]];
                 outOpt = _outputOptions;
                 ffmpegPath = _outputOptions.FfmpegPath;
+                separateSpotify = _captureOptions.SpotifyEnabled;
             }
 
             ffmpegPath ??= FfmpegLocator.Find();
-            var result = await ClipFinalizer.FinalizeAsync(job, outOpt.OutputDirectory, gains, outOpt, ffmpegPath ?? string.Empty).ConfigureAwait(false);
+            var result = await ClipFinalizer.FinalizeAsync(job, outOpt.OutputDirectory, gains, outOpt, ffmpegPath ?? string.Empty, separateSpotify).ConfigureAwait(false);
 
             lock (_gate)
             {
@@ -1081,7 +1198,8 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (a > peak) peak = a;
         }
         float db = peak > 1e-6f ? 20f * MathF.Log10(peak) : -120f;
-        const float openDb = -42f, closeDb = -52f;
+        float openDb = Math.Clamp(_captureOptions.MicNoiseGateThresholdDb, -70, -5);
+        float closeDb = openDb - 10f;
         if (db >= openDb) _micGateOpen = true;
         else if (db <= closeDb) _micGateOpen = false;
         float dt = frames / (float)AudioConst.SampleRate;
@@ -1309,9 +1427,12 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             MicDeviceId = c.MicDeviceId,
             MicEnabled = c.MicEnabled,
             DiscordEnabled = c.DiscordEnabled,
+            SpotifyEnabled = c.SpotifyEnabled,
             PcEnabled = c.PcEnabled,
             MicNoiseGate = c.MicNoiseGate,
+            MicNoiseGateThresholdDb = c.MicNoiseGateThresholdDb,
             ProcessNameOverride = c.ProcessNameOverride,
+            SpotifyProcessNameOverride = c.SpotifyProcessNameOverride,
             ClipLengthFrames = ClampClipLength(c.ClipLengthFrames)
         };
     }

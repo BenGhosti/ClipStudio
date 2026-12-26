@@ -9,7 +9,7 @@ namespace ClipStudio.App;
 
 /// <summary>
 /// Library as a virtualized, smoothly scrolling card grid (like Medal): thumbnails from a RAM+disk cache,
-/// hover preview, click opens the in-app viewer, footer icons for pin / rename / show in Explorer.
+/// hover preview, click opens the in-app viewer, footer icons for rename / preview-sound / show in Explorer.
 /// Search, filters and sorting on top.
 /// Cards are rendered once into cached bitmaps (background threads) and blitted natively while scrolling,
 /// so scrolling only repaints one double-buffered surface and stays smooth even on software-rendered desktops.
@@ -103,6 +103,8 @@ internal sealed class LibraryPage : Panel
         public AppIcon PreviewIcon = AppIcon.MusicNoteOff;
         public Color PreviewColor = Theme.TextDim;
         public bool ListMode;
+        public bool HasCategory, IsHidden;
+        public string CategoryText = string.Empty, TagsText = string.Empty;
         public List<(string Text, Color Color)> Badges = [];
         // The memory bitmap HDC already renders fonts at the system DPI - fonts must NOT be scaled a second time.
         public Font FontTiny = Theme.FontTiny, FontButton = Theme.FontButton;
@@ -123,6 +125,10 @@ internal sealed class LibraryPage : Panel
                 Untitled = ClipTitles.IsUntitled(clip),
                 SourceColor = clip.Source switch { "medal" => Theme.Purple, "external" => Theme.Blue, _ => Theme.Accent },
                 PlaceholderColor = clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, 120) : Theme.Alpha(Theme.TextMuted, 110),
+                HasCategory = !string.IsNullOrWhiteSpace(clip.Category),
+                CategoryText = clip.Category ?? string.Empty,
+                TagsText = clip.Tags ?? string.Empty,
+                IsHidden = clip.Hidden,
                 PreviewIcon = previewSoundOn ? AppIcon.MusicNote : AppIcon.MusicNoteOff,
                 PreviewColor = previewSoundOn ? Theme.Accent : Theme.TextDim,
                 DurationText = CompactDuration(clip.DurationSeconds)
@@ -135,7 +141,10 @@ internal sealed class LibraryPage : Panel
             if (!string.IsNullOrEmpty(clip.ResolutionLabel)) parts.Add(clip.ResolutionLabel);
             parts.Add(UiFormat.DurationShort(clip.DurationSeconds));
             parts.Add(UiFormat.FileSize(clip.SizeBytes));
+            if (v.HasCategory) parts.Insert(0, clip.Category);
+            if (!string.IsNullOrWhiteSpace(clip.Tags)) parts.Add("#" + string.Join(" #", ClipOrganization.SplitTags(clip.Tags).Take(2)));
             v.Meta2 = string.Join(" · ", parts);
+            if (clip.Hidden) v.Badges.Add(("Hidden", Theme.Amber));
 
             // Presence badges
             if (clip.IsCloudOnly)
@@ -414,14 +423,19 @@ internal sealed class LibraryPage : Panel
             if (ListMode == listMode && _cardSize == cardSize) return;
             if (_renameIndex >= 0) CommitRename();
             if (_previewIndex >= 0) HidePreview();
-            double saved = _scroll;
+            _anim.Stop();
+            _dragging = false;
+            _pressIndex = -1;
             ListMode = listMode;
             _cardSize = cardSize;
+            // Rebuild cleanly from scratch: no stale card bounds/renders from the previous layout can survive.
             DisposeAllRenders();
-            foreach (var c in _cards.Values) { c.RenderVersion = -1; c.Bounds = Rectangle.Empty; }
+            _cards.Clear();
             _firstIdx = _lastIdx = -1;
+            _hoverIndex = -1;
+            _hoverAction = CardAction.None;
+            _scroll = _target = 0;
             UpdateMetrics();
-            _scroll = _target = Math.Clamp(saved, 0, MaxScroll);
             UpdateCards(force: true);
             LayoutScrollbar();
             Invalidate();
@@ -1224,8 +1238,9 @@ internal sealed class LibraryPage : Panel
 
     private readonly MainForm _host;
     private readonly SearchBox _searchBox;
-    private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _favoriteBox, _sortBox;
-    private readonly FlatButton _refreshButton, _viewButton, _sizeButton;
+    private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _categoryBox, _visibilityBox, _sortBox;
+    private readonly FlatButton _refreshButton;
+    private readonly DropdownBox _viewBox;
     private readonly Label _countLabel;
     private readonly SmoothClipGrid _grid;
     private readonly Label _emptyLabel;
@@ -1242,6 +1257,8 @@ internal sealed class LibraryPage : Panel
     private readonly List<string> _monitorValues = ["all"];
     private readonly List<string> _presenceValues = ["all", "local", "cloudOnly", "notInCloud", "both"];
     private readonly List<string> _deviceValues = ["all"];
+    private readonly List<string> _categoryValues = ["all", "uncategorized"];
+    private readonly List<string> _hiddenValues = ["visible", "hidden", "all"];
     private bool _syncing, _loadingMonitorOptions;
 
     // Hover preview
@@ -1274,35 +1291,22 @@ internal sealed class LibraryPage : Panel
         _presenceBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
         _deviceBox = MakeFilterBox(["All devices"]);
         _deviceBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
-        _favoriteBox = MakeFilterBox(["All clips", "Favorites only"]);
-        _favoriteBox.SelectedIndexChanged += (_, _) => ApplyFilter();
+        _categoryBox = MakeFilterBox(["All categories", "Uncategorized"]);
+        _categoryBox.SelectedIndexChanged += (_, _) => { if (!_loadingMonitorOptions) ApplyFilter(); };
+        _visibilityBox = MakeFilterBox(["Visible clips", "Hidden clips", "All clips"]);
+        _visibilityBox.SelectedIndexChanged += (_, _) => ApplyFilter();
         _sortBox = MakeFilterBox(["Newest first", "Oldest first", "Title A–Z", "Largest first", "Longest first"]);
         _sortBox.SelectedIndexChanged += (_, _) => ApplyFilter();
-        Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _favoriteBox, _sortBox]);
+        Controls.AddRange([_sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _categoryBox, _visibilityBox, _sortBox]);
 
         _refreshButton = new FlatButton { Text = "Refresh", Icon = AppIcon.Refresh, IconSize = 13, Style = ButtonStyle.Dark, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
         _refreshButton.Click += async (_, _) => await SyncAsync(true);
         Controls.Add(_refreshButton);
 
-        _viewButton = new FlatButton { Text = "List view", Icon = AppIcon.Waveform, IconSize = 13, Style = ButtonStyle.Dark, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _viewButton.Click += (_, _) =>
-        {
-            var s = _host.Settings;
-            s.LibraryListView = !s.LibraryListView;
-            _host.MarkSettingsDirty();
-            ApplyViewSettings();
-        };
-        Controls.Add(_viewButton);
-
-        _sizeButton = new FlatButton { Text = "Cards: M", Icon = AppIcon.ChevronDown, IconSize = 13, Style = ButtonStyle.Dark, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
-        _sizeButton.Click += (_, _) =>
-        {
-            var s = _host.Settings;
-            s.LibraryCardSize = (s.LibraryCardSize + 1) % 3;
-            _host.MarkSettingsDirty();
-            ApplyViewSettings();
-        };
-        Controls.Add(_sizeButton);
+        _viewBox = new DropdownBox { BackColor = Theme.Card };
+        _viewBox.SetItems(["Grid – Small cards", "Grid – Medium cards", "Grid – Large cards", "List view"], 1, raiseEvent: false);
+        _viewBox.SelectedIndexChanged += (_, _) => OnViewModeChanged();
+        Controls.Add(_viewBox);
 
         _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleLeft };
         Controls.Add(_countLabel);
@@ -1353,7 +1357,7 @@ internal sealed class LibraryPage : Panel
         };
         _previewTimer.Tick += (_, _) => { if (_previewCard != null && _previewPlayer != null) _grid.RefreshPreview(); };
         ApplyViewSettings();
-        _ = SyncAsync(false);
+        // Initial sync is owned by MainForm (single ffprobe pass at startup instead of two parallel runs).
     }
 
     private static DropdownBox MakeFilterBox(string[] items)
@@ -1368,19 +1372,33 @@ internal sealed class LibraryPage : Panel
         // No rebuild on tab switch: cards, thumbnails and scroll position stay; sync quietly when needed.
         RefreshCloudBadges();
         if (_grid.PreviewSoundOn != _host.Settings.PreviewSoundEnabled) SetPreviewSoundState(_host.Settings.PreviewSoundEnabled);
-        if (_grid.ListMode != _host.Settings.LibraryListView) ApplyViewSettings();
+        if (_grid.ListMode != _host.Settings.LibraryListView || _viewBox.SelectedIndex != ViewModeIndex(_host.Settings)) ApplyViewSettings();
         if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds > 20) _ = SyncAsync(false);
     }
 
-    /// <summary>Applies list/grid view and card size from settings to the grid and toolbar buttons.</summary>
+    private static int ViewModeIndex(AppSettings s) => s.LibraryListView ? 3 : Math.Clamp(s.LibraryCardSize, 0, 2);
+
+    private void OnViewModeChanged()
+    {
+        int idx = _viewBox.SelectedIndex;
+        if (idx < 0) return;
+        var s = _host.Settings;
+        bool list = idx == 3;
+        int size = list ? s.LibraryCardSize : idx;
+        if (s.LibraryListView == list && s.LibraryCardSize == size) return;
+        StopPreview();
+        s.LibraryListView = list;
+        s.LibraryCardSize = size;
+        _host.MarkSettingsDirty();
+        _grid.SetLayout(list, size);
+        LoadVisibleThumbs();
+    }
+
+    /// <summary>Applies list/grid view and card size from settings to the grid and the view dropdown.</summary>
     private void ApplyViewSettings()
     {
         var s = _host.Settings;
-        _viewButton.Text = s.LibraryListView ? "Grid view" : "List view";
-        _sizeButton.Text = "Cards: " + (s.LibraryCardSize switch { 0 => "S", 1 => "M", _ => "L" });
-        _sizeButton.Enabled = !s.LibraryListView;
-        _viewButton.Invalidate();
-        _sizeButton.Invalidate();
+        _viewBox.SelectIndexSilent(ViewModeIndex(s));
         _grid.SetLayout(s.LibraryListView, s.LibraryCardSize);
         LoadVisibleThumbs();
     }
@@ -1431,8 +1449,9 @@ internal sealed class LibraryPage : Panel
         {
             if (string.IsNullOrWhiteSpace(_host.FfprobePath) || !File.Exists(_host.FfprobePath))
             {
-                _countLabel.Text = "ffprobe not found – the library cannot be synchronized.";
+                _countLabel.Text = "ffprobe not found - the library cannot be synchronized.";
                 if (manual) ReloadFromLibrary(force: true);
+                _syncing = false;
                 return;
             }
             if (manual) _countLabel.Text = "Synchronizing library with the MKV files …";
@@ -1475,6 +1494,7 @@ internal sealed class LibraryPage : Panel
         _allClips = merged;
         UpdateMonitorOptions();
         UpdateDeviceOptions();
+        UpdateCategoryOptions();
         ApplyFilter(keepScroll);
     }
 
@@ -1487,6 +1507,7 @@ internal sealed class LibraryPage : Panel
               .Append(c.IsCloud ? '1' : '0').Append(c.IsCloudOnly ? '1' : '0').Append(c.CloudTombstone ? '1' : '0')
               .Append(c.PendingUpload ? '1' : '0').Append(c.Pinned ? '1' : '0').Append('|')
               .Append(c.DeviceName).Append('|').Append(c.CloudUpdatedAt).Append('|').Append(c.SizeBytes).Append('|')
+              .Append(c.Category).Append('|').Append(c.Tags).Append('|').Append(c.Hidden ? '1' : '0').Append('|')
               .Append(c.FilePath).Append('\n');
         }
         return sb.ToString();
@@ -1556,6 +1577,28 @@ internal sealed class LibraryPage : Panel
         _loadingMonitorOptions = false;
     }
 
+    private void UpdateCategoryOptions()
+    {
+        var categories = new List<string>();
+        foreach (var c in _allClips)
+        {
+            string cat = (c.Category ?? string.Empty).Trim();
+            if (cat.Length > 0 && !categories.Contains(cat, StringComparer.OrdinalIgnoreCase)) categories.Add(cat);
+        }
+        categories.Sort(StringComparer.OrdinalIgnoreCase);
+        var values = new List<string> { "all", "uncategorized" };
+        values.AddRange(categories);
+        if (values.SequenceEqual(_categoryValues, StringComparer.OrdinalIgnoreCase) && _categoryBox.Items.Count == values.Count) return;
+        string current = _categoryBox.SelectedIndex >= 0 && _categoryBox.SelectedIndex < _categoryValues.Count ? _categoryValues[_categoryBox.SelectedIndex] : "all";
+        _loadingMonitorOptions = true;
+        _categoryValues.Clear();
+        _categoryValues.AddRange(values);
+        var items = new List<string> { "All categories", "Uncategorized" };
+        items.AddRange(categories);
+        _categoryBox.SetItems(items, Math.Max(0, values.FindIndex(v => string.Equals(v, current, StringComparison.OrdinalIgnoreCase))));
+        _loadingMonitorOptions = false;
+    }
+
     private LibraryQuery BuildQuery() => new()
     {
         Text = _searchBox.Text,
@@ -1564,7 +1607,8 @@ internal sealed class LibraryPage : Panel
         Monitor = _monitorBox.SelectedIndex >= 0 && _monitorBox.SelectedIndex < _monitorValues.Count ? _monitorValues[_monitorBox.SelectedIndex] : "all",
         Presence = _presenceBox.SelectedIndex >= 0 && _presenceBox.SelectedIndex < _presenceValues.Count ? _presenceValues[_presenceBox.SelectedIndex] : "all",
         Device = _deviceBox.SelectedIndex >= 0 && _deviceBox.SelectedIndex < _deviceValues.Count ? _deviceValues[_deviceBox.SelectedIndex] : "all",
-        PinnedOnly = _favoriteBox.SelectedIndex == 1,
+        Category = _categoryBox.SelectedIndex >= 0 && _categoryBox.SelectedIndex < _categoryValues.Count ? _categoryValues[_categoryBox.SelectedIndex] : "all",
+        HiddenMode = _visibilityBox.SelectedIndex >= 0 && _visibilityBox.SelectedIndex < _hiddenValues.Count ? _hiddenValues[_visibilityBox.SelectedIndex] : "visible",
         Sort = _sortBox.SelectedIndex switch { 1 => "oldest", 2 => "title", 3 => "largest", 4 => "longest", _ => "newest" }
     };
 
@@ -1575,12 +1619,16 @@ internal sealed class LibraryPage : Panel
         var query = BuildQuery();
         _filteredClips = query.Apply(_allClips);
         int total = _allClips.Count;
+        int visibleTotal = _allClips.Count(c => !c.Hidden);
+        int hiddenTotal = _allClips.Count(c => c.Hidden);
         int untitledCount = _allClips.Count(c => ClipTitles.IsUntitled(c));
-        bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all" || query.Presence != "all" || query.Device != "all" || query.PinnedOnly;
+        bool filteredActive = query.Text.Trim().Length > 0 || query.Source != "all" || query.TitleKind != "all" || query.Monitor != "all" || query.Presence != "all" || query.Device != "all" || query.Category != "all" || query.HiddenMode != "visible";
         if (total == 0) _countLabel.Text = "No clips in the library.";
         else
         {
-            string left = filteredActive ? $"{_filteredClips.Count} of {total} clips ({untitledCount} untitled)" : $"{total} clips · {untitledCount} untitled";
+            string left = filteredActive
+                ? $"{_filteredClips.Count} of {(query.HiddenMode == "hidden" ? hiddenTotal : total)} clips ({untitledCount} untitled)"
+                : $"{visibleTotal} clips · {untitledCount} untitled" + (hiddenTotal > 0 ? $" · {hiddenTotal} hidden" : string.Empty);
             if (_host.Settings.Cloud.Enabled) left += $" · {CloudIndexSummary()}";
             _countLabel.Text = left;
         }
@@ -1591,7 +1639,9 @@ internal sealed class LibraryPage : Panel
         if (_filteredClips.Count == 0)
             _emptyLabel.Text = total == 0 && !filteredActive
                 ? "No clips yet.\n\nStart the Clip Buffer and press F9, or import Medal clips.\nThe library is built exclusively from the MKV files in the “clips” folder."
-                : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
+                : total > 0 && visibleTotal == 0 && !filteredActive
+                    ? "All clips are hidden.\n\nSwitch the Visibility filter to “Hidden clips” or “All clips” to see them again."
+                    : "No clips match the current search or filters.\n\nTry clearing the search box or choosing “All …” in the filters.";
         _grid.SetItems(_filteredClips.Count, keep);
         LoadVisibleThumbs();
     }
@@ -1901,8 +1951,8 @@ internal sealed class LibraryPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null || _refreshButton is null || _viewButton is null || _sizeButton is null || _countLabel is null || _grid is null || _emptyLabel is null ||
-            _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _favoriteBox is null || _sortBox is null) return;
+        if (_searchBox is null || _refreshButton is null || _viewBox is null || _countLabel is null || _grid is null || _emptyLabel is null ||
+            _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _categoryBox is null || _visibilityBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
         int h = Theme.S(this, 34);
@@ -1911,21 +1961,21 @@ internal sealed class LibraryPage : Panel
         int countX = _searchBox.Right + Theme.S(this, 14);
         int rx = Width - pad;
         _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 112), top, Theme.S(this, 112), h);
-        int btnGap = Theme.S(this, 8), sizeW = Theme.S(this, 98), viewW = Theme.S(this, 104);
-        _sizeButton.Bounds = new Rectangle(_refreshButton.Left - btnGap - sizeW, top, sizeW, h);
-        _viewButton.Bounds = new Rectangle(_sizeButton.Left - btnGap - viewW, top, viewW, h);
-        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), _viewButton.Left - Theme.S(this, 10) - countX), h);
+        int btnGap = Theme.S(this, 8), viewW = Theme.S(this, 178);
+        _viewBox.Bounds = new Rectangle(_refreshButton.Left - btnGap - viewW, top, viewW, h);
+        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), _viewBox.Left - Theme.S(this, 10) - countX), h);
 
         int fy = top + h + Theme.S(this, 12);
         int labelH = Theme.S(this, 14);
         int fh = Theme.S(this, 30);
         int gap = Theme.S(this, 10);
         int avail = Width - pad * 2;
-        int colW = Math.Max(Theme.S(this, 84), (avail - gap * 6) / 7);
+        int colW = Math.Max(Theme.S(this, 78), (avail - gap * 7) / 8);
         var filters = new (DropdownBox Box, string Label)[]
         {
             (_sourceBox, "Source"), (_titleBox, "Titles"), (_monitorBox, "Monitor"),
-            (_presenceBox, "Presence"), (_deviceBox, "Device"), (_favoriteBox, "Favorites"), (_sortBox, "Sort")
+            (_presenceBox, "Presence"), (_deviceBox, "Device"), (_categoryBox, "Category"),
+            (_visibilityBox, "Visibility"), (_sortBox, "Sort")
         };
         _filterLabels.Clear();
         int x = pad;

@@ -24,7 +24,8 @@ internal enum AppIcon
     Pencil,
     MusicNote,
     MusicNoteOff,
-    Trash
+    Trash,
+    Tag
 }
 
 internal static class Theme
@@ -57,7 +58,7 @@ internal static class Theme
     public static readonly Color Purple = Color.FromArgb(168, 140, 250);
     public static readonly Color Green = Color.FromArgb(52, 211, 153);
 
-    public static readonly Color[] TrackColors = [Blue, Purple, Amber];
+    public static readonly Color[] TrackColors = [Blue, Purple, Color.FromArgb(30, 215, 96), Amber];
 
     public static readonly Color ButtonText = Text;
 
@@ -382,6 +383,13 @@ internal static class Theme
             {
                 g.DrawEllipse(pen, X(0.12f), Y(0.12f), U(0.76f), U(0.76f));
                 g.DrawLines(pen, [new PointF(X(0.5f), Y(0.30f)), new PointF(X(0.5f), Y(0.52f)), new PointF(X(0.68f), Y(0.62f))]);
+                break;
+            }
+            case AppIcon.Tag:
+            {
+                g.DrawLines(pen, [new PointF(X(0.12f), Y(0.14f)), new PointF(X(0.52f), Y(0.14f)), new PointF(X(0.88f), Y(0.50f)),
+                    new PointF(X(0.50f), Y(0.88f)), new PointF(X(0.12f), Y(0.50f)), new PointF(X(0.12f), Y(0.14f))]);
+                g.FillEllipse(brush, X(0.28f), Y(0.28f), U(0.13f), U(0.13f));
                 break;
             }
         }

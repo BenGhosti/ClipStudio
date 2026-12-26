@@ -202,14 +202,12 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         IsPlaying = false;
         try { _playCts?.Cancel(); } catch { /* ignore */ }
         _clock.Stop();
+        // Kill the FFmpeg pipelines right away and let the old worker threads finish in the background. Joining them
+        // here blocked the UI thread on every pause/seek/resume, which made play/pause feel sluggish and unreliable.
         StopAudio();
         var vt = _videoThread;
         _videoThread = null;
         KillProcess(ref _videoProc);
-        if (vt != null && vt != Thread.CurrentThread)
-        {
-            try { vt.Join(1200); } catch { /* ignore */ }
-        }
         if (!keepState) _basePos = 0;
     }
 
@@ -324,7 +322,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
                 sync.Ready(video: true, cycle);
                 if (sync.ClaimClockStart()) { try { _clock.Restart(); } catch { /* ignore */ } }
             }
-            if (!ct.IsCancellationRequested && !_loop && ReferenceEquals(_playCts?.Token, ct))
+            if (!ct.IsCancellationRequested && !_loop && _playCts?.Token == ct)
             {
                 // Ende des Clips erreicht: Wiedergabe beenden (Position bleibt am Ende stehen).
                 double end = _duration > 0.05 ? _duration : _basePos + _clock.Elapsed.TotalSeconds;
@@ -367,12 +365,8 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         _audioCts = null;
         try { cts?.Cancel(); } catch { /* ignore */ }
         KillProcess(ref _audioProc);
-        var t = _audioThread;
         _audioThread = null;
-        if (t != null && t != Thread.CurrentThread)
-        {
-            try { t.Join(1500); } catch { /* ignore */ }
-        }
+        // No Join here: the audio thread notices the cancelled token / closed pipe and disposes its WaveOut itself.
         cts?.Dispose();
     }
 
@@ -392,7 +386,7 @@ internal sealed class FfmpegMediaPlayer : IDisposable
             };
             var chunk = new byte[BytesPerAudioBlock * 2];
             // Short pre-buffer so WaveOut never underruns right at the start, without adding noticeable latency.
-            const int prebufferTarget = 48000 * 4 / 5; // 0.2 s s16le stereo 48 kHz
+            const int prebufferTarget = 48000 * 4 / 10; // 0.1 s s16le stereo 48 kHz
             const int highWater = 48000 * 4;           // 0.25 s - pause reading above this until playback catches up
             double nextStart = Math.Max(0, startPos);
             while (!token.IsCancellationRequested)

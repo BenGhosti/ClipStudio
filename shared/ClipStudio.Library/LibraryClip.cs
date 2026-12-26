@@ -42,6 +42,12 @@ public sealed class LibraryClip
     public string? Sha256 { get; set; }
     /// <summary>Pinned clips are never evicted by the local retention policy.</summary>
     public bool Pinned { get; set; }
+    /// <summary>User category (folder-like grouping, stored as CLIPSTUDIO_CATEGORY tag).</summary>
+    public string Category { get; set; } = string.Empty;
+    /// <summary>Comma-separated user tags (stored as CLIPSTUDIO_TAGS tag).</summary>
+    public string Tags { get; set; } = string.Empty;
+    /// <summary>Hidden clips stay out of the normal gallery and only appear in the Hidden clips view.</summary>
+    public bool Hidden { get; set; }
 
     // Two-medium cloud view state (not persisted in the local DB).
     [System.Text.Json.Serialization.JsonIgnore] public bool IsCloud { get; set; }
@@ -243,6 +249,9 @@ public static class MkvProbe
                 MedalSourceId = NullIfEmpty(GetTag(tags, "MEDAL_SOURCE_ID")),
                 OriginalFileName = NullIfEmpty(GetTag(tags, "MEDAL_ORIGINAL_FILENAME")),
                 OriginalPath = NullIfEmpty(GetTag(tags, "MEDAL_ORIGINAL_PATH")),
+                Category = GetTag(tags, "CLIPSTUDIO_CATEGORY").Trim(),
+                Tags = GetTag(tags, "CLIPSTUDIO_TAGS").Trim(),
+                Hidden = GetTag(tags, "CLIPSTUDIO_HIDDEN") is "1" or "true" or "True" or "TRUE",
                 ExtraJson = JsonSerializer.Serialize(extra)
             };
         }

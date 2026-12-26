@@ -16,9 +16,11 @@ public sealed class AppSettings
     public string? MicDeviceId { get; set; }
     public bool MicEnabled { get; set; } = true;
     public bool DiscordEnabled { get; set; } = true;
+    public bool SpotifyEnabled { get; set; } = true;
     public bool PcEnabled { get; set; } = true;
     public int MicGain { get; set; } = 100;
     public int DiscordGain { get; set; } = 100;
+    public int SpotifyGain { get; set; } = 100;
     public int PcGain { get; set; } = 100;
 
     // Video / Qualität / Puffer
@@ -45,6 +47,7 @@ public sealed class AppSettings
 
     // Mikrofon: Noise Gate (reduziert Hintergrundgeräusche in Sprechpausen)
     public bool MicNoiseGateEnabled { get; set; } = false;
+    public int MicNoiseGateThresholdDb { get; set; } = -42;
 
     // Updates: automatisch im Hintergrund herunterladen
     public bool AutoUpdateEnabled { get; set; } = true;
@@ -124,6 +127,7 @@ public sealed class AppSettings
     {
         MicGain = Math.Clamp(MicGain, 0, 200);
         DiscordGain = Math.Clamp(DiscordGain, 0, 200);
+        SpotifyGain = Math.Clamp(SpotifyGain, 0, 200);
         PcGain = Math.Clamp(PcGain, 0, 200);
 
         ClipLengthSeconds = Math.Clamp(ClipLengthSeconds, 1, 7200);
@@ -137,6 +141,7 @@ public sealed class AppSettings
         PreviewHoverDelayMs = Math.Clamp(PreviewHoverDelayMs, 50, 2000);
         PreviewSoundVolume = Math.Clamp(PreviewSoundVolume, 0, 100);
         LibraryCardSize = Math.Clamp(LibraryCardSize, 0, 2);
+        MicNoiseGateThresholdDb = Math.Clamp(MicNoiseGateThresholdDb, -70, -5);
         ClipSoundPath ??= string.Empty;
         if (string.IsNullOrWhiteSpace(OverlayText)) OverlayText = "Clipped!";
         if (OverlayText.Length > 40) OverlayText = OverlayText[..40];

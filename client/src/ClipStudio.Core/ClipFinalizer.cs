@@ -13,7 +13,7 @@ internal static class ClipFinalizer
     private const int BlockFrames = 32768;
     private const float PeakLimit = 0.985f;
 
-    public static async Task<ClipResult> FinalizeAsync(ClipSaveJob job, string clipsDirectory, float[] gains, OutputOptions options, string ffmpegPath)
+    public static async Task<ClipResult> FinalizeAsync(ClipSaveJob job, string clipsDirectory, float[] gains, OutputOptions options, string ffmpegPath, bool separateSpotify = false)
     {
         long clipFrames = job.TotalFrames;
         if (clipFrames <= 0) throw new InvalidOperationException("Clip is empty.");
@@ -28,17 +28,18 @@ internal static class ClipFinalizer
 
         try
         {
-            // 1. Audio: Mix + 3 Rohspuren als temporäre WAVs im Arbeitsordner.
-            float peak = ComputeMixPeak(job, gains);
+            // 1. Audio: Mix + 4 Rohspuren (Mic, Discord, Spotify, PC) als temporäre WAVs im Arbeitsordner.
+            float peak = ComputeMixPeak(job, gains, separateSpotify);
             float scale = peak > PeakLimit ? PeakLimit / peak : 1f;
             string mixWav = Path.Combine(tempDir, "mix.wav");
             string[] stemWavs =
             [
                 Path.Combine(tempDir, "mic.wav"),
                 Path.Combine(tempDir, "discord.wav"),
+                Path.Combine(tempDir, "spotify.wav"),
                 Path.Combine(tempDir, "pc.wav")
             ];
-            WriteAudioWavs(job, gains, scale, mixWav, stemWavs);
+            WriteAudioWavs(job, gains, scale, mixWav, stemWavs, separateSpotify);
 
             // 2. Video: TS-Dateien aus den Snapshots schreiben (Daueraufnahme nutzt vorhandene Temp-TS).
             var videoSnapshots = job.VideoSnapshots.Where(v => v.EndFrame > v.StartFrame).ToList();
@@ -92,11 +93,12 @@ internal static class ClipFinalizer
                 }
                 args.AddRange(["-i", videoPaths[i]]);
             }
-            string[] audioPaths = [mixWav, stemWavs[0], stemWavs[1], stemWavs[2]];
+            string[] audioPaths = [mixWav, stemWavs[0], stemWavs[1], stemWavs[2], stemWavs[3]];
             foreach (var p in audioPaths) args.AddRange(["-i", p]);
 
+            const int audioTrackCount = 5;
             for (int i = 0; i < nV; i++) args.AddRange(["-map", $"{i}:v:0"]);
-            for (int a = 0; a < 4; a++) args.AddRange(["-map", $"{nV + a}:a:0"]);
+            for (int a = 0; a < audioTrackCount; a++) args.AddRange(["-map", $"{nV + a}:a:0"]);
 
             if (nV > 0) args.AddRange(["-c:v", "copy"]);
 
@@ -121,7 +123,7 @@ internal static class ClipFinalizer
                 string label = string.IsNullOrWhiteSpace(videoSnapshotsUsed[i].MonitorLabel) ? $"Video {i + 1}" : videoSnapshotsUsed[i].MonitorLabel;
                 args.AddRange([$"-metadata:s:v:{i}", $"title={SanitizeTag(label)}", $"-metadata:s:v:{i}", $"handler_name={SanitizeTag(label)}", $"-metadata:s:v:{i}", "language=deu"]);
             }
-            for (int a = 0; a < 4; a++)
+            for (int a = 0; a < audioTrackCount; a++)
             {
                 string label = AudioConst.AudioTrackTitles[a];
                 args.AddRange([$"-metadata:s:a:{a}", $"title={label}", $"-metadata:s:a:{a}", $"handler_name={label}", $"-metadata:s:a:{a}", "language=deu"]);
@@ -149,7 +151,7 @@ internal static class ClipFinalizer
                 ["CLIPSTUDIO_VIDEO"] = nV == 0 ? "none" : string.Join("; ", videoSnapshotsUsed.Select(v => $"{v.CodecTag} {v.Width}x{v.Height}@{v.Fps}")),
                 ["CLIPSTUDIO_ENCODER"] = nV == 0 ? "none" : string.Join("; ", videoSnapshotsUsed.Select(v => v.EncoderName)),
                 ["CLIPSTUDIO_AUDIO"] = options.AudioCodec.ToString().ToLowerInvariant(),
-                ["CLIPSTUDIO_AUDIO_TRACKS"] = "4",
+                ["CLIPSTUDIO_AUDIO_TRACKS"] = audioTrackCount.ToString(CultureInfo.InvariantCulture),
                 ["CLIPSTUDIO_AUDIO_BITRATE"] = options.AudioCodec == AudioCodecKind.Flac ? "lossless" : options.AudioBitrateKbps.ToString(CultureInfo.InvariantCulture)
             };
             if (videoSnapshotsUsed.Count > 0)
@@ -188,7 +190,7 @@ internal static class ClipFinalizer
                 DurationSeconds = clipFrames / (double)AudioConst.SampleRate,
                 SizeBytes = size,
                 VideoTrackCount = videoTracks,
-                AudioTrackCount = 4,
+                AudioTrackCount = audioTrackCount,
                 Mode = job.Mode,
                 Source = job.Source,
                 Monitors = monitors,
@@ -210,26 +212,25 @@ internal static class ClipFinalizer
         return value.Replace("\r", " ").Replace("\n", " ").Trim();
     }
 
-    private static float ComputeMixPeak(ClipSaveJob job, float[] gains)
+    private static float ComputeMixPeak(ClipSaveJob job, float[] gains, bool separateSpotify)
     {
-        float g0 = Gain(gains, 0), g1 = Gain(gains, 1), g2 = Gain(gains, 2);
+        float g0 = Gain(gains, 0), g1 = Gain(gains, 1), g2 = Gain(gains, 2), g3 = Gain(gains, 3);
         long clipFrames = job.TotalFrames;
-        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2)];
+        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2), new(job, 3)];
         try
         {
-            float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
-            float[] b0 = buffers[0], b1 = buffers[1], b2 = buffers[2];
+            float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
+            float[] b0 = buffers[0], b1 = buffers[1], b2 = buffers[2], b3 = buffers[3];
             float peak = 0f;
             for (long pos = 0; pos < clipFrames; pos += BlockFrames)
             {
                 int n = (int)Math.Min(BlockFrames, clipFrames - pos);
                 int samples = n * AudioConst.Channels;
-                readers[0].ReadFrames(b0, n);
-                readers[1].ReadFrames(b1, n);
-                readers[2].ReadFrames(b2, n);
+                for (int t = 0; t < 4; t++) readers[t].ReadFrames(buffers[t], n);
                 for (int i = 0; i < samples; i++)
                 {
-                    float m = b0[i] * g0 + b1[i] * g1 + b2[i] * g2;
+                    float pc = separateSpotify ? b3[i] - b2[i] : b3[i];
+                    float m = b0[i] * g0 + b1[i] * g1 + b2[i] * g2 + pc * g3;
                     float a = Math.Abs(m);
                     if (a > peak) peak = a;
                 }
@@ -242,49 +243,61 @@ internal static class ClipFinalizer
         }
     }
 
-    private static void WriteAudioWavs(ClipSaveJob job, float[] gains, float mixScale, string mixPath, string[] stemPaths)
+    private static void WriteAudioWavs(ClipSaveJob job, float[] gains, float mixScale, string mixPath, string[] stemPaths, bool separateSpotify)
     {
         float g0 = Math.Clamp(Gain(gains, 0) * mixScale, 0f, 4f);
         float g1 = Math.Clamp(Gain(gains, 1) * mixScale, 0f, 4f);
         float g2 = Math.Clamp(Gain(gains, 2) * mixScale, 0f, 4f);
+        float g3 = Math.Clamp(Gain(gains, 3) * mixScale, 0f, 4f);
         long clipFrames = job.TotalFrames;
 
-        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2)];
-        Pcm16WavWriter?[] stemWriters = new Pcm16WavWriter?[3];
+        ChunkedRawReader[] readers = [new(job, 0), new(job, 1), new(job, 2), new(job, 3)];
+        Pcm16WavWriter?[] stemWriters = new Pcm16WavWriter?[4];
         Pcm16WavWriter? mixWriter = null;
         try
         {
-            for (int t = 0; t < 3; t++) stemWriters[t] = new Pcm16WavWriter(stemPaths[t]);
+            for (int t = 0; t < 4; t++) stemWriters[t] = new Pcm16WavWriter(stemPaths[t]);
             mixWriter = new Pcm16WavWriter(mixPath);
 
-            float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
-            float[] b0 = buffers[0], b1 = buffers[1], b2 = buffers[2];
+            float[][] buffers = [new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2], new float[BlockFrames * 2]];
+            float[] b0 = buffers[0], b1 = buffers[1], b2 = buffers[2], b3 = buffers[3];
+            float[] pcClean = new float[BlockFrames * 2];
             float[] mix = new float[BlockFrames * 2];
 
             for (long pos = 0; pos < clipFrames; pos += BlockFrames)
             {
                 int n = (int)Math.Min(BlockFrames, clipFrames - pos);
                 int samples = n * AudioConst.Channels;
-                readers[0].ReadFrames(b0, n);
-                readers[1].ReadFrames(b1, n);
-                readers[2].ReadFrames(b2, n);
+                for (int t = 0; t < 4; t++) readers[t].ReadFrames(buffers[t], n);
+
+                if (separateSpotify)
+                {
+                    // PC loopback still contains Spotify (process loopback can exclude only one tree, Discord);
+                    // subtract the separately captured Spotify stem so PC Audio stays "all other apps".
+                    for (int i = 0; i < samples; i++) pcClean[i] = b3[i] - b2[i];
+                }
+                else
+                {
+                    Array.Copy(b3, pcClean, samples);
+                }
 
                 stemWriters[0]!.WriteFloats(b0.AsSpan(0, samples));
                 stemWriters[1]!.WriteFloats(b1.AsSpan(0, samples));
                 stemWriters[2]!.WriteFloats(b2.AsSpan(0, samples));
+                stemWriters[3]!.WriteFloats(pcClean.AsSpan(0, samples));
 
-                for (int i = 0; i < samples; i++) mix[i] = b0[i] * g0 + b1[i] * g1 + b2[i] * g2;
+                for (int i = 0; i < samples; i++) mix[i] = b0[i] * g0 + b1[i] * g1 + b2[i] * g2 + pcClean[i] * g3;
                 mixWriter.WriteFloats(mix.AsSpan(0, samples));
             }
 
-            for (int t = 0; t < 3; t++) { stemWriters[t]!.Dispose(); stemWriters[t] = null; }
+            for (int t = 0; t < 4; t++) { stemWriters[t]!.Dispose(); stemWriters[t] = null; }
             mixWriter.Dispose();
             mixWriter = null;
         }
         finally
         {
             foreach (var r in readers) { try { r.Dispose(); } catch { /* egal */ } }
-            for (int t = 0; t < 3; t++) { try { stemWriters[t]?.Dispose(); } catch { /* egal */ } }
+            for (int t = 0; t < 4; t++) { try { stemWriters[t]?.Dispose(); } catch { /* egal */ } }
             try { mixWriter?.Dispose(); } catch { /* egal */ }
         }
     }

@@ -213,6 +213,7 @@ internal sealed class TrackCard : RoundedPanel
         {
             TrackKind.Mic => AppIcon.Mic,
             TrackKind.Discord => AppIcon.Chat,
+            TrackKind.Spotify => AppIcon.MusicNote,
             _ => AppIcon.Speaker
         };
         var iconRect = new RectangleF(badgeRect.X + Theme.S(this, 7), badgeRect.Y + Theme.S(this, 7), Theme.S(this, 16), Theme.S(this, 16));

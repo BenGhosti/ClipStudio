@@ -24,11 +24,12 @@ internal sealed class ClipSegment
     public bool Accepting { get; set; } = true;
     public int PinCount { get; set; }
 
-    public long[] MaxWrittenEndFrame { get; } = [long.MinValue, long.MinValue, long.MinValue];
+    private const int TrackCount = AudioConst.SourceTrackCount;
+    public long[] MaxWrittenEndFrame { get; } = Enumerable.Repeat(long.MinValue, TrackCount).ToArray();
 
-    private readonly FileStream?[] _streams = new FileStream?[3];
-    private readonly long[] _writePos = [-1, -1, -1];
-    private readonly byte[]?[] _memory = new byte[]?[3];
+    private readonly FileStream?[] _streams = new FileStream?[TrackCount];
+    private readonly long[] _writePos = Enumerable.Repeat(-1L, TrackCount).ToArray();
+    private readonly byte[]?[] _memory = new byte[]?[TrackCount];
     private readonly int _memoryCapacityBytes;
 
     public ClipSegment(int index, long startFrame, DateTime sessionStartLocal, string sessionWorkDir, bool memoryBacked = false, long memoryCapacityFrames = 0)
@@ -44,6 +45,7 @@ internal sealed class ClipSegment
         [
             Path.Combine(TempDir, "mic.raw"),
             Path.Combine(TempDir, "discord.raw"),
+            Path.Combine(TempDir, "spotify.raw"),
             Path.Combine(TempDir, "pc.raw")
         ];
     }
@@ -147,7 +149,7 @@ internal sealed class ClipSegment
     internal long GetMemoryAllocatedBytes()
     {
         long sum = 0;
-        for (int i = 0; i < 3; i++) sum += _memory[i]?.Length ?? 0;
+        for (int i = 0; i < TrackCount; i++) sum += _memory[i]?.Length ?? 0;
         return sum;
     }
 
@@ -177,7 +179,7 @@ internal sealed class ClipSegment
     public void Discard()
     {
         CloseStreams();
-        for (int i = 0; i < 3; i++) _memory[i] = null;
+        for (int i = 0; i < TrackCount; i++) _memory[i] = null;
         try
         {
             if (Directory.Exists(TempDir)) Directory.Delete(TempDir, recursive: true);
