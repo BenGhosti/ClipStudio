@@ -227,13 +227,13 @@ internal sealed class SettingsPage : Panel
         ]);
 
         // ---------- About & license ----------
-        _aboutLogo = new PictureBox { BackColor = Color.White, SizeMode = PictureBoxSizeMode.Zoom };
-        try
+        // Vector logo drawn with the same Theme.DrawLogo as the app header – crisp at every DPI, no white image box.
+        _aboutLogo = new PictureBox { BackColor = Theme.Card, SizeMode = PictureBoxSizeMode.Normal, TabStop = false };
+        _aboutLogo.Paint += (_, e) =>
         {
-            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ClipStudio.App.Assets.brand-logo.png");
-            if (stream != null) using (var img = Image.FromStream(stream)) _aboutLogo.Image = new Bitmap(img);
-        }
-        catch { /* logo optional */ }
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Theme.DrawLogo(e.Graphics, new RectangleF(0, 0, _aboutLogo.Width, _aboutLogo.Height));
+        };
         _aboutCard.Controls.Add(_aboutLogo);
         _aboutTitle = MakeCardLabel(Theme.FontTitle, Theme.Text);
         _aboutTitle.Text = "ClipStudio";

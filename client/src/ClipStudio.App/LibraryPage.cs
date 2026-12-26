@@ -18,7 +18,7 @@ internal sealed class LibraryPage : Panel
 {
     private const int ThumbCacheLimit = 320;
 
-    private enum CardAction { None, Pin, Rename, Folder }
+    private enum CardAction { None, Rename, PreviewSound, Folder }
 
     /// <summary>Model for one card (no window handle – the grid draws cached bitmaps for it).</summary>
     private sealed class ClipCard
@@ -61,9 +61,9 @@ internal sealed class LibraryPage : Panel
             int b = S(28), gap = S(2), pad = S(6);
             int y = cardH - S(8) - b - S(5);
             int folderX = cardW - pad - b;
-            int renameX = folderX - b - gap;
-            int pinX = renameX - b - gap;
-            int x = action switch { CardAction.Pin => pinX, CardAction.Rename => renameX, _ => folderX };
+            int previewX = folderX - b - gap;
+            int renameX = previewX - b - gap;
+            int x = action switch { CardAction.Rename => renameX, CardAction.PreviewSound => previewX, _ => folderX };
             return new Rectangle(x, y, b, b);
         }
 
@@ -74,14 +74,14 @@ internal sealed class LibraryPage : Panel
         {
             var s = Owner;
             if (s == null) return CardAction.None;
-            foreach (var a in new[] { CardAction.Pin, CardAction.Rename, CardAction.Folder })
+            foreach (var a in new[] { CardAction.Rename, CardAction.PreviewSound, CardAction.Folder })
                 if (FooterButtonRect(s, Bounds.Width, Bounds.Height, a).Contains(local)) return a;
             return CardAction.None;
         }
     }
 
     /// <summary>Immutable snapshot of everything needed to render one card bitmap off the UI thread.</summary>
-    private sealed class CardVisual : IDisposable
+    private sealed class CardVisual
     {
         public int Version;
         public int Width, Height;
@@ -89,16 +89,17 @@ internal sealed class LibraryPage : Panel
         public Image? Thumbnail;
         public string Title = string.Empty, Meta1 = string.Empty, Meta2 = string.Empty, DurationText = string.Empty;
         public bool Untitled, HasVideo;
-        public Color SourceColor, PlaceholderColor, PinColor;
+        public Color SourceColor, PlaceholderColor;
+        public AppIcon PreviewIcon = AppIcon.MusicNoteOff;
+        public Color PreviewColor = Theme.TextDim;
         public List<(string Text, Color Color)> Badges = [];
+        // The memory bitmap HDC already renders fonts at the system DPI – fonts must NOT be scaled a second time.
         public Font FontTiny = Theme.FontTiny, FontButton = Theme.FontButton;
-        private bool _ownsFonts;
 
-        public static CardVisual Create(Control owner, ClipCard card, int width, int height)
+        public static CardVisual Create(Control owner, ClipCard card, int width, int height, bool previewSoundOn)
         {
             var clip = card.Clip;
             float scale = owner.DeviceDpi / 96f;
-            bool scaled = Math.Abs(scale - 1f) > 0.01f;
             var v = new CardVisual
             {
                 Version = card.Version,
@@ -110,15 +111,10 @@ internal sealed class LibraryPage : Panel
                 Untitled = ClipTitles.IsUntitled(clip),
                 SourceColor = clip.Source switch { "medal" => Theme.Purple, "external" => Theme.Blue, _ => Theme.Accent },
                 PlaceholderColor = clip.VideoTracks > 0 ? Theme.Alpha(Theme.Accent, 120) : Theme.Alpha(Theme.TextMuted, 110),
-                PinColor = clip.Pinned ? Theme.Accent : (clip.IsCloudOnly ? Theme.Purple : Theme.TextDim),
+                PreviewIcon = previewSoundOn ? AppIcon.MusicNote : AppIcon.MusicNoteOff,
+                PreviewColor = previewSoundOn ? Theme.Accent : Theme.TextDim,
                 DurationText = CompactDuration(clip.DurationSeconds)
             };
-            if (scaled)
-            {
-                v.FontTiny = new Font(Theme.FontTiny.FontFamily, Theme.FontTiny.Size * scale, Theme.FontTiny.Style, GraphicsUnit.Point);
-                v.FontButton = new Font(Theme.FontButton.FontFamily, Theme.FontButton.Size * scale, Theme.FontButton.Style, GraphicsUnit.Point);
-                v._ownsFonts = true;
-            }
             string title = ClipTitles.DisplayTitle(clip);
             if (v.Untitled && ClipTitles.SplitMonitors(clip.Monitors).Length > 0) title += "  ·  " + ClipTitles.AutoTitle(clip.Monitors);
             v.Title = title;
@@ -162,16 +158,6 @@ internal sealed class LibraryPage : Panel
                 v.Badges.Add((clip.PendingState, Theme.Amber));
             return v;
         }
-
-        public void DisposeFonts()
-        {
-            if (!_ownsFonts) return;
-            _ownsFonts = false;
-            try { FontTiny.Dispose(); } catch { /* ignore */ }
-            try { FontButton.Dispose(); } catch { /* ignore */ }
-        }
-
-        public void Dispose() => DisposeFonts();
 
         /// <summary>Renders the full card (opaque, corners filled with the page background) into a 32bpp bitmap.</summary>
         public static Bitmap Render(CardVisual v)
@@ -256,12 +242,12 @@ internal sealed class LibraryPage : Panel
             y += S(17);
             TextRenderer.DrawText(g, v.Meta2, v.FontTiny, new Rectangle(tx, y, tw, S(17)), Theme.TextDim, Theme.LeftCenter);
 
-            // Footer icons (hover highlight / hint are drawn as a light overlay)
-            foreach (var action in new[] { CardAction.Pin, CardAction.Rename, CardAction.Folder })
+            // Footer icons: rename, preview-sound mute toggle, show in folder (hover highlight / hint are drawn as overlay)
+            foreach (var action in new[] { CardAction.Rename, CardAction.PreviewSound, CardAction.Folder })
             {
                 var r = ClipCard.FooterButtonRectRaw(v.Width, v.Height, sc, action);
-                var icon = action switch { CardAction.Pin => AppIcon.Check, CardAction.Rename => AppIcon.Pencil, _ => AppIcon.Folder };
-                Color col = action == CardAction.Pin ? v.PinColor : Theme.TextDim;
+                var icon = action switch { CardAction.Rename => AppIcon.Pencil, CardAction.PreviewSound => v.PreviewIcon, _ => AppIcon.Folder };
+                Color col = action == CardAction.PreviewSound ? v.PreviewColor : Theme.TextDim;
                 float ic = F(14);
                 Theme.DrawIcon(g, icon, new RectangleF(r.X + (r.Width - ic) / 2f, r.Y + (r.Height - ic) / 2f, ic, ic), col);
             }
@@ -302,18 +288,25 @@ internal sealed class LibraryPage : Panel
         private CardAction _pressAction = CardAction.None;
         private int _previewIndex = -1;
         private GdiBitmap? _cardBg;
+        private readonly TextBox _renameBox;
+        private int _renameIndex = -1;
+        private string _renameOriginal = string.Empty;
+        private bool _renameClosing;
 
         public event Action? ViewportChanged;
         public event Action? ScrollStarted;
         public event Action? ScrollEnded;
         public event Action<int>? CardOpenRequested;
         public event Action<int, CardAction>? CardActionRequested;
+        public event Action<int, string>? RenameCommitted;
         public event Action<int>? HoverStart;
         public event Action<int>? HoverEnd;
 
         public IEnumerable<ClipCard> Cards => _cards.Values;
         public double ScrollOffset => _scroll;
         public bool IsScrolling => _dragging || _anim.Enabled;
+        /// <summary>Whether hover previews currently play audio (drives the music-note icon on every card).</summary>
+        public bool PreviewSoundOn { get; set; }
 
         protected override CreateParams CreateParams
         {
@@ -335,6 +328,92 @@ internal sealed class LibraryPage : Panel
             _anim.Tick += (_, _) => OnAnimTick();
             _surface = new VideoSurface { CornerRadius = 10, Enabled = false, Visible = false, BackColor = Theme.Card, FillColor = Theme.WaveBg, PlaceholderTitle = "" };
             Controls.Add(_surface);
+            _renameBox = new TextBox
+            {
+                Visible = false, BorderStyle = BorderStyle.FixedSingle, BackColor = Theme.Input, ForeColor = Theme.Text,
+                Font = Theme.FontButton, PlaceholderText = "Clip name…", MaxLength = 200
+            };
+            _renameBox.KeyDown += OnRenameKeyDown;
+            _renameBox.LostFocus += (_, _) => CommitRename();
+            Controls.Add(_renameBox);
+        }
+
+        // ------------------------------------------------------------------ Inline rename (no dialog)
+
+        private Rectangle TitleRectFor(ClipCard card)
+        {
+            var b = card.Bounds;
+            int imgH = (int)Math.Round(Math.Max(20, b.Width - Theme.S(this, 12)) * 9.0 / 16.0);
+            int ty = b.Y + Theme.S(this, 6) + imgH + Theme.S(this, 8);
+            return new Rectangle(b.X + Theme.S(this, 10), ty - Theme.S(this, 2), b.Width - Theme.S(this, 20), Theme.S(this, 26));
+        }
+
+        public void BeginRename(ClipCard card)
+        {
+            if (IsDisposed || card.Owner == null || !_cards.TryGetValue(card.Index, out var active) || !ReferenceEquals(active, card)) return;
+            if (_renameIndex >= 0) CommitRename();
+            _renameIndex = card.Index;
+            _renameOriginal = ClipTitles.IsUntitled(card.Clip) ? string.Empty : card.Clip.Title;
+            var r = Rectangle.Intersect(TitleRectFor(card), ClientRectangle);
+            if (r.Width < 40 || r.Height < 10) return;
+            _renameClosing = true;
+            try
+            {
+                _renameBox.Text = _renameOriginal;
+                _renameBox.Bounds = r;
+                _renameBox.Visible = true;
+                _renameBox.BringToFront();
+            }
+            finally { _renameClosing = false; }
+            InvalidateCardRect(card.Bounds);
+            _renameBox.Focus();
+            _renameBox.SelectAll();
+        }
+
+        private void OnRenameKeyDown(object? sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                CommitRename();
+                Focus();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                CancelRename();
+                Focus();
+            }
+        }
+
+        public void CommitRename()
+        {
+            if (_renameClosing || _renameIndex < 0) return;
+            int idx = _renameIndex;
+            string original = _renameOriginal;
+            string text = _renameBox.Text.Trim();
+            HideRenameBox();
+            if (text.Length == 0 || string.Equals(text, original, StringComparison.Ordinal)) return;
+            RenameCommitted?.Invoke(idx, text);
+        }
+
+        public void CancelRename()
+        {
+            if (_renameIndex < 0) return;
+            HideRenameBox();
+        }
+
+        private void HideRenameBox()
+        {
+            if (_renameIndex < 0) return;
+            int idx = _renameIndex;
+            _renameIndex = -1;
+            _renameClosing = true;
+            try { _renameBox.Visible = false; }
+            finally { _renameClosing = false; }
+            if (!IsDisposed && _cards.TryGetValue(idx, out var card)) InvalidateCardRect(card.Bounds);
         }
 
         private int ScrollbarReserve => Theme.S(this, 14);
@@ -343,6 +422,7 @@ internal sealed class LibraryPage : Panel
 
         private void NotifyScrollStarted()
         {
+            if (_renameIndex >= 0) CommitRename();
             if (_scrollActive) return;
             _scrollActive = true;
             UpdateHover(-1, CardAction.None);
@@ -394,6 +474,7 @@ internal sealed class LibraryPage : Panel
 
         public void SetItems(int count, bool keepScroll)
         {
+            if (_renameIndex >= 0) CancelRename();
             double saved = keepScroll ? _scroll : 0;
             _itemCount = Math.Max(0, count);
             _anim.Stop();
@@ -457,6 +538,7 @@ internal sealed class LibraryPage : Panel
                     removed.Render?.Dispose();
                     removed.Render = null;
                     if (_previewIndex == key) HidePreview();
+                    if (_renameIndex == key) CancelRename();
                 }
             }
             for (int i = first; i <= last && i < _itemCount; i++)
@@ -489,7 +571,7 @@ internal sealed class LibraryPage : Panel
             if (card.RenderQueued || card.Owner == null || IsDisposed) return;
             card.RenderQueued = true;
             CardVisual visual;
-            try { visual = CardVisual.Create(this, card, _cardWidth, _cardHeight); }
+            try { visual = CardVisual.Create(this, card, _cardWidth, _cardHeight, PreviewSoundOn); }
             catch (Exception ex) { Log.Warn("Card snapshot failed", ex); card.RenderQueued = false; return; }
             _inFlight.Add(visual);
             _ = Task.Run(() => RenderCardCore(card, visual));
@@ -517,7 +599,6 @@ internal sealed class LibraryPage : Panel
         {
             _inFlight.Remove(visual);
             card.RenderQueued = false;
-            visual.DisposeFonts();
             if (IsDisposed || bmp == null) { bmp?.Dispose(); return; }
             if (!_cards.TryGetValue(card.Index, out var active) || !ReferenceEquals(active, card))
             {
@@ -857,6 +938,7 @@ internal sealed class LibraryPage : Panel
                 _trackRect = _thumbRect = Rectangle.Empty;
                 return;
             }
+            if (_renameIndex >= 0) CommitRename();
             double saved = _scroll;
             UpdateMetrics();
             _scroll = _target = Math.Clamp(saved, 0, MaxScroll);
@@ -869,10 +951,10 @@ internal sealed class LibraryPage : Panel
 
         // ------------------------------------------------------------------ Painting
 
-        private static string HintFor(ClipCard card, CardAction action) => action switch
+        private string HintFor(ClipCard card, CardAction action) => action switch
         {
-            CardAction.Pin => card.Clip.IsCloudOnly ? "Save to this PC" : "Pin: keep on this PC",
             CardAction.Rename => "Rename",
+            CardAction.PreviewSound => PreviewSoundOn ? "Preview sound: on – click to mute" : "Preview sound: off – click to unmute",
             CardAction.Folder => "Show in folder",
             _ => "Click to open"
         };
@@ -904,6 +986,12 @@ internal sealed class LibraryPage : Panel
                             FastGdi.Blit(hDst, b.X, b.Y, _cardBg.Width, _cardBg.Height, _cardBg.Hdc);
                             pendingTitles.Add(card);
                         }
+                        if (kv.Key == _renameIndex)
+                        {
+                            // Hide the cached title while the inline rename editor is open on this card.
+                            var tr = TitleRectFor(card);
+                            FastGdi.Fill(hDst, tr.X, tr.Y, tr.Width, tr.Height, Theme.Card);
+                        }
                         if (card.Render == null || card.RenderVersion != card.Version) EnsureRendered(card);
                         if (kv.Key == _hoverIndex) hovered = card;
                     }
@@ -917,10 +1005,10 @@ internal sealed class LibraryPage : Panel
                         FastGdi.FillRound(hDst, new Rectangle(b.X + r.X, b.Y + r.Y, r.Width, r.Height), Theme.CardAlt, Theme.S(this, 8));
                     }
                     // Clear the footer hint area (the cached card bitmap has no hint text)
-                    int pinX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Pin).X;
+                    int firstBtnX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Rename).X;
                     int hx = b.X + Theme.S(this, 10);
                     int hy = b.Y + b.Height - Theme.S(this, 8) - Theme.S(this, 28);
-                    FastGdi.Fill(hDst, hx, hy, Math.Max(0, pinX - Theme.S(this, 14) - hx), Theme.S(this, 28), Theme.Card);
+                    FastGdi.Fill(hDst, hx, hy, Math.Max(0, firstBtnX - Theme.S(this, 14) - hx), Theme.S(this, 28), Theme.Card);
                 }
                 if (MaxScroll > 0 && !_trackRect.IsEmpty)
                 {
@@ -935,6 +1023,7 @@ internal sealed class LibraryPage : Panel
             // Placeholder titles for cards still rendering in the background
             foreach (var card in pendingTitles)
             {
+                if (card.Index == _renameIndex) continue;
                 var b = card.Bounds;
                 int imgH = (int)Math.Round(Math.Max(20, b.Width - Theme.S(this, 12)) * 9.0 / 16.0);
                 int ty = b.Y + Theme.S(this, 6) + imgH + Theme.S(this, 8);
@@ -951,14 +1040,19 @@ internal sealed class LibraryPage : Panel
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 Theme.DrawRound(g, Theme.Alpha(Theme.Accent, 130), Theme.S(this, 1.6f), new RectangleF(b.X + 0.5f, b.Y + 0.5f, b.Width - 1f, b.Height - 1f), Theme.S(this, 14));
                 int hx = b.X + Theme.S(this, 12);
-                int pinX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Pin).X;
+                int firstBtnX = b.X + ClipCard.FooterButtonRect(this, b.Width, b.Height, CardAction.Rename).X;
                 int hy = b.Y + b.Height - Theme.S(this, 8) - Theme.S(this, 28);
-                TextRenderer.DrawText(g, HintFor(hovered, _hoverAction), Theme.FontTiny, new Rectangle(hx, hy, Math.Max(10, pinX - hx - Theme.S(this, 6)), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
+                TextRenderer.DrawText(g, HintFor(hovered, _hoverAction), Theme.FontTiny, new Rectangle(hx, hy, Math.Max(10, firstBtnX - hx - Theme.S(this, 6)), Theme.S(this, 28)), Theme.Accent, Theme.LeftCenter);
                 if (_hoverAction != CardAction.None)
                 {
                     var r = ClipCard.FooterButtonRect(this, b.Width, b.Height, _hoverAction);
-                    var icon = _hoverAction switch { CardAction.Pin => AppIcon.Check, CardAction.Rename => AppIcon.Pencil, _ => AppIcon.Folder };
-                    Color col = _hoverAction == CardAction.Pin ? (hovered.Clip.Pinned ? Theme.Accent : Theme.Text) : Theme.Text;
+                    var icon = _hoverAction switch
+                    {
+                        CardAction.Rename => AppIcon.Pencil,
+                        CardAction.PreviewSound => PreviewSoundOn ? AppIcon.MusicNote : AppIcon.MusicNoteOff,
+                        _ => AppIcon.Folder
+                    };
+                    Color col = _hoverAction == CardAction.PreviewSound ? (PreviewSoundOn ? Theme.Accent : Theme.Text) : Theme.Text;
                     float ic = Theme.S(this, 14);
                     Theme.DrawIcon(g, icon, new RectangleF(b.X + r.X + (r.Width - ic) / 2f, b.Y + r.Y + (r.Height - ic) / 2f, ic, ic), col);
                 }
@@ -1043,7 +1137,7 @@ internal sealed class LibraryPage : Panel
         _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleLeft };
         Controls.Add(_countLabel);
 
-        _grid = new SmoothClipGrid(CreateCardAt);
+        _grid = new SmoothClipGrid(CreateCardAt) { PreviewSoundOn = _host.Settings.PreviewSoundEnabled };
         _grid.ViewportChanged += () =>
         {
             if (_previewPlayer != null) StopPreview();
@@ -1059,10 +1153,17 @@ internal sealed class LibraryPage : Panel
             var clip = _filteredClips[idx];
             switch (action)
             {
-                case CardAction.Pin: _ = PinClipAsync(clip); break;
-                case CardAction.Rename: _ = RenameClipAsync(clip); break;
+                case CardAction.Rename:
+                    var card = _grid.CardForIndex(idx);
+                    if (card != null) _grid.BeginRename(card);
+                    break;
+                case CardAction.PreviewSound: TogglePreviewSoundFromCard(); break;
                 case CardAction.Folder: OpenClipInExplorer(clip); break;
             }
+        };
+        _grid.RenameCommitted += (idx, title) =>
+        {
+            if (idx >= 0 && idx < _filteredClips.Count) _ = CommitRenameAsync(_filteredClips[idx], title);
         };
         _grid.HoverStart += idx => { var card = _grid.CardForIndex(idx); if (card != null) OnCardHoverStart(card); };
         _grid.HoverEnd += OnCardHoverEnd;
@@ -1095,7 +1196,35 @@ internal sealed class LibraryPage : Panel
     {
         // No rebuild on tab switch: cards, thumbnails and scroll position stay; sync quietly when needed.
         RefreshCloudBadges();
+        if (_grid.PreviewSoundOn != _host.Settings.PreviewSoundEnabled) SetPreviewSoundState(_host.Settings.PreviewSoundEnabled);
         if ((DateTime.UtcNow - _lastAutoSyncUtc).TotalSeconds > 20) _ = SyncAsync(false);
+    }
+
+    /// <summary>Updates the music-note icon on all cards when the global hover-preview sound setting changed.</summary>
+    private void SetPreviewSoundState(bool on)
+    {
+        _grid.PreviewSoundOn = on;
+        foreach (var card in _grid.Cards.ToList())
+        {
+            card.Version++;
+            _grid.CardContentChanged(card);
+        }
+    }
+
+    private void TogglePreviewSoundFromCard()
+    {
+        bool on = !_host.Settings.PreviewSoundEnabled;
+        _host.Settings.PreviewSoundEnabled = on;
+        _host.MarkSettingsDirty();
+        SetPreviewSoundState(on);
+        _host.SettingsPageControl?.RefreshFromSettings();
+        _host.SetToast(on ? "Preview sound ON – hover previews now play audio." : "Preview sound OFF – hover previews are muted.", on ? ToastKind.Info : ToastKind.Warning, 3);
+        if (_previewCard != null && _previewPlayer != null)
+        {
+            var card = _previewCard;
+            StopPreview();
+            StartPreview(card);
+        }
     }
 
     /// <summary>Starts a background library sync (e.g. after the data folder changed).</summary>
@@ -1529,31 +1658,17 @@ internal sealed class LibraryPage : Panel
         _ = _host.RefreshCloudAsync(false);
     }
 
-    private async Task PinClipAsync(LibraryClip clip)
+    /// <summary>Applies an inline card rename immediately (no dialog) – MKV tag/file name and cloud copy are updated.</summary>
+    private async Task CommitRenameAsync(LibraryClip clip, string newTitle)
     {
         StopPreview();
-        if (clip.IsCloudOnly)
-        {
-            await _host.DownloadCloudClipAsync(clip);
-            ReloadFromLibrary();
-            return;
-        }
-        await _host.TogglePinAsync(clip);
-        ReloadFromLibrary();
-    }
-
-    private async Task RenameClipAsync(LibraryClip clip)
-    {
-        StopPreview();
-        using var dlg = new RenameDialog(ClipTitles.IsUntitled(clip) ? string.Empty : clip.Title);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        string newTitle = dlg.NewTitle;
-        if (string.IsNullOrWhiteSpace(newTitle)) return;
+        newTitle = newTitle.Trim();
+        if (newTitle.Length == 0) return;
         bool cloudOnly = clip.IsCloudOnly;
         _host.SetToast(cloudOnly ? "Renaming clip in the cloud …" : "Updating title (MKV tag + file name) …", ToastKind.Info, 4);
         try
         {
-            var updated = await _host.RenameClipAsync(clip, newTitle.Trim());
+            var updated = await _host.RenameClipAsync(clip, newTitle);
             ReloadFromLibrary();
             if (updated != null)
                 _host.SetToast(cloudOnly ? "Rename queued for the cloud copy." : $"Title changed: {ClipTitles.DisplayTitle(updated)}", ToastKind.Info, 4);

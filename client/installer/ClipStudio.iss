@@ -8,7 +8,7 @@
 ; cache, logs, config) is chosen on first start in the setup assistant and is never touched by the uninstaller.
 
 #define AppName "ClipStudio"
-#define AppVersion "2.3.0"
+#define AppVersion "2.3.1"
 #define AppPublisher "BenGhosti"
 #define AppCopyright "Copyright (c) 2026 BenGhosti"
 #define AppExeName "ClipStudio.exe"
@@ -37,7 +37,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 MinVersion=10.0.19041
-VersionInfoVersion=2.3.0.0
+VersionInfoVersion=2.3.1.0
 VersionInfoProductName={#AppName}
 VersionInfoDescription=ClipStudio setup
 VersionInfoCompany={#AppPublisher}
