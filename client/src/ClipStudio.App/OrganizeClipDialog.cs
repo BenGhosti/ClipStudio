@@ -17,7 +17,7 @@ internal sealed class OrganizeClipDialog : Form
     public OrganizeClipDialog(MainForm host, LibraryClip clip, IReadOnlyList<string>? knownCategories = null, IReadOnlyList<string>? knownTags = null)
     {
         AutoScaleMode = AutoScaleMode.None;
-        Text = "Organize clip";
+        Text = "Organize clip – tags & visibility";
         BackColor = Theme.Bg;
         ForeColor = Theme.Text;
         Font = Theme.FontBase;
@@ -61,15 +61,15 @@ internal sealed class OrganizeClipDialog : Form
         };
         Controls.Add(_tagsBox);
         var tagsHint = MakeHint(knownTags is { Count: > 0 }
-            ? "Existing: " + string.Join(" · ", knownTags.Take(8))
-            : "Separate tags with commas; duplicates are removed automatically.");
+            ? "New tags are created automatically. Existing: " + string.Join(" · ", knownTags.Take(7))
+            : "Type tags separated by commas – new tags are created automatically.");
         Controls.Add(tagsHint);
 
         _hiddenToggle = new ToggleSwitch { BackColor = Theme.Bg, Checked = clip.Hidden };
         Controls.Add(_hiddenToggle);
         var hiddenLabel = new Label
         {
-            Text = "Hide from library", BackColor = Theme.Bg, ForeColor = Theme.Text, Font = Theme.FontLabel,
+            Text = "Hide clip (invisible in library)", BackColor = Theme.Bg, ForeColor = Theme.Text, Font = Theme.FontLabel,
             AutoSize = false, UseMnemonic = false
         };
         Controls.Add(hiddenLabel);

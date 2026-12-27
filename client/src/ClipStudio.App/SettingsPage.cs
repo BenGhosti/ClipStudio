@@ -28,7 +28,14 @@ internal sealed class SettingsPage : Panel
 
     private readonly MainForm _host;
     private readonly Panel _content;
+    private readonly Label _navTitle;
+    private readonly FlatButton[] _navButtons;
+    private int _section;
+    private int _contentHeight;
     private bool _layingOut;
+
+    private static readonly string[] SectionNames = ["General", "Preview & Microphone", "Library & Storage", "Sound & Overlay", "ClipStudio Cloud", "About & License"];
+    private static readonly AppIcon[] SectionIcons = [AppIcon.Refresh, AppIcon.Mic, AppIcon.Folder, AppIcon.MusicNote, AppIcon.Waveform, AppIcon.Tag];
 
     // Cards
     private readonly DrawCard _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard;
@@ -47,7 +54,7 @@ internal sealed class SettingsPage : Panel
     private readonly MicLevelBar _micLevelBar;
     private readonly System.Windows.Forms.Timer _micTestTimer = new() { Interval = 45 };
     private MicLevelMonitor? _micMonitor;
-    private bool _micLive, _clapMeasuring;
+    private bool _micLive, _clapMeasuring, _micBusy;
     private int _clapTestId;
 
     // Storage analyzer
@@ -103,9 +110,27 @@ internal sealed class SettingsPage : Panel
         _host = host;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
         BackColor = Theme.Bg;
-        AutoScroll = true;
-        _content = new Panel { BackColor = Theme.Bg, Location = new Point(0, 0) };
+        AutoScroll = false;
+        _content = new Panel { BackColor = Theme.Bg, Location = new Point(0, 0), AutoScroll = true };
+        _content.ClientSizeChanged += (_, _) => { if (!_layingOut && _navButtons != null) LayoutCards(); };
         Controls.Add(_content);
+
+        _navTitle = new Label { Text = "SETTINGS", BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSection, AutoSize = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
+        Controls.Add(_navTitle);
+        _navButtons = new FlatButton[SectionNames.Length];
+        for (int i = 0; i < _navButtons.Length; i++)
+        {
+            int idx = i;
+            var nb = new FlatButton
+            {
+                Text = SectionNames[i], Icon = SectionIcons[i], IconSize = 14, Style = ButtonStyle.Ghost,
+                Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall
+            };
+            nb.Click += (_, _) => SetSection(idx);
+            _navButtons[i] = nb;
+            Controls.Add(nb);
+        }
+        _section = 0;
 
         _generalCard = MakeCard("GENERAL · HOTKEY · UPDATES", PaintGeneralCard);
         _previewCard = MakeCard("PREVIEW & MICROPHONE", PaintPreviewCard);
@@ -209,7 +234,7 @@ internal sealed class SettingsPage : Panel
         _gateValueLabel = new Label { BackColor = Theme.Card, ForeColor = Theme.TextMuted, Font = Theme.FontLabel, TextAlign = ContentAlignment.MiddleRight, Text = "-42 dB" };
         _previewCard.Controls.Add(_gateValueLabel);
         _micLiveButton = MakeButton("Live test", AppIcon.Mic, ButtonStyle.Dark);
-        _micLiveButton.Click += (_, _) => ToggleMicLiveTest();
+        _micLiveButton.Click += async (_, _) => await ToggleMicLiveTestAsync();
         _micClapButton = MakeButton("Clap test", AppIcon.Waveform, ButtonStyle.Dark);
         _micClapButton.Click += async (_, _) => await RunClapTestAsync();
         _micTestLabel = MakeCardLabel(Theme.FontTiny, Theme.TextDim);
@@ -391,10 +416,42 @@ internal sealed class SettingsPage : Panel
     private void OnChildMouseWheel(object? sender, MouseEventArgs e)
     {
         if (e is HandledMouseEventArgs h) h.Handled = true;
-        int max = Math.Max(0, _content.Height - ClientSize.Height);
-        int current = Math.Max(0, -AutoScrollPosition.Y);
+        int max = Math.Max(0, _contentHeight - _content.ClientSize.Height);
+        int current = Math.Max(0, -_content.AutoScrollPosition.Y);
         int target = Math.Clamp(current - e.Delta, 0, max);
-        if (target != current) AutoScrollPosition = new Point(0, target);
+        if (target != current) _content.AutoScrollPosition = new Point(0, target);
+    }
+
+    private void SetSection(int index)
+    {
+        index = Math.Clamp(index, 0, SectionNames.Length - 1);
+        if (index == _section) return;
+        if (_section == 1) StopMicTest();
+        _section = index;
+        for (int i = 0; i < _navButtons.Length; i++)
+        {
+            bool active = i == _section;
+            _navButtons[i].Style = active ? ButtonStyle.Primary : ButtonStyle.Ghost;
+            _navButtons[i].AccentOverride = active ? Theme.Accent : null;
+            _navButtons[i].ForegroundOverride = active ? Theme.OnAccent : null;
+            _navButtons[i].Invalidate();
+        }
+        _content.AutoScrollPosition = Point.Empty;
+        LayoutCards();
+        _content.Invalidate();
+        if (_section == 2 && !_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
+    }
+
+    private void InvalidateSectionNav()
+    {
+        for (int i = 0; i < _navButtons.Length; i++)
+        {
+            bool active = i == _section;
+            _navButtons[i].Style = active ? ButtonStyle.Primary : ButtonStyle.Ghost;
+            _navButtons[i].AccentOverride = active ? Theme.Accent : null;
+            _navButtons[i].ForegroundOverride = active ? Theme.OnAccent : null;
+            _navButtons[i].Invalidate();
+        }
     }
 
     private static DrawCard MakeCard(string title, Action<Graphics, DrawCard> body) => new()
@@ -435,24 +492,14 @@ internal sealed class SettingsPage : Panel
         _layingOut = true;
         try
         {
-            // ClientSize already excludes the vertical scrollbar once AutoScroll shows it.
-            int cw = Math.Max(Theme.S(this, 640), ClientSize.Width);
-            _content.Width = cw;
-            int pad = Theme.S(this, 16), gap = Theme.S(this, 14), y = Theme.S(this, 12);
-            void Place(DrawCard card, int height)
-            {
-                card.Bounds = new Rectangle(pad, y, Math.Max(Theme.S(this, 400), cw - pad * 2), Theme.S(this, height));
-                y += card.Height + gap;
-            }
-            Place(_generalCard, 232);
-            Place(_previewCard, 292);
-            Place(_storageCard, 232);
-            Place(_analyzerCard, 440);
-            Place(_soundCard, 180);
-            Place(_overlayCard, 146);
-            Place(_cloudCard, 540);
-            Place(_aboutCard, 286);
-            _content.Height = y + Theme.S(this, 8);
+            int navW = Theme.S(this, 214);
+            int navPad = Theme.S(this, 14);
+            _navTitle.Bounds = new Rectangle(navPad + Theme.S(this, 4), Theme.S(this, 10), navW - navPad * 2, Theme.S(this, 18));
+            int ny = Theme.S(this, 38), nh = Theme.S(this, 38), ngap = Theme.S(this, 6);
+            for (int i = 0; i < _navButtons.Length; i++)
+                _navButtons[i].Bounds = new Rectangle(navPad, ny + i * (nh + ngap), navW - navPad * 2, nh);
+            _content.Bounds = new Rectangle(navW, 0, Math.Max(Theme.S(this, 520), Width - navW), Math.Max(Theme.S(this, 200), Height));
+            InvalidateSectionNav();
             LayoutCards();
         }
         finally { _layingOut = false; }
@@ -461,6 +508,49 @@ internal sealed class SettingsPage : Panel
     private void LayoutCards()
     {
         if (_hotkeyBox is null || _aboutLicense is null || _cloudSave is null || _storageStatus is null) return;
+        _layingOut = true;
+        try
+        {
+            var visibleCards = _section switch
+            {
+                0 => new[] { _generalCard },
+                1 => new[] { _previewCard },
+                2 => new[] { _storageCard, _analyzerCard },
+                3 => new[] { _soundCard, _overlayCard },
+                4 => new[] { _cloudCard },
+                _ => new[] { _aboutCard }
+            };
+            int heightsFor(int i) => visibleCards[i] switch
+            {
+                var x when ReferenceEquals(x, _generalCard) => 232,
+                var x when ReferenceEquals(x, _previewCard) => 330,
+                var x when ReferenceEquals(x, _storageCard) => 232,
+                var x when ReferenceEquals(x, _analyzerCard) => 440,
+                var x when ReferenceEquals(x, _soundCard) => 180,
+                var x when ReferenceEquals(x, _overlayCard) => 146,
+                var x when ReferenceEquals(x, _cloudCard) => 540,
+                _ => 286
+            };
+            int contentAvail = Math.Max(Theme.S(this, 440), _content.ClientSize.Width - Theme.S(this, 28));
+            int cardW = Math.Max(Theme.S(this, 400), contentAvail - Theme.S(this, 28));
+            int pad = Theme.S(this, 16), gap = Theme.S(this, 14), y = Theme.S(this, 12);
+            foreach (var card in new[] { _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard })
+                card.Visible = visibleCards.Contains(card);
+            for (int i = 0; i < visibleCards.Length; i++)
+            {
+                var card = visibleCards[i];
+                card.Bounds = new Rectangle(pad, y, cardW, Theme.S(this, heightsFor(i)));
+                y += card.Height + gap;
+            }
+            _contentHeight = y + Theme.S(this, 8);
+            _content.AutoScrollMinSize = new Size(0, _contentHeight);
+            LayoutCardControls();
+        }
+        finally { _layingOut = false; }
+    }
+
+    private void LayoutCardControls()
+    {
         // General
         var c = _generalCard;
         int cw = c.Width;
@@ -612,6 +702,7 @@ internal sealed class SettingsPage : Panel
 
     private void OnMicTestTick()
     {
+        if (_micBusy) return;
         var m = _micMonitor;
         if (m == null || !m.IsRunning) return;
         double peak = m.PeakDb, rms = m.RmsDb;
@@ -623,55 +714,105 @@ internal sealed class SettingsPage : Panel
         _micTestLabel.Text = $"Live: {peak:0} dBFS peak ({rms:0} RMS) · gate would be {(open ? "OPEN" : "closed")}.";
     }
 
-    private bool StartMicMonitor(bool live)
+    private async Task<bool> StartMicMonitorAsync(bool live)
     {
+        if (_micBusy) return false;
+        _micBusy = true;
+        UpdateMicButtons();
         try
         {
             _micMonitor ??= new MicLevelMonitor();
-            if (!_micMonitor.IsRunning) _micMonitor.Start(_host.Settings.MicDeviceId);
+            string? deviceId = _host.Settings.MicDeviceId;
+            // WASAPI device startup can take a moment (especially after the device was idle) - never block the UI thread.
+            if (!_micMonitor.IsRunning) await Task.Run(() => _micMonitor.Start(deviceId));
+            if (IsDisposed) return false;
             _micLive = live;
             _micLevelBar.Reset();
             _micTestTimer.Start();
-            UpdateMicButtons();
             return true;
         }
         catch (Exception ex)
         {
             Log.Warn("Microphone test could not start", ex);
-            _micMonitor?.Stop();
+            try { await Task.Run(() => _micMonitor?.Stop()); } catch { /* ignore */ }
             _micLive = false;
             _micTestTimer.Stop();
-            _micTestLabel.ForeColor = Theme.Amber;
-            _micTestLabel.Text = "Microphone test failed: " + ex.Message;
-            UpdateMicButtons();
+            if (!IsDisposed)
+            {
+                _micTestLabel.ForeColor = Theme.Amber;
+                _micTestLabel.Text = "Microphone test failed: " + ex.Message;
+            }
             return false;
+        }
+        finally
+        {
+            _micBusy = false;
+            if (!IsDisposed) UpdateMicButtons();
         }
     }
 
     private void UpdateMicButtons()
     {
         if (_micLiveButton == null || _micLiveButton.IsDisposed) return;
-        _micLiveButton.Text = _micLive ? "Stop test" : "Live test";
+        _micLiveButton.Text = _micBusy ? "Please wait…" : _micLive ? "Stop test" : "Live test";
         _micLiveButton.Icon = _micLive ? AppIcon.Stop : AppIcon.Mic;
+        _micLiveButton.Enabled = !_micBusy;
+        if (_micClapButton != null && !_micClapButton.IsDisposed) _micClapButton.Enabled = !_micBusy && !_clapMeasuring;
         _micLiveButton.Invalidate();
     }
 
-    private void ToggleMicLiveTest()
+    private async Task ToggleMicLiveTestAsync()
     {
-        if (_micLive) { StopMicTest(); return; }
-        if (!StartMicMonitor(live: true)) return;
+        if (_micBusy) return;
+        if (_micLive) { await StopMicTestAsync(); return; }
+        _micTestLabel.ForeColor = Theme.TextMuted;
+        _micTestLabel.Text = "Starting microphone…";
+        if (!await StartMicMonitorAsync(live: true) || IsDisposed) return;
         _micTestLabel.ForeColor = Theme.TextDim;
         _micTestLabel.Text = "Listening… speak normally, then be quiet to watch the gate.";
     }
 
+    private async Task StopMicTestAsync()
+    {
+        _clapTestId++;
+        _clapMeasuring = false;
+        _micTestTimer.Stop();
+        _micBusy = true;
+        UpdateMicButtons();
+        if (_micTestLabel != null && !_micTestLabel.IsDisposed)
+        {
+            _micTestLabel.ForeColor = Theme.TextMuted;
+            _micTestLabel.Text = "Stopping microphone…";
+        }
+        try { await Task.Run(() => _micMonitor?.Stop()); } catch { /* ignore */ }
+        _micBusy = false;
+        _micLive = false;
+        if (IsDisposed) return;
+        _micLevelBar.Reset();
+        _micTestLabel.ForeColor = Theme.TextDim;
+        _micTestLabel.Text = "Start Live test or Clap test – nothing is recorded.";
+        UpdateMicButtons();
+    }
+
     private async Task RunClapTestAsync()
     {
-        if (_clapMeasuring) return;
+        if (_clapMeasuring || _micBusy) return;
         bool wasLive = _micLive;
         int id = ++_clapTestId;
         _clapMeasuring = true;
-        _micClapButton.Enabled = false;
-        if (!StartMicMonitor(live: wasLive)) { _clapMeasuring = false; _micClapButton.Enabled = true; return; }
+        UpdateMicButtons();
+        if (!await StartMicMonitorAsync(live: wasLive))
+        {
+            _clapMeasuring = false;
+            if (!IsDisposed) UpdateMicButtons();
+            return;
+        }
+        if (IsDisposed || id != _clapTestId)
+        {
+            _clapMeasuring = false;
+            if (!IsDisposed) UpdateMicButtons();
+            return;
+        }
         _micMonitor!.ResetPeak();
         _micLevelBar.Reset();
         _micTestLabel.ForeColor = Theme.TextMuted;
@@ -679,7 +820,6 @@ internal sealed class SettingsPage : Panel
         try { await Task.Delay(3000); } catch { /* ignore */ }
         if (IsDisposed || id != _clapTestId) return;
         _clapMeasuring = false;
-        _micClapButton.Enabled = true;
         double peak = _micMonitor.MaxPeakDb;
         int threshold = _host.Settings.MicNoiseGateThresholdDb;
         bool above = peak >= threshold;
@@ -691,20 +831,21 @@ internal sealed class SettingsPage : Panel
         if (!wasLive)
         {
             _micTestTimer.Stop();
-            _micMonitor.Stop();
+            try { await Task.Run(() => _micMonitor.Stop()); } catch { /* ignore */ }
             _micLive = false;
-            UpdateMicButtons();
         }
+        if (!IsDisposed) UpdateMicButtons();
     }
 
     private void StopMicTest()
     {
         _clapTestId++;
         _clapMeasuring = false;
+        _micBusy = false;
         _micTestTimer.Stop();
         try { _micMonitor?.Stop(); } catch { /* ignore */ }
         _micLive = false;
-        _micLevelBar.Reset();
+        if (_micLevelBar != null && !_micLevelBar.IsDisposed) _micLevelBar.Reset();
         if (_micClapButton != null && !_micClapButton.IsDisposed) _micClapButton.Enabled = true;
         if (_micTestLabel != null && !_micTestLabel.IsDisposed)
         {
@@ -794,7 +935,7 @@ internal sealed class SettingsPage : Panel
 
     public void RefreshFromSettings()
     {
-        int scrollY = Math.Max(0, -AutoScrollPosition.Y);
+        int scrollY = Math.Max(0, -_content.AutoScrollPosition.Y);
         _cloudLoading = true;
         var s = _host.Settings;
         _hotkeyBox.SetHotkey(s.HotkeyModifiers, s.HotkeyKey);
@@ -839,14 +980,14 @@ internal sealed class SettingsPage : Panel
         RefreshCloudStatus();
         if (!_updateBusy) SetUpdateResult(_host.UpdateResult);
         foreach (var card in new[] { _generalCard, _previewCard, _storageCard, _analyzerCard, _soundCard, _overlayCard, _cloudCard, _aboutCard }) card.Invalidate();
-        if (scrollY > 0) AutoScrollPosition = new Point(0, scrollY);
+        if (scrollY > 0) _content.AutoScrollPosition = new Point(0, scrollY);
     }
 
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
         if (!Visible) StopMicTest();
-        else if (!_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
+        else if (_section == 2 && !_analyzerScanned && !_analyzerBusy) _ = ScanAnalyzerAsync();
     }
 
     protected override void Dispose(bool disposing)

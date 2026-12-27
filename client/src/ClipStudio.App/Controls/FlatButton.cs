@@ -101,6 +101,9 @@ internal class FlatButton : Control
         if (e.Button == MouseButtons.Left && Enabled)
         {
             _pressed = true;
+            _mouseInside = true;
+            // Capture the mouse until release: a tiny jitter or a focus change must never swallow a click.
+            try { Capture = true; } catch { /* handle not created in tests */ }
             Focus();
             Invalidate();
         }
@@ -109,15 +112,24 @@ internal class FlatButton : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
-        if (e.Button == MouseButtons.Left)
+        if (e.Button != MouseButtons.Left) return;
+        bool wasPressed = _pressed;
+        _pressed = false;
+        if (Capture) { try { Capture = false; } catch { /* ignore */ } }
+        Invalidate();
+        if (wasPressed && Enabled && ClientRectangle.Contains(e.Location))
         {
-            bool wasPressed = _pressed;
+            OnClick(EventArgs.Empty);
+        }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && _pressed)
+        {
             _pressed = false;
             Invalidate();
-            if (wasPressed && Enabled && ClientRectangle.Contains(e.Location))
-            {
-                OnClick(EventArgs.Empty);
-            }
         }
     }
 
@@ -154,7 +166,6 @@ internal class FlatButton : Control
     protected override void OnLostFocus(EventArgs e)
     {
         base.OnLostFocus(e);
-        _pressed = false;
         Invalidate();
     }
 

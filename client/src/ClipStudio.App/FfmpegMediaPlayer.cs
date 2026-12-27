@@ -216,7 +216,8 @@ internal sealed class FfmpegMediaPlayer : IDisposable
         var p = proc;
         proc = null;
         if (p == null) return;
-        try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { /* ignore */ }
+        // Plain Kill() avoids the tree walk overhead of Kill(entireProcessTree: true) on every pause/seek click.
+        try { if (!p.HasExited) p.Kill(); } catch { /* ignore */ }
         try { p.Dispose(); } catch { /* ignore */ }
     }
 

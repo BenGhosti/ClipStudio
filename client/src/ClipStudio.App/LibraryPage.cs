@@ -18,7 +18,7 @@ internal sealed class LibraryPage : Panel
 {
     private const int ThumbCacheLimit = 320;
 
-    private enum CardAction { None, Rename, PreviewSound, Folder }
+    private enum CardAction { None, Rename, Organize, PreviewSound, Folder }
 
     /// <summary>Model for one card (no window handle – the grid draws cached bitmaps for it).</summary>
     private sealed class ClipCard
@@ -73,8 +73,9 @@ internal sealed class LibraryPage : Panel
             int y = listMode ? (cardH - b) / 2 : cardH - S(8) - b - S(5);
             int folderX = cardW - pad - b;
             int previewX = folderX - b - gap;
-            int renameX = previewX - b - gap;
-            int x = action switch { CardAction.Rename => renameX, CardAction.PreviewSound => previewX, _ => folderX };
+            int organizeX = previewX - b - gap;
+            int renameX = organizeX - b - gap;
+            int x = action switch { CardAction.Rename => renameX, CardAction.Organize => organizeX, CardAction.PreviewSound => previewX, _ => folderX };
             return new Rectangle(x, y, b, b);
         }
 
@@ -84,7 +85,7 @@ internal sealed class LibraryPage : Panel
         public CardAction HitAction(Point local)
         {
             if (Owner is not SmoothClipGrid g) return CardAction.None;
-            foreach (var a in new[] { CardAction.Rename, CardAction.PreviewSound, CardAction.Folder })
+            foreach (var a in new[] { CardAction.Rename, CardAction.Organize, CardAction.PreviewSound, CardAction.Folder })
                 if (g.FooterRect(Bounds.Width, Bounds.Height, a).Contains(local)) return a;
             return CardAction.None;
         }
@@ -265,10 +266,10 @@ internal sealed class LibraryPage : Panel
             TextRenderer.DrawText(g, v.Meta2, v.FontTiny, new Rectangle(tx, y, tw, S(17)), Theme.TextDim, Theme.LeftCenter);
 
             // Footer icons: rename, preview-sound mute toggle, show in folder (hover highlight / hint are drawn as overlay)
-            foreach (var action in new[] { CardAction.Rename, CardAction.PreviewSound, CardAction.Folder })
+            foreach (var action in new[] { CardAction.Rename, CardAction.Organize, CardAction.PreviewSound, CardAction.Folder })
             {
                 var r = ClipCard.FooterButtonRectRaw(v.Width, v.Height, sc, action);
-                var icon = action switch { CardAction.Rename => AppIcon.Pencil, CardAction.PreviewSound => v.PreviewIcon, _ => AppIcon.Folder };
+                var icon = action switch { CardAction.Rename => AppIcon.Pencil, CardAction.Organize => AppIcon.Tag, CardAction.PreviewSound => v.PreviewIcon, _ => AppIcon.Folder };
                 Color col = action == CardAction.PreviewSound ? v.PreviewColor : Theme.TextDim;
                 float ic = F(14);
                 Theme.DrawIcon(g, icon, new RectangleF(r.X + (r.Width - ic) / 2f, r.Y + (r.Height - ic) / 2f, ic, ic), col);
@@ -345,10 +346,10 @@ internal sealed class LibraryPage : Panel
             if (v.Badges.Count > 0) meta += "  ·  " + string.Join("  ·  ", v.Badges.Select(b => b.Text));
             TextRenderer.DrawText(g, meta, v.FontTiny, new Rectangle(tx, ty, tw, S(16)), Theme.TextDim, Theme.LeftCenter);
 
-            foreach (var action in new[] { CardAction.Rename, CardAction.PreviewSound, CardAction.Folder })
+            foreach (var action in new[] { CardAction.Rename, CardAction.Organize, CardAction.PreviewSound, CardAction.Folder })
             {
                 var r = ClipCard.FooterButtonRectRaw(v.Width, v.Height, sc, action, listMode: true);
-                var icon = action switch { CardAction.Rename => AppIcon.Pencil, CardAction.PreviewSound => v.PreviewIcon, _ => AppIcon.Folder };
+                var icon = action switch { CardAction.Rename => AppIcon.Pencil, CardAction.Organize => AppIcon.Tag, CardAction.PreviewSound => v.PreviewIcon, _ => AppIcon.Folder };
                 Color col = action == CardAction.PreviewSound ? v.PreviewColor : Theme.TextDim;
                 float ic = F(14);
                 Theme.DrawIcon(g, icon, new RectangleF(r.X + (r.Width - ic) / 2f, r.Y + (r.Height - ic) / 2f, ic, ic), col);
@@ -394,6 +395,11 @@ internal sealed class LibraryPage : Panel
         private int _renameIndex = -1;
         private string _renameOriginal = string.Empty;
         private bool _renameClosing;
+        private readonly HashSet<int> _selected = [];
+        private int _selectionAnchor = -1;
+        public bool SelectionMode { get; private set; }
+        public IReadOnlyCollection<int> SelectedIndices => _selected;
+        public event Action? SelectionChanged;
 
         public event Action? ViewportChanged;
         public event Action? ScrollStarted;
@@ -416,6 +422,59 @@ internal sealed class LibraryPage : Panel
         public Rectangle FooterRect(int cardW, int cardH, CardAction action) =>
             ClipCard.FooterButtonRectRaw(cardW, cardH, DeviceDpi / 96f, action, ListMode);
 
+        public void SetSelectionMode(bool on)
+        {
+            if (SelectionMode == on) return;
+            SelectionMode = on;
+            _selected.Clear();
+            _selectionAnchor = -1;
+            Invalidate();
+            SelectionChanged?.Invoke();
+        }
+
+        public void ClearSelection()
+        {
+            if (_selected.Count == 0 && _selectionAnchor < 0) return;
+            _selected.Clear();
+            _selectionAnchor = -1;
+            Invalidate();
+            SelectionChanged?.Invoke();
+        }
+
+        public void SelectAll()
+        {
+            _selected.Clear();
+            for (int i = 0; i < _itemCount; i++) _selected.Add(i);
+            _selectionAnchor = 0;
+            Invalidate();
+            SelectionChanged?.Invoke();
+        }
+
+        private void ToggleSelect(int index, bool ctrl, bool shift)
+        {
+            if (index < 0 || index >= _itemCount) return;
+            if (shift && _selectionAnchor >= 0)
+            {
+                if (!ctrl) _selected.Clear();
+                int a = Math.Min(_selectionAnchor, index), b = Math.Max(_selectionAnchor, index);
+                for (int i = a; i <= b; i++) _selected.Add(i);
+            }
+            else if (ctrl)
+            {
+                if (!_selected.Remove(index)) _selected.Add(index);
+                _selectionAnchor = index;
+            }
+            else
+            {
+                bool wasOnly = _selected.Count == 1 && _selected.Contains(index);
+                _selected.Clear();
+                if (!wasOnly || shift) _selected.Add(index);
+                _selectionAnchor = index;
+            }
+            Invalidate();
+            SelectionChanged?.Invoke();
+        }
+
         /// <summary>Switches between grid and list layout and changes the grid card size (0 small, 1 medium, 2 large).</summary>
         public void SetLayout(bool listMode, int cardSize)
         {
@@ -434,6 +493,8 @@ internal sealed class LibraryPage : Panel
             _firstIdx = _lastIdx = -1;
             _hoverIndex = -1;
             _hoverAction = CardAction.None;
+            _selected.Clear();
+            _selectionAnchor = -1;
             _scroll = _target = 0;
             UpdateMetrics();
             UpdateCards(force: true);
@@ -638,9 +699,13 @@ internal sealed class LibraryPage : Panel
             DisposeAllRenders();
             _cards.Clear();
             _firstIdx = _lastIdx = -1;
+            bool hadSelection = _selected.Count > 0;
+            _selected.Clear();
+            _selectionAnchor = -1;
             UpdateMetrics();
             _scroll = _target = keepScroll ? Math.Clamp(saved, 0, MaxScroll) : 0;
             UpdateCards(force: true);
+            if (hadSelection) SelectionChanged?.Invoke();
             LayoutScrollbar();
             Invalidate();
             ViewportChanged?.Invoke();
@@ -1063,6 +1128,13 @@ internal sealed class LibraryPage : Panel
             _pressAction = CardAction.None;
             if (idx >= 0 && idx == pressIdx && action == pressAction)
             {
+                bool ctrl = (ModifierKeys & Keys.Control) != 0;
+                bool shift = (ModifierKeys & Keys.Shift) != 0;
+                if (SelectionMode || ctrl || shift)
+                {
+                    ToggleSelect(idx, ctrl, shift);
+                    return;
+                }
                 if (action == CardAction.None) CardOpenRequested?.Invoke(idx);
                 else CardActionRequested?.Invoke(idx, action);
             }
@@ -1102,9 +1174,12 @@ internal sealed class LibraryPage : Panel
 
         // ------------------------------------------------------------------ Painting
 
-        private string HintFor(ClipCard card, CardAction action) => action switch
-        {
+        private string HintFor(ClipCard card, CardAction action) => SelectionMode
+            ? (_selected.Contains(card.Index) ? "Selected – click to deselect" : "Click to select")
+            : action switch
+            {
             CardAction.Rename => "Rename",
+            CardAction.Organize => "Organize: category, tags, hide",
             CardAction.PreviewSound => PreviewSoundOn ? "Preview sound: on – click to mute" : "Preview sound: off – click to unmute",
             CardAction.Folder => "Show in folder",
             _ => "Click to open"
@@ -1211,12 +1286,31 @@ internal sealed class LibraryPage : Panel
                     var icon = _hoverAction switch
                     {
                         CardAction.Rename => AppIcon.Pencil,
+                        CardAction.Organize => AppIcon.Tag,
                         CardAction.PreviewSound => PreviewSoundOn ? AppIcon.MusicNote : AppIcon.MusicNoteOff,
                         _ => AppIcon.Folder
                     };
                     Color col = _hoverAction == CardAction.PreviewSound ? (PreviewSoundOn ? Theme.Accent : Theme.Text) : Theme.Text;
                     float ic = Theme.S(this, 14);
                     Theme.DrawIcon(g, icon, new RectangleF(b.X + r.X + (r.Width - ic) / 2f, b.Y + r.Y + (r.Height - ic) / 2f, ic, ic), col);
+                }
+            }
+
+            // Multi-select overlay: accent border + check badge on every selected card.
+            if (_selected.Count > 0)
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                foreach (var kv in _cards)
+                {
+                    if (!_selected.Contains(kv.Key)) continue;
+                    var b = kv.Value.Bounds;
+                    if (!b.IntersectsWith(clipRect)) continue;
+                    Theme.DrawRound(g, Theme.Accent, Theme.S(this, 2.2f), new RectangleF(b.X + 1f, b.Y + 1f, b.Width - 2f, b.Height - 2f), Theme.S(this, ListMode ? 12 : 14));
+                    float d = Theme.S(this, 22);
+                    var cr = new RectangleF(b.Right - d - Theme.S(this, 8), b.Y + Theme.S(this, 8), d, d);
+                    using (var fill = new SolidBrush(Theme.Accent)) g.FillEllipse(fill, cr);
+                    float ic = d * 0.58f;
+                    Theme.DrawIcon(g, AppIcon.Check, new RectangleF(cr.X + (d - ic) / 2f, cr.Y + (d - ic) / 2f, ic, ic), Theme.OnAccent);
                 }
             }
         }
@@ -1239,12 +1333,16 @@ internal sealed class LibraryPage : Panel
     private readonly MainForm _host;
     private readonly SearchBox _searchBox;
     private readonly DropdownBox _sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _categoryBox, _visibilityBox, _sortBox;
-    private readonly FlatButton _refreshButton;
+    private readonly FlatButton _refreshButton, _selectButton;
     private readonly DropdownBox _viewBox;
     private readonly Label _countLabel;
     private readonly SmoothClipGrid _grid;
     private readonly Label _emptyLabel;
     private readonly List<(string Label, int X, int Width)> _filterLabels = [];
+    private readonly Panel _batchPanel;
+    private readonly Label _batchLabel;
+    private readonly FlatButton _batchAllButton, _batchOrganizeButton, _batchHideButton, _batchShowButton, _batchDeleteButton, _batchCancelButton;
+    private bool _batchBusy;
 
     private List<LibraryClip> _allClips = [];
     private List<LibraryClip> _filteredClips = [];
@@ -1308,6 +1406,34 @@ internal sealed class LibraryPage : Panel
         _viewBox.SelectedIndexChanged += (_, _) => OnViewModeChanged();
         Controls.Add(_viewBox);
 
+        _selectButton = new FlatButton { Text = "Select", Icon = AppIcon.Check, IconSize = 13, Style = ButtonStyle.Dark, Radius = 11, BackColor = Theme.Bg, Font = Theme.FontButtonSmall };
+        _selectButton.Click += (_, _) => ToggleSelectionMode();
+        Controls.Add(_selectButton);
+
+        _batchPanel = new Panel { BackColor = Theme.Bg, Visible = false };
+        _batchLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.Accent, Font = Theme.FontLabel, AutoSize = false, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
+        FlatButton BatchBtn(string text, AppIcon icon, ButtonStyle style = ButtonStyle.Dark) => new()
+        {
+            Text = text, Icon = icon, IconSize = 13, Style = style,
+            AccentOverride = style == ButtonStyle.Primary ? Theme.Accent : null,
+            Radius = 9, BackColor = Theme.Bg, Font = Theme.FontButtonSmall
+        };
+        _batchAllButton = BatchBtn("All", AppIcon.Check);
+        _batchOrganizeButton = BatchBtn("Tags & category…", AppIcon.Tag, ButtonStyle.Primary);
+        _batchHideButton = BatchBtn("Hide", AppIcon.External);
+        _batchShowButton = BatchBtn("Show", AppIcon.Check);
+        _batchDeleteButton = BatchBtn("Delete", AppIcon.Trash);
+        _batchDeleteButton.ForegroundOverride = Theme.Red;
+        _batchCancelButton = BatchBtn("Cancel", AppIcon.Stop);
+        _batchAllButton.Click += (_, _) => { if (!_batchBusy) _grid.SelectAll(); };
+        _batchOrganizeButton.Click += async (_, _) => await BatchOrganizeSelectedAsync();
+        _batchHideButton.Click += async (_, _) => await BatchSetVisibilityAsync(true);
+        _batchShowButton.Click += async (_, _) => await BatchSetVisibilityAsync(false);
+        _batchDeleteButton.Click += async (_, _) => await BatchDeleteSelectedAsync();
+        _batchCancelButton.Click += (_, _) => { if (!_batchBusy) { _grid.SetSelectionMode(false); } };
+        _batchPanel.Controls.AddRange([_batchLabel, _batchAllButton, _batchOrganizeButton, _batchHideButton, _batchShowButton, _batchDeleteButton, _batchCancelButton]);
+        Controls.Add(_batchPanel);
+
         _countLabel = new Label { BackColor = Theme.Bg, ForeColor = Theme.TextMuted, Font = Theme.FontSmall, AutoEllipsis = true, Text = "", TextAlign = ContentAlignment.MiddleLeft };
         Controls.Add(_countLabel);
 
@@ -1331,6 +1457,7 @@ internal sealed class LibraryPage : Panel
                     var card = _grid.CardForIndex(idx);
                     if (card != null) _grid.BeginRename(card);
                     break;
+                case CardAction.Organize: _ = OrganizeClipAsync(clip); break;
                 case CardAction.PreviewSound: TogglePreviewSoundFromCard(); break;
                 case CardAction.Folder: OpenClipInExplorer(clip); break;
             }
@@ -1341,6 +1468,7 @@ internal sealed class LibraryPage : Panel
         };
         _grid.HoverStart += idx => { var card = _grid.CardForIndex(idx); if (card != null) OnCardHoverStart(card); };
         _grid.HoverEnd += OnCardHoverEnd;
+        _grid.SelectionChanged += UpdateSelectionUi;
         Controls.Add(_grid);
 
         _emptyLabel = new Label
@@ -1357,6 +1485,7 @@ internal sealed class LibraryPage : Panel
         };
         _previewTimer.Tick += (_, _) => { if (_previewCard != null && _previewPlayer != null) _grid.RefreshPreview(); };
         ApplyViewSettings();
+        UpdateSelectionUi();
         // Initial sync is owned by MainForm (single ffprobe pass at startup instead of two parallel runs).
     }
 
@@ -1814,7 +1943,7 @@ internal sealed class LibraryPage : Panel
 
     private void OnCardHoverStart(ClipCard card)
     {
-        if (_grid.IsScrolling) return;
+        if (_grid.IsScrolling || _grid.SelectionMode || _grid.SelectedIndices.Count > 0) return;
         if (card.Clip.VideoTracks <= 0) return;
         _cueCard = card;
         _previewCue.Stop();
@@ -1876,6 +2005,236 @@ internal sealed class LibraryPage : Panel
     }
 
     // ------------------------------------------------------------------ Actions
+
+    private void ToggleSelectionMode()
+    {
+        if (_batchBusy) return;
+        StopPreview();
+        _grid.SetSelectionMode(!_grid.SelectionMode);
+    }
+
+    private void UpdateSelectionUi()
+    {
+        if (IsDisposed || _grid == null || _grid.IsDisposed || _batchPanel == null) return;
+        bool mode = _grid.SelectionMode;
+        int count = _grid.SelectedIndices.Count;
+        bool batch = count > 0;
+        _selectButton.Text = mode ? "Done" : "Select";
+        _selectButton.Icon = mode ? AppIcon.Check : AppIcon.Check;
+        _selectButton.Style = mode ? ButtonStyle.Primary : ButtonStyle.Dark;
+        _selectButton.AccentOverride = mode ? Theme.Accent : null;
+        _selectButton.Invalidate();
+        _batchPanel.Visible = batch;
+        Control[] filters = [_sourceBox, _titleBox, _monitorBox, _presenceBox, _deviceBox, _categoryBox, _visibilityBox, _sortBox];
+        foreach (var f in filters) if (f != null && f.Visible == batch) f.Visible = !batch;
+        if (batch) _batchLabel.Text = $"{count} selected";
+        bool en = !_batchBusy;
+        foreach (var b in new[] { _batchAllButton, _batchOrganizeButton, _batchHideButton, _batchShowButton, _batchDeleteButton, _batchCancelButton })
+            if (b != null && !b.IsDisposed) b.Enabled = en;
+        Invalidate();
+    }
+
+    private void SetBatchBusy(bool busy, string? label = null)
+    {
+        _batchBusy = busy;
+        if (label != null && _batchLabel != null && !_batchLabel.IsDisposed) _batchLabel.Text = label;
+        UpdateSelectionUi();
+    }
+
+    private List<LibraryClip> SelectedClips()
+    {
+        var selected = _grid.SelectedIndices;
+        if (selected.Count == 0) return [];
+        return selected.Where(i => i >= 0 && i < _filteredClips.Count).OrderBy(i => i).Select(i => _filteredClips[i]).ToList();
+    }
+
+    private (List<string> Categories, List<string> Tags) KnownOrganization()
+    {
+        var categories = _allClips.Select(c => c.Category).Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+        var tags = _allClips.SelectMany(c => ClipOrganization.SplitTags(c.Tags))
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
+        return (categories, tags);
+    }
+
+    private async Task OrganizeClipAsync(LibraryClip clip)
+    {
+        StopPreview();
+        if (!clip.IsLocal || clip.IsCloudOnly)
+        {
+            _host.SetToast("Organize (category, tags, visibility) is available for local clips.", ToastKind.Warning, 4);
+            return;
+        }
+        var (categories, tags) = KnownOrganization();
+        using var dlg = new OrganizeClipDialog(_host, clip, categories, tags);
+        if (dlg.ShowDialog(FindForm() ?? (IWin32Window)_host) != DialogResult.OK) return;
+        _host.SetToast("Saving category, tags and visibility …", ToastKind.Info, 4);
+        try
+        {
+            var updated = await _host.Library.UpdateClipMetadataAsync(clip, dlg.Category, dlg.Tags, dlg.Hidden);
+            ReloadFromLibrary(force: true);
+            _host.SettingsPageControl?.UpdateStorageInfo();
+            _host.SetToast(updated.Hidden
+                ? "Saved – clip hidden from the gallery (Library → Visibility → “Hidden clips”)."
+                : "Category and tags saved.", ToastKind.Info, 4);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Organizing clip failed", ex);
+            _host.SetToast("Could not save category/tags: " + ex.Message, ToastKind.Error, 6);
+        }
+    }
+
+    private async Task BatchOrganizeSelectedAsync()
+    {
+        if (_batchBusy) return;
+        var targets = SelectedClips().Where(c => c.IsLocal && !c.IsCloudOnly).ToList();
+        if (targets.Count == 0) { _host.SetToast("Select at least one local clip.", ToastKind.Warning, 3.5); return; }
+        var (categories, tags) = KnownOrganization();
+        using var dlg = new BatchOrganizeClipDialog(_host, targets.Count, categories, tags);
+        if (dlg.ShowDialog(FindForm() ?? (IWin32Window)_host) != DialogResult.OK) return;
+        if (!dlg.ChangesCategory && !dlg.ChangesTags && !dlg.ChangesVisibility) return;
+        StopPreview();
+        SetBatchBusy(true, $"Updating {targets.Count} clip(s)…");
+        int done = 0, changed = 0;
+        string? error = null;
+        try
+        {
+            foreach (var clip in targets)
+            {
+                if (IsDisposed) return;
+                _batchLabel.Text = $"Updating {done + 1}/{targets.Count}…";
+                string category = clip.Category;
+                if (dlg.CategoryMode == 1) category = dlg.Category;
+                else if (dlg.CategoryMode == 2) category = string.Empty;
+                string tagsValue = clip.Tags;
+                var existing = ClipOrganization.SplitTags(tagsValue);
+                switch (dlg.TagsMode)
+                {
+                    case 0: // add
+                        if (dlg.Tags.Length > 0)
+                            tagsValue = ClipOrganization.NormalizeTags(string.Join(", ", existing.Concat(ClipOrganization.SplitTags(dlg.Tags))));
+                        break;
+                    case 1: // replace
+                        tagsValue = dlg.Tags;
+                        break;
+                    case 2: // remove
+                        var remove = new HashSet<string>(ClipOrganization.SplitTags(dlg.Tags), StringComparer.OrdinalIgnoreCase);
+                        tagsValue = ClipOrganization.NormalizeTags(string.Join(", ", existing.Where(t => !remove.Contains(t))));
+                        break;
+                    case 3: // clear
+                        tagsValue = string.Empty;
+                        break;
+                }
+                bool hidden = dlg.VisibilityMode == 1 ? true : dlg.VisibilityMode == 2 ? false : clip.Hidden;
+                if (string.Equals(category, clip.Category, StringComparison.Ordinal) &&
+                    string.Equals(tagsValue, clip.Tags, StringComparison.Ordinal) && hidden == clip.Hidden)
+                {
+                    done++;
+                    continue;
+                }
+                await _host.Library.UpdateClipMetadataAsync(clip, category, tagsValue, hidden);
+                changed++;
+                done++;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Batch organize failed", ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            _batchBusy = false;
+            if (!IsDisposed)
+            {
+                ReloadFromLibrary(force: true);
+                _host.SettingsPageControl?.UpdateStorageInfo();
+                UpdateSelectionUi();
+                _host.SetToast(error == null ? $"{changed} clip(s) updated." : $"Updated {changed} clip(s), then failed: {error}",
+                    error == null ? ToastKind.Info : ToastKind.Warning, 4.5);
+            }
+        }
+    }
+
+    private async Task BatchSetVisibilityAsync(bool hidden)
+    {
+        if (_batchBusy) return;
+        var targets = SelectedClips().Where(c => c.IsLocal && !c.IsCloudOnly).ToList();
+        if (targets.Count == 0) { _host.SetToast("Select at least one local clip.", ToastKind.Warning, 3.5); return; }
+        StopPreview();
+        SetBatchBusy(true, hidden ? $"Hiding {targets.Count} clip(s)…" : $"Showing {targets.Count} clip(s)…");
+        int done = 0, changed = 0;
+        string? error = null;
+        try
+        {
+            foreach (var clip in targets)
+            {
+                if (IsDisposed) return;
+                _batchLabel.Text = $"{(hidden ? "Hiding" : "Showing")} {done + 1}/{targets.Count}…";
+                if (clip.Hidden != hidden)
+                {
+                    await _host.Library.UpdateClipMetadataAsync(clip, clip.Category, clip.Tags, hidden);
+                    changed++;
+                }
+                done++;
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("Batch visibility update failed", ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            _batchBusy = false;
+            if (!IsDisposed)
+            {
+                ReloadFromLibrary(force: true);
+                _host.SettingsPageControl?.UpdateStorageInfo();
+                UpdateSelectionUi();
+                _host.SetToast(error == null
+                    ? (changed == 0 ? $"All selected clips are already {(hidden ? "hidden" : "visible")}." : $"{changed} clip(s) {(hidden ? "hidden" : "visible")}.")
+                    : $"Updated {changed} clip(s), then failed: {error}", error == null ? ToastKind.Info : ToastKind.Warning, 4);
+            }
+        }
+    }
+
+    private async Task BatchDeleteSelectedAsync()
+    {
+        if (_batchBusy) return;
+        var selected = SelectedClips();
+        var locals = selected.Where(c => c.IsLocal && !c.IsCloudOnly).ToList();
+        int skipped = selected.Count - locals.Count;
+        if (locals.Count == 0) { _host.SetToast("No local clips selected (cloud-only clips are not deleted here).", ToastKind.Warning, 4); return; }
+        string msg = $"Move {locals.Count} local clip(s) to the Recycle Bin?\n\nThe original MKV files are moved to the Windows Recycle Bin. Cloud copies stay available." +
+                     (skipped > 0 ? $"\n{skipped} cloud-only clip(s) are not deleted here." : string.Empty);
+        if (MessageBox.Show(FindForm() ?? (IWin32Window)_host, msg, "Delete clips", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        StopPreview();
+        SetBatchBusy(true, "Moving clips to the Recycle Bin…");
+        int removed = 0;
+        try
+        {
+            foreach (var clip in locals)
+            {
+                if (_host.Library.DeleteLocalClip(clip.Id, toRecycleBin: true))
+                {
+                    removed++;
+                    CloudPlaybackCache.Remove(AppPaths.DataDir, clip.Id);
+                }
+                _batchLabel.Text = $"Moving {removed}/{locals.Count}…";
+            }
+        }
+        catch (Exception ex) { Log.Warn("Batch delete failed", ex); }
+        _batchBusy = false;
+        if (IsDisposed) return;
+        _host.ReloadMergedUi();
+        _host.SettingsPageControl?.UpdateStorageInfo();
+        _host.UpdateFreeSpace();
+        UpdateSelectionUi();
+        _host.SetToast($"{removed} clip(s) moved to the Recycle Bin.", ToastKind.Info, 4);
+        await Task.CompletedTask;
+    }
 
     private void OpenViewer(LibraryClip clip)
     {
@@ -1952,7 +2311,7 @@ internal sealed class LibraryPage : Panel
     protected override void OnLayout(LayoutEventArgs e)
     {
         base.OnLayout(e);
-        if (_searchBox is null || _refreshButton is null || _viewBox is null || _countLabel is null || _grid is null || _emptyLabel is null ||
+        if (_searchBox is null || _refreshButton is null || _selectButton is null || _batchPanel is null || _viewBox is null || _countLabel is null || _grid is null || _emptyLabel is null ||
             _sourceBox is null || _titleBox is null || _monitorBox is null || _presenceBox is null || _deviceBox is null || _categoryBox is null || _visibilityBox is null || _sortBox is null) return;
         int pad = Theme.S(this, 16);
         int top = Theme.S(this, 8);
@@ -1962,9 +2321,10 @@ internal sealed class LibraryPage : Panel
         int countX = _searchBox.Right + Theme.S(this, 14);
         int rx = Width - pad;
         _refreshButton.Bounds = new Rectangle(rx - Theme.S(this, 112), top, Theme.S(this, 112), h);
-        int btnGap = Theme.S(this, 8), viewW = Theme.S(this, 178);
+        int btnGap = Theme.S(this, 8), viewW = Theme.S(this, 178), selectW = Theme.S(this, 96);
         _viewBox.Bounds = new Rectangle(_refreshButton.Left - btnGap - viewW, top, viewW, h);
-        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), _viewBox.Left - Theme.S(this, 10) - countX), h);
+        _selectButton.Bounds = new Rectangle(_viewBox.Left - btnGap - selectW, top, selectW, h);
+        _countLabel.Bounds = new Rectangle(countX, top, Math.Max(Theme.S(this, 40), _selectButton.Left - Theme.S(this, 10) - countX), h);
 
         int fy = top + h + Theme.S(this, 12);
         int labelH = Theme.S(this, 14);
@@ -1987,7 +2347,26 @@ internal sealed class LibraryPage : Panel
             x += colW + gap;
         }
 
-        int gridTop = fy + labelH + Theme.S(this, 2) + fh + Theme.S(this, 10);
+        int filterRowH = labelH + Theme.S(this, 2) + fh;
+        _batchPanel.Bounds = new Rectangle(pad, fy, avail, filterRowH);
+        int batchBtnH = Theme.S(this, 32), batchBtnY = Math.Max(0, (filterRowH - batchBtnH) / 2);
+        int bx = Theme.S(this, 2);
+        _batchLabel.Bounds = new Rectangle(bx, 0, Theme.S(this, 112), filterRowH);
+        bx += Theme.S(this, 116);
+        void PlaceBatch(FlatButton b, int logicalW)
+        {
+            int w = Theme.S(this, logicalW);
+            b.Bounds = new Rectangle(bx, batchBtnY, w, batchBtnH);
+            bx += w + Theme.S(this, 8);
+        }
+        PlaceBatch(_batchAllButton, 70);
+        PlaceBatch(_batchOrganizeButton, 152);
+        PlaceBatch(_batchHideButton, 80);
+        PlaceBatch(_batchShowButton, 80);
+        PlaceBatch(_batchDeleteButton, 88);
+        PlaceBatch(_batchCancelButton, 86);
+
+        int gridTop = fy + filterRowH + Theme.S(this, 10);
         _grid.Bounds = new Rectangle(pad, gridTop, Width - pad * 2, Math.Max(Theme.S(this, 120), Height - gridTop - Theme.S(this, 6)));
         _emptyLabel.Bounds = _grid.Bounds;
     }
@@ -1995,7 +2374,7 @@ internal sealed class LibraryPage : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
-        if (_sourceBox is null || _filterLabels.Count == 0) return;
+        if (_sourceBox is null || _filterLabels.Count == 0 || (_batchPanel != null && _batchPanel.Visible)) return;
         foreach (var (label, x, w) in _filterLabels)
         {
             TextRenderer.DrawText(e.Graphics, label, Theme.FontTiny, new Rectangle(x + Theme.S(this, 1), _sourceBox.Top - Theme.S(this, 15), w, Theme.S(this, 14)), Theme.TextMuted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
