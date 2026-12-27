@@ -206,6 +206,7 @@ internal sealed class MainForm : Form
         }
         StartInitialLibrarySync();
         StartCloudIfEnabled();
+        ShowUpdateFailureIfAny();
         StartAutoUpdateCheck();
     }
 
@@ -305,12 +306,40 @@ internal sealed class MainForm : Form
         _updateInstalling = true;
         try
         {
+            var info = UpdateResult?.Update;
+            string? verifyError = null;
+            if (info == null || !UpdateService.VerifyDownloadedInstaller(info, out verifyError))
+            {
+                _updateInstalling = false;
+                UpdateInstallerPath = null;
+                SettingsPageControl?.RefreshUpdateUi();
+                SetToast("Update installer verification failed: " + (verifyError ?? "no checksum available") + " Please download it again.", ToastKind.Warning, 7);
+                return;
+            }
+            string? expectedSha = UpdateService.ReadExpectedSha(info);
+            if (expectedSha == null)
+            {
+                _updateInstalling = false;
+                SetToast("Update installer verification failed: missing checksum.", ToastKind.Warning, 6);
+                return;
+            }
             string exe = Environment.ProcessPath ?? string.Empty;
+            string flag = Path.Combine(UpdateService.UpdatesDirectory, "install-failed.txt");
             static string Q(string s) => s.Replace("'", "''");
+            // Verify the checksum again inside the elevated helper immediately before running the installer, so a
+            // file swapped between download and install is rejected. If UAC is cancelled or the install fails, the
+            // helper restarts the existing ClipStudio and records the reason for a toast on the next start.
             string script =
                 "Start-Sleep -Milliseconds 1200; " +
-                $"$p = Start-Process -FilePath '{Q(path)}' -ArgumentList '/VERYSILENT','/CLOSEAPPLICATIONS','/NORESTART','/SP-' -Verb RunAs -PassThru -Wait; " +
-                $"if ($p.ExitCode -eq 0 -and (Test-Path '{Q(exe)}')) {{ Start-Process -FilePath '{Q(exe)}' }}";
+                $"$inst = '{Q(path)}'; $exe = '{Q(exe)}'; $expected = '{Q(expectedSha)}'; $flag = '{Q(flag)}'; $ok = $false; $err = ''; " +
+                "try { " +
+                "$h = (Get-FileHash -LiteralPath $inst -Algorithm SHA256).Hash.ToLowerInvariant(); " +
+                "if ($h -ne $expected) { throw 'checksum mismatch' }; " +
+                "$p = Start-Process -FilePath $inst -ArgumentList '/VERYSILENT','/CLOSEAPPLICATIONS','/NORESTART','/SP-' -Verb RunAs -PassThru -Wait; " +
+                "if ($p -and $p.ExitCode -eq 0) { $ok = $true } else { $err = 'installer exit code ' + $(if ($p) { $p.ExitCode } else { 'unknown' }) } " +
+                "} catch { $err = $_.Exception.Message }; " +
+                "if (-not $ok) { try { Set-Content -LiteralPath $flag -Value $err -Encoding UTF8 } catch {} }; " +
+                $"if (Test-Path -LiteralPath $exe) {{ Start-Process -FilePath $exe }}";
             Process.Start(new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"" + script + "\"")
             {
                 UseShellExecute = false,
@@ -325,6 +354,19 @@ internal sealed class MainForm : Form
             _updateInstalling = false;
             SetToast("Update could not be started: " + ex.Message, ToastKind.Warning, 6);
         }
+    }
+
+    private void ShowUpdateFailureIfAny()
+    {
+        try
+        {
+            string flag = Path.Combine(UpdateService.UpdatesDirectory, "install-failed.txt");
+            if (!File.Exists(flag)) return;
+            string reason = File.ReadAllText(flag).Trim();
+            File.Delete(flag);
+            if (reason.Length > 0) SetToast("The update was not installed: " + reason, ToastKind.Warning, 8);
+        }
+        catch { /* ignore */ }
     }
 
     /// <summary>Manual "Check for updates" from Settings → About & license.</summary>
@@ -1106,12 +1148,13 @@ internal sealed class MainForm : Form
         {
             Directory.CreateDirectory(AppPaths.WorkRoot);
             SetToast($"Saving “{ClipTitles.DisplayTitle(clip)}” to this PC …", ToastKind.Info, 3.5);
-            await CloudApi.DownloadClipAsync(clip.Id, tmp);
+            await CloudApi.DownloadClipAsync(clip.Id, tmp, expectedSha256: clip.CloudSha256, expectedSize: clip.SizeBytes);
             string fileName = ClipNaming.BuildFileName(clip.RecordedAtLocal, clip.Title, clip.Id);
             string target = ClipNaming.GetUniqueFilePath(Library.ClipsDir, fileName);
             File.Move(tmp, target, overwrite: true);
             var probed = await Library.ProbeFileAsync(target);
             if (probed == null) throw new InvalidOperationException("The downloaded clip could not be read.");
+            if (!string.IsNullOrWhiteSpace(clip.CloudSha256)) Library.MarkUploaded(probed.Id, clip.CloudSha256);
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
             _lastFreeSpaceCheckUtc = DateTime.MinValue;
@@ -1128,7 +1171,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    /// <summary>Queues all local clips that are not yet verified in the cloud (skips tombstoned clips).</summary>
+    /// <summary>Queues all local clips that are not yet verified in the cloud (including clips removed from the cloud earlier).</summary>
     internal int UploadAllLocalClips()
     {
         if (!Settings.Cloud.IsConfigured) return 0;
@@ -1137,7 +1180,6 @@ internal sealed class MainForm : Form
         {
             if (!c.IsLocal || c.IsCloudOnly) continue;
             if (string.IsNullOrEmpty(c.FilePath) || !File.Exists(c.FilePath)) continue;
-            if (c.CloudTombstone) continue;
             bool verified = c.IsCloud && !string.IsNullOrEmpty(c.Sha256) && string.Equals(c.Sha256, c.CloudSha256, StringComparison.OrdinalIgnoreCase);
             if (verified) continue;
             CloudQueue.Enqueue(c.FilePath, c.Id);
@@ -1159,10 +1201,11 @@ internal sealed class MainForm : Form
             CloudQueue.RemoveUpload(clipId);
             CloudQueue.RemovePatch(clipId);
             await CloudApi.DeleteClipAsync(clipId);
+            CloudPlaybackCache.Remove(AppPaths.DataDir, clipId);
             await RefreshCloudAsync(false);
             ReloadMergedUi();
             SettingsPageControl?.UpdateStorageInfo();
-                return true;
+            return true;
         }
         catch (Exception ex)
         {

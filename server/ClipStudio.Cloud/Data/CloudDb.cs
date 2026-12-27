@@ -67,6 +67,8 @@ public sealed class CloudDb
         if (string.IsNullOrWhiteSpace(username)) username = "admin";
         if (string.IsNullOrWhiteSpace(password) || password.Length < 12)
             throw new InvalidOperationException("CLIPSTUDIO__ADMIN_PASSWORD is required on first start and must be at least 12 characters long.");
+        if (password.Contains("change-me", StringComparison.OrdinalIgnoreCase) || password.Contains("changeme", StringComparison.OrdinalIgnoreCase) || password.Equals("password", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("CLIPSTUDIO__ADMIN_PASSWORD still contains the placeholder value - set a real random password in .env.");
         using var ins = conn.CreateCommand();
         ins.CommandText = "INSERT INTO users(username,password_hash,role,created_at) VALUES(@u,@p,'admin',@t);";
         ins.Parameters.AddWithValue("@u", username.Trim());

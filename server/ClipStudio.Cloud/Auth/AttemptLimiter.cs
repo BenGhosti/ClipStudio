@@ -13,13 +13,18 @@ public sealed class AttemptLimiter
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
+    private DateTime _lastPrune = DateTime.UtcNow;
+    private const int MaxEntries = 20000;
+
     public bool IsLocked(string key, out TimeSpan retryAfter)
     {
         lock (_gate)
         {
-            if (_entries.TryGetValue(key, out var e) && e.LockedUntil > DateTime.UtcNow)
+            var now = DateTime.UtcNow;
+            PruneLocked(now);
+            if (_entries.TryGetValue(key, out var e) && e.LockedUntil > now)
             {
-                retryAfter = e.LockedUntil - DateTime.UtcNow;
+                retryAfter = e.LockedUntil - now;
                 return true;
             }
             retryAfter = TimeSpan.Zero;
@@ -33,8 +38,10 @@ public sealed class AttemptLimiter
         lock (_gate)
         {
             var now = DateTime.UtcNow;
+            PruneLocked(now);
             if (!_entries.TryGetValue(key, out var e))
             {
+                if (_entries.Count >= MaxEntries) return false; // hard memory cap against spoofed-key floods
                 e = new Entry();
                 _entries[key] = e;
             }
@@ -62,12 +69,15 @@ public sealed class AttemptLimiter
     /// <summary>Housekeeping: remove stale entries to keep memory bounded.</summary>
     public void Prune()
     {
-        lock (_gate)
-        {
-            var now = DateTime.UtcNow;
-            var stale = _entries.Where(kv => kv.Value.LockedUntil < now && kv.Value.Failures.All(t => now - t > TimeSpan.FromHours(1)))
-                .Select(kv => kv.Key).ToList();
-            foreach (var k in stale) _entries.Remove(k);
-        }
+        lock (_gate) PruneLocked(DateTime.UtcNow, force: true);
+    }
+
+    private void PruneLocked(DateTime now, bool force = false)
+    {
+        if (!force && (now - _lastPrune).TotalSeconds < 30) return;
+        _lastPrune = now;
+        var stale = _entries.Where(kv => kv.Value.LockedUntil < now && kv.Value.Failures.All(t => now - t > TimeSpan.FromHours(1)))
+            .Select(kv => kv.Key).ToList();
+        foreach (var k in stale) _entries.Remove(k);
     }
 }

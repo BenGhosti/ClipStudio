@@ -82,7 +82,7 @@ internal sealed class SettingsPage : Panel
     private readonly ToggleSwitch _cloudEnable, _cloudPreferLan, _cloudLanUploads, _cloudAutoUpload, _cloudOnlyLan, _cloudShowToken;
     private readonly TextBox _cloudPublicUrl, _cloudLanUrl, _cloudToken, _cloudDeviceName, _cloudDays, _cloudMaxGb, _cloudCacheGb;
     private readonly DropdownBox _cloudRetention;
-    private readonly FlatButton _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry;
+    private readonly FlatButton _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry, _cloudPauseQueue, _cloudClearFailed;
     private readonly Label _cloudConnStatus, _cloudError;
     private readonly CloudQueueView _cloudQueueView;
     private bool _cloudLoading, _cloudBusy;
@@ -317,13 +317,17 @@ internal sealed class SettingsPage : Panel
         _cloudClearCache.Click += (_, _) => ClearPlaybackCache();
         _cloudRetry = MakeButton("Retry queue now", AppIcon.Refresh, ButtonStyle.Dark);
         _cloudRetry.Click += (_, _) => RetryCloudQueue();
+        _cloudPauseQueue = MakeButton("Pause queue", AppIcon.Stop, ButtonStyle.Dark);
+        _cloudPauseQueue.Click += (_, _) => ToggleCloudQueuePause();
+        _cloudClearFailed = MakeButton("Clear failed uploads", AppIcon.Trash, ButtonStyle.Dark);
+        _cloudClearFailed.Click += (_, _) => ClearFailedCloudUploads();
         _cloudConnStatus = MakeCardLabel(Theme.FontSmall, Theme.TextMuted);
         _cloudQueueView = new CloudQueueView { BackColor = Theme.Card };
         _cloudError = MakeCardLabel(Theme.FontSmall, Theme.Red);
         _cloudCard.Controls.AddRange([
             _cloudEnable, _cloudPreferLan, _cloudLanUploads, _cloudAutoUpload, _cloudOnlyLan, _cloudShowToken,
             _cloudPublicUrl, _cloudLanUrl, _cloudToken, _cloudDeviceName, _cloudDays, _cloudMaxGb, _cloudCacheGb, _cloudRetention,
-            _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry,
+            _cloudTest, _cloudSave, _cloudUploadAll, _cloudFreeUp, _cloudClearCache, _cloudRetry, _cloudPauseQueue, _cloudClearFailed,
             _cloudConnStatus, _cloudQueueView, _cloudError
         ]);
 
@@ -356,6 +360,7 @@ internal sealed class SettingsPage : Panel
             Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Input, ForeColor = Theme.TextMuted,
             BorderStyle = BorderStyle.FixedSingle, Font = Theme.FontSmall, WordWrap = true, TabStop = false
         };
+        Theme.ApplyDarkScrollbars(_aboutLicense);
         try
         {
             using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ClipStudio.App.LICENSE.txt");
@@ -445,7 +450,7 @@ internal sealed class SettingsPage : Panel
             Place(_analyzerCard, 440);
             Place(_soundCard, 180);
             Place(_overlayCard, 146);
-            Place(_cloudCard, 500);
+            Place(_cloudCard, 540);
             Place(_aboutCard, 286);
             _content.Height = y + Theme.S(this, 8);
             LayoutCards();
@@ -547,8 +552,10 @@ internal sealed class SettingsPage : Panel
         _cloudFreeUp.Bounds = new Rectangle(rx + bw + Theme.S(this, 8), Theme.S(this, 338), bw, Theme.S(this, 32));
         _cloudClearCache.Bounds = new Rectangle(rx, Theme.S(this, 378), bw, Theme.S(this, 32));
         _cloudRetry.Bounds = new Rectangle(rx + bw + Theme.S(this, 8), Theme.S(this, 378), bw, Theme.S(this, 32));
-        _cloudError.Bounds = new Rectangle(rx, Theme.S(this, 424), colW - Theme.S(this, 146), Theme.S(this, 32));
-        _cloudSave.Bounds = new Rectangle(rx + colW - Theme.S(this, 138), Theme.S(this, 422), Theme.S(this, 138), Theme.S(this, 34));
+        _cloudPauseQueue.Bounds = new Rectangle(rx, Theme.S(this, 418), bw, Theme.S(this, 32));
+        _cloudClearFailed.Bounds = new Rectangle(rx + bw + Theme.S(this, 8), Theme.S(this, 418), bw, Theme.S(this, 32));
+        _cloudError.Bounds = new Rectangle(rx, Theme.S(this, 462), colW - Theme.S(this, 146), Theme.S(this, 32));
+        _cloudSave.Bounds = new Rectangle(rx + colW - Theme.S(this, 138), Theme.S(this, 460), Theme.S(this, 138), Theme.S(this, 34));
 
         // About
         c = _aboutCard; cw = c.Width;
@@ -1038,7 +1045,12 @@ internal sealed class SettingsPage : Panel
                 string state;
                 Color color;
                 double progress = -1;
-                if (u.State == "uploading")
+                if (u.Failed || u.State == "failed")
+                {
+                    state = "failed";
+                    color = Theme.Red;
+                }
+                else if (u.State == "uploading")
                 {
                     state = $"uploading {Math.Clamp(u.Progress, 0, 100):0}%";
                     color = Theme.Accent;
@@ -1077,6 +1089,11 @@ internal sealed class SettingsPage : Panel
             _cloudQueueView.SetContent(headline, headColor, (baseUrl + sub).Trim().Length > 0 ? baseUrl + sub : null, rows, string.Join(" · ", extras), footer);
             _cloudConnStatus.Text = _cloudConnText;
             _cloudConnStatus.ForeColor = _cloudConnColor;
+            if (_cloudPauseQueue != null && !_cloudPauseQueue.IsDisposed)
+            {
+                string want = snap.Paused ? "Resume queue" : "Pause queue";
+                if (_cloudPauseQueue.Text != want) { _cloudPauseQueue.Text = want; _cloudPauseQueue.Invalidate(); }
+            }
         }
         catch (Exception ex)
         {
@@ -1277,6 +1294,7 @@ internal sealed class SettingsPage : Panel
     private void ClearCache()
     {
         if (_storageBusy) return;
+        if (StorageBlocked()) { SetStorageBusy(false, "Clearing the cache is not possible while recording or importing.", Theme.Amber); return; }
         try
         {
             long freed = StorageService.ClearCache(AppPaths.DataDir);
@@ -1569,9 +1587,25 @@ internal sealed class SettingsPage : Panel
 
     private void RetryCloudQueue()
     {
+        _host.CloudQueue.Pause(false);
         _host.CloudQueue.RetryNow();
         if (_host.Settings.Cloud.IsConfigured) _host.CloudQueue.Start();
         SetCloudError("Retrying queued uploads and renames now.", Theme.Green);
+        RefreshCloudStatus();
+    }
+
+    private void ToggleCloudQueuePause()
+    {
+        bool paused = _host.CloudQueue.IsPaused;
+        _host.CloudQueue.Pause(!paused);
+        SetCloudError(!paused ? "Upload queue paused." : "Upload queue resumed.", !paused ? Theme.Amber : Theme.Green);
+        RefreshCloudStatus();
+    }
+
+    private void ClearFailedCloudUploads()
+    {
+        _host.CloudQueue.ClearFailed();
+        SetCloudError("Failed uploads removed from the queue.", Theme.TextMuted);
         RefreshCloudStatus();
     }
 }

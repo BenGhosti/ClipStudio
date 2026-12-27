@@ -14,11 +14,13 @@ public sealed class CloudLibraryState
         public string? BaseUrl { get; set; }
         public List<CloudClipDto> Clips { get; set; } = [];
         public List<string> Tombstones { get; set; } = [];
+        public string? ETag { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true, WriteIndented = false };
     private readonly object _gate = new();
     private readonly string _cachePath;
+    private string? _etag;
 
     public bool Online { get; private set; }
     public string? LastError { get; private set; }
@@ -43,6 +45,7 @@ public sealed class CloudLibraryState
                 Tombstones = new HashSet<string>(file.Tombstones ?? [], StringComparer.OrdinalIgnoreCase);
                 FetchedAtUtc = file.FetchedAtUtc;
                 BaseUrl = file.BaseUrl;
+                _etag = file.ETag;
                 Online = false;
                 LastError = null;
             }
@@ -60,7 +63,7 @@ public sealed class CloudLibraryState
             CacheFile file;
             lock (_gate)
             {
-                file = new CacheFile { FetchedAtUtc = FetchedAtUtc, BaseUrl = BaseUrl, Clips = Clips.ToList(), Tombstones = Tombstones.ToList() };
+                file = new CacheFile { FetchedAtUtc = FetchedAtUtc, BaseUrl = BaseUrl, Clips = Clips.ToList(), Tombstones = Tombstones.ToList(), ETag = _etag };
             }
             Directory.CreateDirectory(Path.GetDirectoryName(_cachePath)!);
             string tmp = _cachePath + ".tmp";
@@ -78,13 +81,29 @@ public sealed class CloudLibraryState
     {
         try
         {
-            var res = await client.ListAsync(ct).ConfigureAwait(false);
+            string? etag;
+            lock (_gate) etag = _etag;
+            var res = await client.ListAsync(ct, etag).ConfigureAwait(false);
+            if (res.NotModified)
+            {
+                // 304: cloud library is unchanged - do not rewrite clips-index.json on every poll.
+                lock (_gate)
+                {
+                    FetchedAtUtc = DateTimeOffset.UtcNow;
+                    BaseUrl = client.CurrentBaseUrl;
+                    Online = true;
+                    LastError = null;
+                    if (!string.IsNullOrWhiteSpace(res.ETag)) _etag = res.ETag;
+                }
+                return true;
+            }
             lock (_gate)
             {
                 Clips = res.Clips ?? [];
                 Tombstones = new HashSet<string>((res.Deleted ?? []).Select(d => d.Id), StringComparer.OrdinalIgnoreCase);
                 FetchedAtUtc = DateTimeOffset.UtcNow;
                 BaseUrl = client.CurrentBaseUrl;
+                _etag = res.ETag;
                 Online = true;
                 LastError = null;
             }

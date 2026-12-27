@@ -60,6 +60,20 @@ internal static class Theme
 
     public static readonly Color[] TrackColors = [Blue, Purple, Color.FromArgb(30, 215, 96), Amber];
 
+    [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int SetWindowTheme(IntPtr hwnd, string? subAppName, string? subIdList);
+
+    /// <summary>Uses the dark Explorer scrollbars for multiline TextBoxes/log boxes on Windows 10/11.</summary>
+    public static void ApplyDarkScrollbars(Control control)
+    {
+        void Apply(object? s, EventArgs e)
+        {
+            try { if (control.IsHandleCreated) SetWindowTheme(control.Handle, "DarkMode_Explorer", null); } catch { /* ignore */ }
+        }
+        control.HandleCreated += Apply;
+        if (control.IsHandleCreated) Apply(control, EventArgs.Empty);
+    }
+
     public static readonly Color ButtonText = Text;
 
     public static readonly string FontFamilyRegular = "Segoe UI";

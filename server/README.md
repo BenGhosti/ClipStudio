@@ -36,7 +36,7 @@ shared/ClipStudio.Library/   Platform-neutral MKV probing/tagging, naming, query
   generation, browser proxy MP4s (stream-copy for H.264/AAC, NVENC GPU path, CPU decode + NVENC, `libx264` fallback,
   LRU cache), rename via MKV tag retag (stream copy), delete to `.trash` (tombstone, share revocation), restore, and
   rebuild from MKV tags.
-- **Share links**: per-clip list with **X (revoke)**; expiry (1/7/30/custom days or never), optional 4-8 char PIN
+- **Share links**: per-clip list with **X (revoke)**; expiry (1/7/30/custom days or never), optional 6-8 char PIN
   (rate-limited unlock, 12 h cookie), view-only (no download/original-stream route for shares), moving watermark,
   no context menu/drag/selection/print, `controlslist="nodownload noplaybackrate"`, disabled PiP/remote playback.
   Share tokens are stored hashed for lookup and encrypted for the admin list so links can be copied again.
@@ -100,5 +100,5 @@ The Windows app (`client/`) connects to this server: **Settings → CLIPSTUDIO C
 cloud mode, enter public/LAN URLs and the device token (DPAPI-protected), test the connection, choose the local
 retention policy, upload all local clips or free up local space. Newly saved/imported clips upload automatically
 (persistent queue with retries and offline renames), the library shows the merged PC + cloud view with presence badges
-(This PC, Cloud, Cloud only, Only on this PC, Removed from cloud, Uploading x %), presence/device filters, pin/save to
+(This PC, Cloud, Cloud only, Only on this PC, Removed from cloud, Uploading x %), presence/device filters, save to
 PC, streaming playback and export from the cloud, and cloud/local rename and delete actions. See the root README.

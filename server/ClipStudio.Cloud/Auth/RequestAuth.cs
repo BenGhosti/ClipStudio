@@ -19,13 +19,40 @@ public static class RequestAuth
 
     public static string ClientIp(HttpContext ctx)
     {
+        // Behind Cloudflare + reverse proxy: CF-Connecting-IP is overwritten by Cloudflare at the edge and is the
+        // real client address (the X-Forwarded-For chain would only contain the Cloudflare edge IP).
+        string? cf = ctx.Request.Headers["CF-Connecting-IP"].FirstOrDefault();
+        if (TryNormalizeIp(cf, out string ip)) return ip;
+
+        string? real = ctx.Request.Headers["X-Real-IP"].FirstOrDefault();
+        if (TryNormalizeIp(real, out ip)) return ip;
+
+        // Standard reverse proxies (Nginx/NPM/SWAG) append the real peer at the END of X-Forwarded-For. Never trust
+        // the first entry: clients can prepend arbitrary values to the header.
         string? xff = ctx.Request.Headers["X-Forwarded-For"].FirstOrDefault();
         if (!string.IsNullOrWhiteSpace(xff))
         {
-            string first = xff.Split(',')[0].Trim();
-            if (first.Length > 0) return first;
+            foreach (string part in xff.Split(',').Reverse())
+            {
+                if (TryNormalizeIp(part, out ip)) return ip;
+            }
         }
-        return ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        string remote = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return TryNormalizeIp(remote, out ip) ? ip : remote;
+    }
+
+    private static bool TryNormalizeIp(string? raw, out string ip)
+    {
+        ip = string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string s = raw.Trim();
+        if (s.StartsWith('"') && s.EndsWith('"') && s.Length >= 2) s = s[1..^1].Trim();
+        if (s.StartsWith('[') && s.Contains(']')) s = s[1..s.IndexOf(']')];
+        else if (s.Count(ch => ch == ':') == 1) s = s[..s.IndexOf(':')]; // IPv4:port
+        if (!System.Net.IPAddress.TryParse(s, out var addr)) return false;
+        if (addr.IsIPv4MappedToIPv6) addr = addr.MapToIPv4();
+        ip = addr.ToString();
+        return true;
     }
 
     public static bool IsHttps(HttpContext ctx) =>

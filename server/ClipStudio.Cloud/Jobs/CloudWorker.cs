@@ -203,7 +203,9 @@ public sealed class CloudWorker : BackgroundService
         }
         catch (Exception ex) { _log.LogDebug(ex, "Proxy cache cleanup skipped."); }
 
-        // 4. Sessions, share links, old jobs.
+        // 4. Sessions, share links, old jobs, rate-limiter memory.
+        _s.LoginLimiter.Prune();
+        _s.PinLimiter.Prune();
         _s.Sessions.DeleteExpired(nowIso);
         _s.Shares.DeleteExpiredShareSessions(nowIso);
         _s.Shares.DeleteOldShares(CloudTime.ToIso(now.AddDays(-30)));

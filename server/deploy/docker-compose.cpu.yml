@@ -1,0 +1,20 @@
+# ClipStudio Cloud - CPU-only override (no NVIDIA container runtime required).
+# Usage:
+#   docker compose -f server/deploy/docker-compose.cpu.yml --env-file server/deploy/.env up -d --build
+# The base docker-compose.yml is still the GPU/NVIDIA profile; this file overrides it to the default runc runtime.
+services:
+  clipstudio-cloud:
+    runtime: runc
+    environment:
+      - CLIPSTUDIO__BASEURL=${CLIPSTUDIO_BASEURL:-https://clips.example.org}
+      - CLIPSTUDIO__INSTANCE_NAME=${CLIPSTUDIO_INSTANCE_NAME:-ClipStudio Cloud}
+      - "CLIPSTUDIO__BRAND_COLOR=${CLIPSTUDIO_BRAND_COLOR:-#2dd4bf}"
+      - CLIPSTUDIO__ADMIN_USER=${CLIPSTUDIO_ADMIN_USER:-admin}
+      - CLIPSTUDIO__ADMIN_PASSWORD=${CLIPSTUDIO_ADMIN_PASSWORD:?set CLIPSTUDIO_ADMIN_PASSWORD in server/deploy/.env}
+      - CLIPSTUDIO__MAX_UPLOAD_MB=${CLIPSTUDIO_MAX_UPLOAD_MB:-8192}
+      - CLIPSTUDIO__TRASH_DAYS=${CLIPSTUDIO_TRASH_DAYS:-14}
+      - CLIPSTUDIO__PROXY_CACHE_GB=${CLIPSTUDIO_PROXY_CACHE_GB:-20}
+      - CLIPSTUDIO__PROXY_IDLE_DAYS=${CLIPSTUDIO_PROXY_IDLE_DAYS:-30}
+      - CLIPSTUDIO__TRANSCODE=${CLIPSTUDIO_TRANSCODE:-cpu}
+      - CLIPSTUDIO__PROXY_MAX_HEIGHT=${CLIPSTUDIO_PROXY_MAX_HEIGHT:-1080}
+      - TZ=${TZ:-Europe/Berlin}

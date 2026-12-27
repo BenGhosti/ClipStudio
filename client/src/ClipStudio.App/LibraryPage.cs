@@ -1835,8 +1835,9 @@ internal sealed class LibraryPage : Panel
         if (string.IsNullOrWhiteSpace(ff) || !File.Exists(ff)) return;
         var source = ClipSourceResolver.Resolve(_host.Settings, card.Clip, _host.CloudIndex.BaseUrl);
         if (!source.IsAvailable) return;
-        // Avoid streaming huge remote clips for hover previews when offline.
-        if (source.IsRemote && !_host.CloudIndex.Online) return;
+        // Hover previews only use local or cached files (no bearer token on an FFmpeg command line); cloud-only
+        // clips are downloaded into the playback cache when opened in the viewer.
+        if (source.IsRemote) return;
         StopPreview();
         try
         {

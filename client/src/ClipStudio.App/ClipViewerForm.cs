@@ -94,6 +94,8 @@ internal sealed class ClipViewerForm : Form
     private readonly System.Windows.Forms.Timer _mixDebounce = new() { Interval = 260 };
 
     private bool _built, _exporting, _startingPlayback, _suppressMix, _suppressVideoChange, _ended, _trimBusy;
+    private bool _cloudCachePending, _cloudCacheBusy;
+    private CancellationTokenSource? _cloudCacheCts;
     private bool _showFolderButton, _showOrganizeButton, _showPinButton, _showDeleteButton;
     private string? _lastExportPath;
     private DateTime _lastUiUpdate = DateTime.MinValue;
@@ -158,6 +160,9 @@ internal sealed class ClipViewerForm : Form
         _deleteButton = new FlatButton { Icon = AppIcon.Trash, IconSize = 15, Style = ButtonStyle.Dark, Radius = 9, BackColor = Theme.Bg, ForegroundOverride = Theme.Red };
         _deleteButton.Click += (_, _) => ShowDeleteMenu();
         _tips.SetToolTip(_deleteButton, "Delete (Del) – move to the Recycle Bin / cloud trash; click for more options");
+        _deleteMenu.BackColor = Theme.CardAlt;
+        _deleteMenu.ForeColor = Theme.Text;
+        _deleteMenu.Renderer = new DarkMenuRenderer();
         BuildDeleteMenu();
         Controls.AddRange([_nameButton, _folderButton, _organizeButton, _pinButton, _deleteButton]);
         _nameButton.BringToFront();
@@ -297,10 +302,84 @@ internal sealed class ClipViewerForm : Form
             _surface.PlaceholderSub = clip.VideoTracks > 0 ? clip.Monitors : "No video track – use the mixer and export on the right.";
         }
         ResolveSource();
+        if (_clip.IsCloudOnly && _source.IsRemote)
+        {
+            _cloudCachePending = true;
+            _surface.PlaceholderTitle = "Downloading cloud clip .";
+            _surface.PlaceholderSub = "Saving into the local playback cache for smooth, offline-capable playback .";
+        }
         UpdateHeader();
         UpdateExportControls();
         RefreshTrimAvailability();
         StartFilmstripLoad();
+    }
+
+    /// <summary>Downloads a cloud-only clip into cache\cloud\playback before playback/export (no token in FFmpeg args).</summary>
+    private async Task LoadCloudClipToCacheAsync()
+    {
+        _cloudCachePending = false;
+        _cloudCacheBusy = true;
+        _cloudCacheCts?.Dispose();
+        _cloudCacheCts = new CancellationTokenSource();
+        var ct = _cloudCacheCts.Token;
+        var lastUi = DateTime.MinValue;
+        var progress = new Progress<double>(p =>
+        {
+            if (!_cloudCacheBusy) return;
+            var now = DateTime.UtcNow;
+            if ((now - lastUi).TotalMilliseconds < 120 && p < 0.99) return;
+            lastUi = now;
+            _surface.PlaceholderSub = $"Downloading cloud clip into playback cache . {Math.Clamp(p * 100, 0, 100):0}%";
+            _surface.Invalidate();
+        });
+        try
+        {
+            string? cached = await CloudPlaybackCache.EnsureAsync(_host.CloudApi, _clip, AppPaths.DataDir, _host.Settings.Cloud.CacheMaxGb, progress, ct);
+            if (IsDisposed || !IsHandleCreated) return;
+            _cloudCacheBusy = false;
+            if (cached == null)
+            {
+                // Never fall back to passing the device token on an FFmpeg command line: cloud-only clips are always
+                // served from the local playback cache (or reported as unavailable).
+                string reason = _host.CloudIndex.Online
+                    ? "Cloud clip could not be downloaded into the local playback cache."
+                    : "Cloud clip is not cached and the cloud is offline.";
+                _source = new ClipMediaSource(string.Empty, null, false, reason);
+                _surface.PlaceholderTitle = _host.CloudIndex.Online ? "Download failed" : "Cloud clip not cached";
+                _surface.PlaceholderSub = _host.CloudIndex.Online
+                    ? "The cloud clip could not be saved to cache\\cloud\\playback. Check disk space / connection and try again."
+                    : "Connect to the cloud once to cache this clip for offline playback.";
+                _surface.Invalidate();
+                _exportStatus.Text = reason;
+                _exportStatus.ForeColor = Theme.Amber;
+                UpdateTransport();
+                return;
+            }
+            ResolveSource();
+            UpdateExportControls();
+            _host.SettingsPageControl?.UpdateStorageInfo();
+            _host.SettingsPageControl?.RefreshCloudStatus();
+            SetExportStatus("Cloud clip downloaded to the playback cache (available offline).", Theme.Green);
+            if (_source.IsAvailable)
+            {
+                if (_startPlaying) StartPlayback(0);
+                else { UpdateTransport(); _surface.RefreshFrame(); }
+            }
+        }
+        catch (OperationCanceledException) { _cloudCacheBusy = false; }
+        catch (Exception ex)
+        {
+            Log.Warn("Cloud clip cache download failed", ex);
+            _cloudCacheBusy = false;
+            if (IsDisposed) return;
+            _source = new ClipMediaSource(string.Empty, null, false, "Cloud clip cache download failed: " + ex.Message);
+            _surface.PlaceholderTitle = "Download failed";
+            _surface.PlaceholderSub = ex.Message;
+            _surface.Invalidate();
+            _exportStatus.Text = _source.Error;
+            _exportStatus.ForeColor = Theme.Amber;
+            UpdateTransport();
+        }
     }
 
     private void ResolveSource()
@@ -955,6 +1034,7 @@ internal sealed class ClipViewerForm : Form
     {
         base.OnShown(e);
         _timer.Start();
+        if (_cloudCachePending) { _ = LoadCloudClipToCacheAsync(); return; }
         if (_startPlaying) StartPlayback(0);
         else { UpdateTransport(); _surface.RefreshFrame(); }
     }
@@ -965,7 +1045,7 @@ internal sealed class ClipViewerForm : Form
     {
         int vIdx = VideoStreamIndex;
         int w = 960, h = 540;
-        var p = new FfmpegMediaPlayer(_ffmpegPath, _source.Input, vIdx, w, h, 30, loop: false, audioEnabled: !_probeMuteAudio, _clip.DurationSeconds, CurrentStems(), _source.Headers);
+        var p = new FfmpegMediaPlayer(_ffmpegPath, _source.Input, vIdx, w, h, 30, loop: false, audioEnabled: !_probeMuteAudio, _clip.DurationSeconds, CurrentStems(), null);
         _player?.Dispose();
         _player = p;
         _surface.Player = p;
@@ -1003,6 +1083,11 @@ internal sealed class ClipViewerForm : Form
 
     private void TogglePlay()
     {
+        if (_cloudCachePending || _cloudCacheBusy)
+        {
+            SetExportStatus("The cloud clip is still being downloaded into the playback cache .", Theme.Amber);
+            return;
+        }
         if (_player == null)
         {
             StartPlayback(0);
@@ -1169,9 +1254,19 @@ internal sealed class ClipViewerForm : Form
             SetExportStatus("FFmpeg was not found.", Theme.Red);
             return;
         }
+        if (_cloudCachePending || _cloudCacheBusy)
+        {
+            SetExportStatus("The cloud clip is still being downloaded into the playback cache .", Theme.Amber);
+            return;
+        }
         if (!_source.IsAvailable)
         {
             SetExportStatus(_source.Error ?? "The clip source is not available.", Theme.Red);
+            return;
+        }
+        if (_clip.IsCloudOnly && _source.IsRemote)
+        {
+            SetExportStatus("This cloud clip is not cached and could not be downloaded for export.", Theme.Red);
             return;
         }
         // Audio-Only (Soundboard): Zeitbereich prüfen, bevor der Export startet
@@ -1220,7 +1315,7 @@ internal sealed class ClipViewerForm : Form
                     EndSeconds = rangeEnd,
                     BitrateKbps = 192
                 };
-                path = await ExportService.ExportAudioOnlyAsync(_ffmpegPath, _source.Input, ClipTitles.DisplayTitle(_clip), _clip.Id, aopts, _source.Headers);
+                path = await ExportService.ExportAudioOnlyAsync(_ffmpegPath, _source.Input, ClipTitles.DisplayTitle(_clip), _clip.Id, aopts, null);
             }
             else
             {
@@ -1233,7 +1328,7 @@ internal sealed class ClipViewerForm : Form
                     AudioTracks = tracks,
                     AudioBitrateKbps = 192
                 };
-                path = await ExportService.ExportAsync(_ffmpegPath, _source.Input, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts, _source.Headers);
+                path = await ExportService.ExportAsync(_ffmpegPath, _source.Input, _clip.Title, _clip.RecordedAtLocal, _clip.Id, opts, null);
             }
             _lastExportPath = path;
             _openFolderButton.Enabled = true;
@@ -1336,6 +1431,7 @@ internal sealed class ClipViewerForm : Form
     {
         if (_trimBusy) { e.Cancel = true; return; }
         try { _stripCts?.Cancel(); } catch { /* ignore */ }
+        try { _cloudCacheCts?.Cancel(); } catch { /* ignore */ }
         _timer.Stop();
         _mixDebounce.Stop();
         StopAndDropPlayer();

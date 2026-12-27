@@ -66,5 +66,9 @@ jobs:
           $ver = $tag.TrimStart('v')
           $asset = "client\dist\installer\ClipStudio-Setup-$ver.exe"
           if (-not (Test-Path $asset)) { throw "Missing installer asset: $asset" }
-          gh release create $tag $asset --title "ClipStudio $ver" --generate-notes
+          $name = Split-Path $asset -Leaf
+          $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sums = "client\dist\installer\SHA256SUMS.txt"
+          Set-Content -LiteralPath $sums -Value "$hash *$name" -Encoding ASCII -NoNewline:$false
+          gh release create $tag $asset $sums --title "ClipStudio $ver" --generate-notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }

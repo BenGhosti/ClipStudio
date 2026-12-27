@@ -69,7 +69,8 @@ public sealed class ClipStore
     public async Task CommitFileAsync(string tempPath, string destinationPath, CancellationToken ct)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-        string staging = destinationPath + ".uploading";
+        // Unique staging file per commit: two concurrent uploads of the same clip must never share a temp file.
+        string staging = destinationPath + "." + Guid.NewGuid().ToString("N") + ".uploading";
         try
         {
             await using (var src = new FileStream(tempPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan))

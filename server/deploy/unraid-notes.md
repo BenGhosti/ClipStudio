@@ -62,6 +62,9 @@ the repository checkout on the host or use a prebuilt `image:`.
 
 ### CPU-only host
 
+Quick path without NVIDIA: use the CPU override stack (sets `runtime: runc` and `TRANSCODE=cpu`):
+`docker compose -f server/deploy/docker-compose.cpu.yml --env-file server/deploy/.env up -d --build`
+
 Remove `runtime: nvidia` and the two `NVIDIA_*` environment entries from the compose file (you can keep them in a local
 override or copy of the compose file). Everything works without a GPU; browser proxies are encoded with `libx264`.
 
@@ -88,8 +91,11 @@ proxy_send_timeout 600s;
 proxy_buffering off;             # smooth Range streaming for playback
 ```
 
-- Forward `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` (standard for NPM/SWAG) so cookies get the `Secure` flag
-  and login/PIN rate limiting sees the real client IP.
+- Forward `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` and (when using Cloudflare) `CF-Connecting-IP` (standard for
+  NPM/SWAG + Cloudflare) so cookies get the `Secure` flag and login/PIN rate limiting sees the real client IP.
+  The server prefers `CF-Connecting-IP`, then `X-Real-IP`, then the **last** `X-Forwarded-For` entry (the one appended
+  by your reverse proxy) - never the client-controlled first entry. Do not expose port 8080 directly to the internet;
+  only the reverse proxy / Cloudflare tunnel should reach it, otherwise clients could spoof those headers.
 - No WebSocket support is needed.
 - Keep the host port (`8080`) reachable only on your LAN. The desktop app can use `http://<unraid-ip>:8080` as LAN URL
   and the public HTTPS URL as fallback/share URL.

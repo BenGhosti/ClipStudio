@@ -417,7 +417,17 @@ internal sealed class CapturePage : Panel
     /// <summary>F9 / „Letzte X Min speichern“ – nur im laufenden Clip-Puffer.</summary>
     public bool TriggerClip()
     {
-        if (!_isCapturing || _busyStopping || _uiState != CaptureUiState.Capturing || _selectedMode != CaptureMode.Replay) return false;
+        if (_selectedMode == CaptureMode.Off || !_isCapturing)
+        {
+            _host.SetToast("F9: Clip Buffer is not running – select Clip Buffer and press Start first.", ToastKind.Warning, 3.5);
+            return false;
+        }
+        if (_selectedMode == CaptureMode.Continuous)
+        {
+            _host.SetToast("F9 is disabled during Continuous Recording – stop recording to save the clip.", ToastKind.Warning, 3.5);
+            return false;
+        }
+        if (_busyStopping || _uiState != CaptureUiState.Capturing) return false;
         ApplyGains();
         bool ok = _host.Engine.SaveReplayClipNow();
         if (ok)

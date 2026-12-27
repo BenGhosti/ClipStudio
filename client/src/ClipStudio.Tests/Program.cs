@@ -658,11 +658,13 @@ internal static class Program
         Equal("Clips Test", trimmed.Category, "category survives trimming");
         Equal("clutch, #friends, ranked", trimmed.Tags, "tags survive trimming");
         Check(trimmed.Hidden, "hidden flag survives trimming");
+        Check(string.IsNullOrEmpty(trimmed.Sha256), "trim clears the cloud verification SHA-256");
         Check(Directory.GetFiles(trimClips, "*trim.tmp*").Length == 0, "no temp files left after trimming");
         var again = lib.GetAll().Single();
         Check(Math.Abs(again.DurationSeconds - trimmed.DurationSeconds) < 0.2, "library index updated to the trimmed duration");
         Equal("Clips Test", again.Category, "category persisted in library.db");
         Check(again.Hidden, "hidden flag persisted in library.db");
+        Check(string.IsNullOrEmpty(again.Sha256), "SHA stays cleared in library.db after trim");
         Console.WriteLine($"       trimmed '{trimmed.Title}': {originalDuration:0.00}s -> {trimmed.DurationSeconds:0.00}s, {originalSize / 1024} KB -> {trimmed.SizeBytes / 1024} KB, {trimmed.VideoTracks} video / {trimmed.AudioTracks} audio tracks");
     }
 
@@ -1464,9 +1466,10 @@ internal static class Program
         var storedClip = lib.GetById("fake") ?? throw new TestFailure("fake clip missing");
         Equal(sha, storedClip.Sha256, "sha256 stored in library.db");
         Equal(true, storedClip.Pinned, "pinned stored in library.db");
-        lib.Upsert(fakeClip); // re-probe after rename/import must keep pin + verified hash
+        lib.Upsert(fakeClip); // a fresh probe (content changed / rename) clears the stale verified hash
         var afterUpsert = lib.GetById("fake")!;
-        Check(afterUpsert.Pinned && afterUpsert.Sha256 == sha, "upsert keeps pin and confirmed sha");
+        Check(afterUpsert.Pinned, "upsert keeps the pin flag");
+        Check(string.IsNullOrEmpty(afterUpsert.Sha256), "upsert with unverified content clears the old sha256");
         lib.SetPinned("fake", false);
         Equal(false, lib.GetById("fake")!.Pinned, "unpin");
         Check(lib.DeleteLocalClip("fake"), "DeleteLocalClip succeeds");
@@ -1619,6 +1622,14 @@ internal static class Program
                 }, source.Headers);
             Check(File.Exists(exported) && new FileInfo(exported).Length > 50_000, "audio-only export from cloud URL works (" + exported + ")");
 
+            // Real playback cache: verified download, local resolver hit, sidecar, clear.
+            string? cached = await CloudPlaybackCache.EnsureAsync(client, cloudOnly!, AppPaths.DataDir, 1);
+            Check(cached != null && File.Exists(cached) && new FileInfo(cached).Length == new FileInfo(clipFile).Length, "playback cache downloads the full verified MKV");
+            Check(File.Exists(cached + ".sha256") && File.ReadAllText(cached + ".sha256").Trim().Equals(localSha, StringComparison.OrdinalIgnoreCase), "playback cache writes version sidecar");
+            var cachedSource = ClipSourceResolver.Resolve(settings, cloudOnly!, baseUrl);
+            Check(cachedSource.IsAvailable && !cachedSource.IsRemote && cachedSource.Headers == null, "cloud-only clip resolves to the local playback cache");
+            Check(CloudPlaybackCache.Clear(AppPaths.DataDir) > 0 && CloudPlaybackCache.GetStats(AppPaths.DataDir).Files == 0, "Clear playback cache removes cached MKVs");
+
             // Rename via PATCH → server retags MKV → updated title visible in list.
             var patched = await client.PatchTitleAsync(clipId, "Cloud Renamed");
             Equal("Cloud Renamed", patched.Title, "PATCH returns new title");
@@ -1650,6 +1661,22 @@ internal static class Program
             Equal((await CloudHash.Sha256FileAsync(clip2File)).ToLowerInvariant(), done.Sha256.ToLowerInvariant(), "queued upload confirmed sha256");
             Check((await client.ListAsync()).Clips.Any(c => c.Id == clip2Id), "queued upload visible in cloud list");
             Check(File.Exists(CloudPaths.UploadQueueFile(queueRoot)), "persistent queue file written");
+
+            // Permanent failure (audio-only clips are rejected by the server with 400 no_video): must not retry forever.
+            string audioOnlyId = Guid.NewGuid().ToString("N");
+            string audioOnlyFile = Path.Combine(itRoot, "audio-only-queue.mkv");
+            await RunFfmpegAsync(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                "-c:a", "libopus", "-metadata", "CLIPSTUDIO_ID=" + audioOnlyId, "-metadata", "CLIPSTUDIO_DURATION=1", "-f", "matroska", audioOnlyFile], "IT audio-only clip");
+            queue.Enqueue(audioOnlyFile, audioOnlyId);
+            bool failedState = false;
+            for (int i = 0; i < 60; i++)
+            {
+                if (queue.Snapshot().Uploads.Any(u => u.ClipId == audioOnlyId && u.Failed)) { failedState = true; break; }
+                await Task.Delay(200);
+            }
+            Check(failedState, "permanent upload failure (no_video) is marked failed instead of retrying");
+            queue.ClearFailed();
+            Check(!queue.Snapshot().Uploads.Any(u => u.ClipId == audioOnlyId), "ClearFailed removes permanently failed uploads");
             queue.Stop();
 
             // Delete (tombstone) via device token.
@@ -1782,6 +1809,33 @@ internal static class Program
         Equal(2, res.HashedFiles, "only same-size candidates hashed");
         var upd = new UpdateInfo { LatestVersion = new Version(9, 8, 7), Tag = "v9.8.7" };
         Check(UpdateService.GetInstallerPath(upd).EndsWith("ClipStudio-Setup-9.8.7.exe", StringComparison.OrdinalIgnoreCase), "update installer path");
+        string hex = new string('a', 64);
+        Equal(hex, UpdateService.ParseChecksumManifest($"{hex} *ClipStudio-Setup-9.8.7.exe\n", "ClipStudio-Setup-9.8.7.exe"), "SHA256SUMS sha256sum format");
+        Equal(hex, UpdateService.ParseChecksumManifest($"other {new string('b', 64)}\r\nSHA256 (ClipStudio-Setup-9.8.7.exe) = {hex}\r\n", "ClipStudio-Setup-9.8.7.exe"), "SHA256SUMS BSD format");
+        Check(UpdateService.ParseChecksumManifest($"{hex}  other.exe", "ClipStudio-Setup-9.8.7.exe") == null, "checksum manifest ignores other files");
+
+        // Playback cache: LRU enforcement by size + sidecar helpers.
+        string cacheDir = Path.Combine(dir, "cache-data");
+        string pbDir = CloudPaths.PlaybackCacheDir(cacheDir);
+        Directory.CreateDirectory(pbDir);
+        string oldFile = Path.Combine(pbDir, "old.mkv"), newFile = Path.Combine(pbDir, "new.mkv");
+        File.WriteAllBytes(oldFile, new byte[2_000_000]);
+        File.SetLastWriteTimeUtc(oldFile, DateTime.UtcNow.AddHours(-2));
+        File.WriteAllBytes(newFile, new byte[2_000_000]);
+        CloudPlaybackCache.EnforceLimit(cacheDir, 1, newFile); // 1 GB limit is not reached -> both stay
+        Check(File.Exists(oldFile) && File.Exists(newFile), "playback cache under limit keeps files");
+        var stats = CloudPlaybackCache.GetStats(cacheDir);
+        Equal(2, stats.Files, "playback cache counts mkv files");
+        var cachedClip = new LibraryClip { Id = "abc123", CloudSha256 = "deadbeef" };
+        File.WriteAllBytes(Path.Combine(pbDir, "abc123.mkv"), new byte[2048]);
+        File.WriteAllText(Path.Combine(pbDir, "abc123.mkv.sha256"), "deadbeef");
+        Check(CloudPlaybackCache.FindCached(cacheDir, cachedClip) != null, "playback cache finds matching version");
+        cachedClip.CloudSha256 = "changed";
+        Check(CloudPlaybackCache.FindCached(cacheDir, cachedClip) == null, "playback cache ignores stale version");
+        CloudPlaybackCache.Remove(cacheDir, "abc123");
+        Check(!File.Exists(Path.Combine(pbDir, "abc123.mkv")), "playback cache remove deletes mkv and sidecar");
+        CloudPlaybackCache.Clear(cacheDir);
+        Equal(0, CloudPlaybackCache.GetStats(cacheDir).Files, "playback cache clear empties cache");
         var fav = new LibraryQuery { PinnedOnly = true }.Apply([
             new LibraryClip { Id = "fav", Pinned = true },
             new LibraryClip { Id = "plain", Pinned = false }

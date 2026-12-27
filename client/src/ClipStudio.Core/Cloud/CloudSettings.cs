@@ -172,6 +172,8 @@ public static class CloudPaths
 /// <summary>SHA-256 helper for local cloud verification (shared by uploads and retention).</summary>
 public static class CloudHash
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, long Ticks, string Sha)> Cache = new(StringComparer.OrdinalIgnoreCase);
+
     public static async Task<string> Sha256FileAsync(string path, IProgress<double>? progress = null, CancellationToken ct = default)
     {
         await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -191,7 +193,17 @@ public static class CloudHash
 
     public static string? TrySha256File(string path)
     {
-        try { return File.Exists(path) ? Sha256FileAsync(path).GetAwaiter().GetResult() : null; }
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var fi = new FileInfo(path);
+            string key = Path.GetFullPath(path);
+            if (Cache.TryGetValue(key, out var cached) && cached.Length == fi.Length && cached.Ticks == fi.LastWriteTimeUtc.Ticks)
+                return cached.Sha;
+            string sha = Sha256FileAsync(path).GetAwaiter().GetResult();
+            Cache[key] = (fi.Length, fi.LastWriteTimeUtc.Ticks, sha);
+            return sha;
+        }
         catch { return null; }
     }
 }

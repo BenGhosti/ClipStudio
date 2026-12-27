@@ -173,6 +173,9 @@ await Run("bootstrap requires a strong admin password", async () =>
     var (code2, logs2) = await TestServer.RunExpectingExitAsync("short", Path.Combine(work, "bad2"));
     Assert.True(code2 != 0, $"short admin password should be rejected (got {code2})");
     Assert.True(logs2.Contains("at least 12"), "startup error should mention the minimum password length: " + logs2);
+    var (code3, logs3) = await TestServer.RunExpectingExitAsync("change-me-to-a-long-random-password", Path.Combine(work, "bad3"));
+    Assert.True(code3 != 0, $"placeholder admin password should be rejected (got {code3})");
+    Assert.True(logs3.Contains("placeholder"), "startup error should mention the placeholder password: " + logs3);
 });
 
 await Run("health, admin login, CSRF and device tokens", async () =>
@@ -443,7 +446,7 @@ await Run("delete, tombstone, restore, trash purge and share revocation", async 
     Assert.Eq(upD.Status, HttpStatusCode.Created, "upload clip D");
     byte[] bytesD = await File.ReadAllBytesAsync(fileD);
 
-    var share = await admin!.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipD}/shares", json: new { pin = "4321" }, csrf: true);
+    var share = await admin!.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipD}/shares", json: new { pin = "432100" }, csrf: true);
     Assert.Eq(share.Status, HttpStatusCode.Created, "create share for clip D");
     string shareToken = Assert.Str(share.Body, "url").Split("/s/")[1];
     using var pub = new TestClient(server!.BaseUrl);
@@ -498,6 +501,7 @@ await Run("share links: expiry, PIN unlock, view-only routes, X revoke", async (
     Assert.Eq((await admin!.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { expiresInDays = 7 })).Status, HttpStatusCode.Forbidden, "share create requires CSRF");
     Assert.Eq((await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { expiresInDays = 0 }, csrf: true)).Status, HttpStatusCode.BadRequest, "expiry 0 rejected");
     Assert.Eq((await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { pin = "12" }, csrf: true)).Status, HttpStatusCode.BadRequest, "short PIN rejected");
+    Assert.Eq((await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { pin = "12345" }, csrf: true)).Status, HttpStatusCode.BadRequest, "5-character PIN rejected (6-8 required)");
 
     var s1 = await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { expiresInDays = 7 }, csrf: true);
     Assert.Eq(s1.Status, HttpStatusCode.Created, "create share 1");
@@ -535,7 +539,7 @@ await Run("share links: expiry, PIN unlock, view-only routes, X revoke", async (
     Assert.Eq((await pub1.SendAsync(HttpMethod.Get, $"/s/{token1}/download")).Status, HttpStatusCode.NotFound, "shares have no download route");
     Assert.Eq((await pub1.SendAsync(HttpMethod.Get, "/s/not-a-real-token/meta")).Status, HttpStatusCode.Gone, "unknown share token gone");
 
-    var s2 = await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { pin = "2468" }, csrf: true);
+    var s2 = await admin.SendAsync(HttpMethod.Post, $"/api/v1/clips/{clipAId}/shares", json: new { pin = "246802" }, csrf: true);
     Assert.Eq(s2.Status, HttpStatusCode.Created, "create PIN share");
     string token2 = Assert.Str(s2.Body, "url").Split("/s/")[1];
     string shareId2 = Assert.Str(s2.Body, "id");
@@ -548,10 +552,10 @@ await Run("share links: expiry, PIN unlock, view-only routes, X revoke", async (
     Assert.Eq(Assert.Str(locked.Body, "error"), "pin_required", "pin_required code");
     Assert.Eq((await pub2.GetBytesAsync($"/s/{token2}/thumb")).Status, HttpStatusCode.Unauthorized, "PIN share thumb locked");
     Assert.Eq((await pub2.GetBytesAsync($"/s/{token2}/proxy?vt=0&status=1")).Status, HttpStatusCode.Unauthorized, "PIN share proxy locked");
-    var wrong = await pub2.SendAsync(HttpMethod.Post, $"/s/{token2}/unlock", json: new { pin = "0000" });
+    var wrong = await pub2.SendAsync(HttpMethod.Post, $"/s/{token2}/unlock", json: new { pin = "000000" });
     Assert.Eq(wrong.Status, HttpStatusCode.Unauthorized, "wrong PIN rejected");
     Assert.Eq(Assert.Str(wrong.Body, "error"), "invalid_pin", "invalid_pin code");
-    var unlock = await pub2.SendAsync(HttpMethod.Post, $"/s/{token2}/unlock", json: new { pin = "2468" });
+    var unlock = await pub2.SendAsync(HttpMethod.Post, $"/s/{token2}/unlock", json: new { pin = "246802" });
     Assert.Eq(unlock.Status, HttpStatusCode.OK, "correct PIN unlocks");
     Assert.Eq((await pub2.SendAsync(HttpMethod.Get, $"/s/{token2}/meta")).Status, HttpStatusCode.OK, "PIN share meta after unlock");
     Assert.Eq((await pub2.GetBytesAsync($"/s/{token2}/thumb")).Status, HttpStatusCode.OK, "PIN share thumb after unlock");

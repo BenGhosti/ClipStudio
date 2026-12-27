@@ -11,10 +11,11 @@ services:
     build:
       context: ../..
       dockerfile: server/deploy/Dockerfile
-    image: clipstudio-cloud:0.1.0
+    image: clipstudio-cloud:0.2.0
     container_name: clipstudio-cloud
-    # Unraid nobody:users. The mounted folders must be writable by this UID/GID.
-    user: "99:100"
+    # Unraid nobody:users by default (override with CLIPSTUDIO_PUID / CLIPSTUDIO_PGID in .env).
+    # The mounted folders must be writable by this UID/GID.
+    user: "${CLIPSTUDIO_PUID:-99}:${CLIPSTUDIO_PGID:-100}"
     # NVIDIA runtime is optional: remove this line and the two NVIDIA_* variables on CPU-only hosts.
     runtime: nvidia
     environment:

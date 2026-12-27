@@ -112,9 +112,10 @@ public static class AdminEndpoints
                     UpdatedAt = now,
                     Version = existing?.Version ?? 1,
                     PendingRetag = existing?.PendingRetag ?? false,
-                    DeletedAt = null,
-                    PurgedAt = null,
-                    TrashPath = null
+                    // Never resurrect tombstones just because a folder still exists (e.g. a failed trash move).
+                    DeletedAt = existing?.DeletedAt,
+                    PurgedAt = existing?.PurgedAt,
+                    TrashPath = existing?.TrashPath
                 };
                 s.Clips.Save(rec);
                 if (existing == null) added++; else updated++;

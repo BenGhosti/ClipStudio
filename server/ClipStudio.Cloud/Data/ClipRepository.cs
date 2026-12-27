@@ -227,7 +227,7 @@ public sealed class ClipRepository
     {
         using var conn = _db.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT clip_id, state, file_name, error FROM thumbs WHERE clip_id=@id;";
+        cmd.CommandText = "SELECT clip_id, state, file_name, error, created_at FROM thumbs WHERE clip_id=@id;";
         cmd.Parameters.AddWithValue("@id", clipId);
         using var r = cmd.ExecuteReader();
         if (!r.Read()) return null;
@@ -236,7 +236,8 @@ public sealed class ClipRepository
             ClipId = r.GetString(0),
             State = r.IsDBNull(1) ? null : r.GetString(1),
             FileName = r.IsDBNull(2) ? null : r.GetString(2),
-            Error = r.IsDBNull(3) ? null : r.GetString(3)
+            Error = r.IsDBNull(3) ? null : r.GetString(3),
+            CreatedAt = r.IsDBNull(4) ? null : r.GetString(4)
         };
     }
 

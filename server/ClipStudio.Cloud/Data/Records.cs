@@ -116,6 +116,7 @@ public sealed class ThumbRecord
     public string? State { get; set; }
     public string? FileName { get; set; }
     public string? Error { get; set; }
+    public string? CreatedAt { get; set; }
 }
 
 public sealed class UserRecord

@@ -5,6 +5,7 @@ namespace ClipStudio.Core;
 public static class Log
 {
     private static readonly object Gate = new();
+    private static DateTime _lastCleanupDay = DateTime.MinValue;
 
     public static string LogFilePath
     {
@@ -44,11 +45,30 @@ public static class Log
             {
                 Directory.CreateDirectory(AppPaths.LogsDir);
                 File.AppendAllText(LogFilePath, line + Environment.NewLine);
+                CleanupOldLogsLocked();
             }
         }
         catch
         {
             // Logging darf niemals eine Aufnahme stören.
         }
+    }
+
+    /// <summary>Keeps the log folder bounded: keeps the 30 most recent daily log files.</summary>
+    private static void CleanupOldLogsLocked()
+    {
+        var today = DateTime.Today;
+        if (_lastCleanupDay == today) return;
+        _lastCleanupDay = today;
+        try
+        {
+            var files = new DirectoryInfo(AppPaths.LogsDir).GetFiles("clipstudio-*.log");
+            if (files.Length <= 30) return;
+            foreach (var f in files.OrderByDescending(f => f.LastWriteTimeUtc).Skip(30))
+            {
+                try { f.Delete(); } catch { /* ignore */ }
+            }
+        }
+        catch { /* ignore */ }
     }
 }

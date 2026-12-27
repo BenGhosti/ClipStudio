@@ -93,6 +93,7 @@ internal sealed class ImportPage : Panel
             Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = Theme.FontTiny,
             WordWrap = false, TabStop = false
         };
+        Theme.ApplyDarkScrollbars(_logBox);
 
         Controls.AddRange([_detectButton, _chooseFolderButton, _scanButton, _clipsToggle, _editsToggle, _modeBox, _presetBox, _codecBox,
             _encoderBox, _fpsBox, _scaleBox, _customBitrate, _startButton, _pauseButton, _resumeButton, _checkupButton, _cancelButton, _logBox]);

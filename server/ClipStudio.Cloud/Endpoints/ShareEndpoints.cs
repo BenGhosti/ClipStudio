@@ -81,8 +81,8 @@ public static class ShareEndpoints
         if (req.ExpiresInDays.HasValue && (req.ExpiresInDays.Value < 1 || req.ExpiresInDays.Value > 3650))
             return Errors.BadRequest("invalid_expiry", "Expiry must be between 1 and 3650 days (or empty for never).");
         string? pin = string.IsNullOrWhiteSpace(req.Pin) ? null : req.Pin.Trim();
-        if (pin != null && (pin.Length < 4 || pin.Length > 8 || pin.Any(char.IsWhiteSpace)))
-            return Errors.BadRequest("invalid_pin", "PIN must be 4-8 characters without spaces.");
+        if (pin != null && (pin.Length < 6 || pin.Length > 8 || pin.Any(char.IsWhiteSpace)))
+            return Errors.BadRequest("invalid_pin", "PIN must be 6-8 characters without spaces.");
 
         var now = DateTimeOffset.UtcNow;
         string token = "css_" + TokenService.RandomToken(32);

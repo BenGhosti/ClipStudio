@@ -13,6 +13,7 @@ internal sealed class ClippedOverlayForm : Form
     private readonly int _holdMs;
     private readonly int _fadeMs = 220;
     private readonly DateTime _started = DateTime.UtcNow;
+    private readonly Font _font;
     private bool _closing;
 
     protected override bool ShowWithoutActivation => true;
@@ -39,8 +40,8 @@ internal sealed class ClippedOverlayForm : Form
         DoubleBuffered = true;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
 
-        var font = new Font(Theme.FontFamilySemibold, 20f, FontStyle.Regular, GraphicsUnit.Point);
-        var size = TextRenderer.MeasureText(_text, font, new Size(1000, 200), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        _font = new Font(Theme.FontFamilySemibold, 20f, FontStyle.Regular, GraphicsUnit.Point);
+        var size = TextRenderer.MeasureText(_text, _font, new Size(1000, 200), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         int w = size.Width + Theme.S(this, 64);
         int h = Theme.S(this, 68);
         ClientSize = new Size(Math.Max(Theme.S(this, 170), w), h);
@@ -93,7 +94,7 @@ internal sealed class ClippedOverlayForm : Form
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.Clear(Theme.Bg);
-        g.FillRectangle(new SolidBrush(Theme.Bg), ClientRectangle);
+        using (var bg = new SolidBrush(Theme.Bg)) g.FillRectangle(bg, ClientRectangle);
         var rect = new RectangleF(1, 1, Width - 2, Height - 2);
         Theme.FillRound(g, Theme.Card, rect, Theme.S(this, 16));
         Theme.DrawRound(g, Theme.Accent, 2f, rect, Theme.S(this, 16));
@@ -102,15 +103,15 @@ internal sealed class ClippedOverlayForm : Form
         float dotX = Theme.S(this, 22);
         float dotY = Height / 2f - dot / 2f;
         using (var db = new SolidBrush(Theme.Accent)) g.FillEllipse(db, dotX, dotY, dot, dot);
-        var font = new Font(Theme.FontFamilySemibold, 20f, FontStyle.Regular, GraphicsUnit.Point);
         var textRect = new Rectangle((int)(dotX + dot + Theme.S(this, 14)), 0, Width - (int)(dotX + dot + Theme.S(this, 28)), Height);
-        TextRenderer.DrawText(g, _text, font, textRect, Theme.Text, Theme.LeftCenter);
+        TextRenderer.DrawText(g, _text, _font, textRect, Theme.Text, Theme.LeftCenter);
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _timer.Stop();
         _timer.Dispose();
+        try { _font.Dispose(); } catch { /* ignore */ }
         base.OnFormClosed(e);
     }
 }

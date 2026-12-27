@@ -260,9 +260,14 @@ public static class StorageService
                         long tlen = new FileInfo(target).Length;
                         if (tlen == len)
                         {
-                            // identische Datei (gleicher Name, gleiche Größe) → Quellkopie entfernen
-                            File.Delete(file);
-                            continue;
+                            // Same name and size is not enough: only drop the source when the SHA-256 matches too.
+                            string? shaSrc = CloudHash.TrySha256File(file);
+                            string? shaDst = CloudHash.TrySha256File(target);
+                            if (shaSrc != null && string.Equals(shaSrc, shaDst, StringComparison.OrdinalIgnoreCase))
+                            {
+                                File.Delete(file);
+                                continue;
+                            }
                         }
                         target = UniquePath(dstDir, name);
                     }

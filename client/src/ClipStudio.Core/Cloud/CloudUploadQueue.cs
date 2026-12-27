@@ -26,6 +26,7 @@ public sealed class CloudQueueUploadInfo
     public int Attempts { get; init; }
     public string? LastError { get; init; }
     public DateTime? NextAttemptUtc { get; init; }
+    public bool Failed { get; init; }
 }
 
 public sealed class CloudQueueSnapshot
@@ -61,6 +62,7 @@ public sealed class CloudUploadQueue : IDisposable
         public int Attempts { get; set; }
         public string? LastError { get; set; }
         public DateTime? NextAttemptUtc { get; set; }
+        public bool Failed { get; set; }
     }
 
     private sealed class QueuePatch
@@ -70,6 +72,7 @@ public sealed class CloudUploadQueue : IDisposable
         public int Attempts { get; set; }
         public string? LastError { get; set; }
         public DateTime? NextAttemptUtc { get; set; }
+        public bool Failed { get; set; }
     }
 
     private sealed class QueueFile
@@ -220,6 +223,8 @@ public sealed class CloudUploadQueue : IDisposable
                 existing.FilePath = filePath;
                 existing.NextAttemptUtc = null;
                 existing.LastError = null;
+                existing.Attempts = 0;
+                existing.Failed = false;
             }
             SaveLocked();
         }
@@ -243,6 +248,7 @@ public sealed class CloudUploadQueue : IDisposable
                 existing.NextAttemptUtc = null;
                 existing.LastError = null;
                 existing.Attempts = 0;
+                existing.Failed = false;
             }
             SaveLocked();
         }
@@ -278,16 +284,30 @@ public sealed class CloudUploadQueue : IDisposable
         {
             foreach (var u in _uploads)
             {
-                if (clipId == null || string.Equals(u.ClipId, clipId, StringComparison.OrdinalIgnoreCase)) { u.NextAttemptUtc = null; u.Attempts = 0; }
+                if (clipId == null || string.Equals(u.ClipId, clipId, StringComparison.OrdinalIgnoreCase))
+                { u.NextAttemptUtc = null; u.Attempts = 0; u.Failed = false; u.LastError = null; }
             }
             foreach (var p in _patches)
             {
-                if (clipId == null || string.Equals(p.ClipId, clipId, StringComparison.OrdinalIgnoreCase)) { p.NextAttemptUtc = null; p.Attempts = 0; }
+                if (clipId == null || string.Equals(p.ClipId, clipId, StringComparison.OrdinalIgnoreCase))
+                { p.NextAttemptUtc = null; p.Attempts = 0; p.Failed = false; p.LastError = null; }
             }
             SaveLocked();
         }
         RaiseChanged();
         Signal();
+    }
+
+    /// <summary>Removes uploads/renames that failed permanently (e.g. audio-only clips, rejected by the server).</summary>
+    public void ClearFailed()
+    {
+        lock (_gate)
+        {
+            int removed = _uploads.RemoveAll(u => u.Failed) + _patches.RemoveAll(p => p.Failed);
+            if (removed == 0) return;
+            SaveLocked();
+        }
+        RaiseChanged();
     }
 
     public bool HasPendingUpload(string clipId)
@@ -309,11 +329,11 @@ public sealed class CloudUploadQueue : IDisposable
             bool uploading = u != null && string.Equals(_activeClipId, clipId, StringComparison.OrdinalIgnoreCase);
             if (u != null)
             {
-                string state = uploading ? $"Uploading {Math.Clamp(_activeProgress, 0, 100):0}%" : u.Attempts > 0 ? "Upload waiting – retrying" : "Upload queued";
+                string state = u.Failed ? "Upload failed" : uploading ? $"Uploading {Math.Clamp(_activeProgress, 0, 100):0}%" : u.Attempts > 0 ? "Upload waiting - retrying" : "Upload queued";
                 return new CloudClipQueueStatus { Pending = true, Uploading = uploading, Progress = uploading ? _activeProgress : 0, State = state, Error = u.LastError, Attempts = u.Attempts, NextAttemptUtc = u.NextAttemptUtc };
             }
             if (p != null)
-                return new CloudClipQueueStatus { Pending = false, State = "Renaming queued", Error = p.LastError, Attempts = p.Attempts, NextAttemptUtc = p.NextAttemptUtc };
+                return new CloudClipQueueStatus { Pending = false, State = p.Failed ? "Rename failed" : "Renaming queued", Error = p.LastError, Attempts = p.Attempts, NextAttemptUtc = p.NextAttemptUtc };
             return new CloudClipQueueStatus();
         }
     }
@@ -332,11 +352,12 @@ public sealed class CloudUploadQueue : IDisposable
                 {
                     ClipId = u.ClipId,
                     FileName = Path.GetFileName(u.FilePath),
-                    State = string.Equals(_activeClipId, u.ClipId, StringComparison.OrdinalIgnoreCase) ? "uploading" : u.Attempts > 0 ? "waiting" : "queued",
+                    State = u.Failed ? "failed" : string.Equals(_activeClipId, u.ClipId, StringComparison.OrdinalIgnoreCase) ? "uploading" : u.Attempts > 0 ? "waiting" : "queued",
                     Progress = string.Equals(_activeClipId, u.ClipId, StringComparison.OrdinalIgnoreCase) ? _activeProgress : 0,
                     Attempts = u.Attempts,
                     LastError = u.LastError,
-                    NextAttemptUtc = u.NextAttemptUtc
+                    NextAttemptUtc = u.NextAttemptUtc,
+                    Failed = u.Failed
                 }).ToList()
             };
         }
@@ -349,6 +370,10 @@ public sealed class CloudUploadQueue : IDisposable
         else if (ex is CloudApiException ce2 && ce2.IsAuthError) seconds = Math.Max(seconds, 120);
         return TimeSpan.FromSeconds(seconds);
     }
+
+    /// <summary>Permanent 4xx responses (e.g. "no_video" for audio-only clips) must not retry forever.</summary>
+    private static bool IsPermanentFailure(Exception ex) =>
+        ex is CloudApiException ce && ce.StatusCode is >= 400 and < 500 and not 408 and not 425 and not 429;
 
     private async Task WorkerLoopAsync(CancellationToken ct)
     {
@@ -367,7 +392,7 @@ public sealed class CloudUploadQueue : IDisposable
                     if (!paused)
                     {
                         var now = DateTime.UtcNow;
-                        var p = _patches.FirstOrDefault(x => x.NextAttemptUtc == null || x.NextAttemptUtc <= now);
+                        var p = _patches.FirstOrDefault(x => !x.Failed && (x.NextAttemptUtc == null || x.NextAttemptUtc <= now));
                         if (p != null)
                         {
                             patch = p;
@@ -375,7 +400,7 @@ public sealed class CloudUploadQueue : IDisposable
                         }
                         else
                         {
-                            var u = _uploads.FirstOrDefault(x => x.NextAttemptUtc == null || x.NextAttemptUtc <= now);
+                            var u = _uploads.FirstOrDefault(x => !x.Failed && (x.NextAttemptUtc == null || x.NextAttemptUtc <= now));
                             if (u != null)
                             {
                                 upload = u;
@@ -451,6 +476,13 @@ public sealed class CloudUploadQueue : IDisposable
                     _uploads.Remove(item);
                     Log.Warn("Cloud upload dropped because the file no longer exists: " + item.ClipId);
                 }
+                else if (IsPermanentFailure(ex))
+                {
+                    item.Failed = true;
+                    item.Attempts++;
+                    item.LastError = ex.Message;
+                    item.NextAttemptUtc = null;
+                }
                 else
                 {
                     item.Attempts++;
@@ -459,7 +491,7 @@ public sealed class CloudUploadQueue : IDisposable
                 }
                 SaveLocked();
             }
-            Log.Warn($"Cloud upload failed for {item.ClipId} (attempt {item.Attempts}): {ex.Message}");
+            Log.Warn($"Cloud upload failed for {item.ClipId} (attempt {item.Attempts}, permanent={item.Failed}): {ex.Message}");
             RaiseChanged();
         }
     }
@@ -492,7 +524,8 @@ public sealed class CloudUploadQueue : IDisposable
             {
                 item.Attempts++;
                 item.LastError = ex.Message;
-                item.NextAttemptUtc = DateTime.UtcNow + Backoff(item.Attempts, ex);
+                if (IsPermanentFailure(ex)) { item.Failed = true; item.NextAttemptUtc = null; }
+                else item.NextAttemptUtc = DateTime.UtcNow + Backoff(item.Attempts, ex);
                 _patches.Insert(0, item);
                 SaveLocked();
             }

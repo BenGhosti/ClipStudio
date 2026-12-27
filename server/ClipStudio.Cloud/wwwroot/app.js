@@ -761,7 +761,7 @@
       const customDays = h('input', { class: 'input', type: 'number', min: '1', max: '3650', step: '1', placeholder: 'Days (1–3650)', 'aria-label': 'Custom expiry days' });
       customDays.style.display = 'none';
       expiry.addEventListener('change', () => { customDays.style.display = expiry.value === 'custom' ? '' : 'none'; });
-      const pin = h('input', { class: 'input', type: 'text', maxlength: '8', placeholder: 'Optional PIN (4–8 chars)', autocomplete: 'off', 'aria-label': 'Optional PIN' });
+      const pin = h('input', { class: 'input', type: 'text', maxlength: '8', placeholder: 'Optional PIN (6-8 chars)', autocomplete: 'off', 'aria-label': 'Optional PIN' });
       const errEl = h('div', { class: 'form-error', role: 'alert' });
       const createBtn = h('button', { class: 'btn btn-primary', type: 'submit' }, icon('share'), 'Create share link');
 
@@ -837,7 +837,7 @@
           days = Number(expiry.value);
         }
         const pinValue = pin.value.trim();
-        if (pinValue && (pinValue.length < 4 || pinValue.length > 8 || /\s/.test(pinValue))) { errEl.textContent = 'PIN must be 4–8 characters without spaces.'; return; }
+        if (pinValue && (pinValue.length < 6 || pinValue.length > 8 || /\s/.test(pinValue))) { errEl.textContent = 'PIN must be 6-8 characters without spaces.'; return; }
         createBtn.disabled = true;
         try {
           const created = await api(`/api/v1/clips/${encId}/shares`, { method: 'POST', csrf: true, body: { expiresInDays: days, pin: pinValue || null } });

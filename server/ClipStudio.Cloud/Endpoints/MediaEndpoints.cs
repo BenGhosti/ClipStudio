@@ -71,6 +71,10 @@ public static class MediaEndpoints
         }
         if (path == null)
         {
+            // Negative cache: do not spawn FFmpeg on every request for a clip whose thumbnail recently failed.
+            if (thumb != null && thumb.State == "failed" &&
+                CloudTime.Parse(thumb.CreatedAt) is { } failedAt && failedAt > DateTimeOffset.UtcNow.AddMinutes(-5))
+                return Errors.NotFound("Thumbnail not available.");
             await s.Thumbs.BuildAsync(clip.Id, ctx.RequestAborted).ConfigureAwait(false);
             // Re-check the file even if our build returned false: a concurrent build may have just completed it.
             string candidate = s.Store.ThumbPath(clip.Id, clip.Version);

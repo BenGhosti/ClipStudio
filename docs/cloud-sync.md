@@ -1,6 +1,6 @@
 # ClipStudio Cloud – architecture plan: two-medium library (PC + Unraid cloud)
 
-Status: **planning / proposal** (nothing implemented yet). Supersedes the earlier "sync companion" sketch.
+Status: **implemented** (server + desktop two-medium cloud mode, playback cache, upload queue, retention; see `README.md` and `server/README.md`). Supersedes the earlier "sync companion" sketch.
 Refined concept: clips live on **two media** – the local PC library and the Unraid cloud library – as replicas of the
 same immutable clips; the app shows their union, and "cloud-only" is simply one retention policy among several.
 

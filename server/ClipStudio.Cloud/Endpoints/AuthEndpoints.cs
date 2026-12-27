@@ -6,12 +6,24 @@ namespace ClipStudio.Cloud.Endpoints;
 public static class AuthEndpoints
 {
     private static readonly string DummyHash = PasswordHasher.Hash("clipstudio-dummy-password-never-used");
+    private static readonly object HealthCacheGate = new();
+    private static DateTime _healthBytesAtUtc = DateTime.MinValue;
+    private static long _healthClipsBytes;
 
     public static void Map(WebApplication app)
     {
         app.MapGet("/api/v1/health", (CloudServices s) =>
         {
-            long clipsBytes = Math.Max(0, ClipStore.DirectorySize(s.Store.ClipsRoot) - ClipStore.DirectorySize(s.Store.TrashRoot));
+            // Health checks run every 30 s: never walk the whole HDD array on every call (wakes Unraid disks).
+            lock (HealthCacheGate)
+            {
+                if ((DateTime.UtcNow - _healthBytesAtUtc).TotalSeconds >= 60)
+                {
+                    _healthClipsBytes = ClipStore.DirectorySize(s.Store.ClipsRoot);
+                    _healthBytesAtUtc = DateTime.UtcNow;
+                }
+            }
+            long clipsBytes = Math.Max(0, _healthClipsBytes);
             return Results.Json(new
             {
                 status = "ok",
@@ -64,6 +76,7 @@ public static class AuthEndpoints
         app.MapPost("/api/auth/logout", (HttpContext ctx, CloudServices s) =>
         {
             var session = RequestAuth.AuthenticateCookie(s, ctx);
+            if (session != null && !RequestAuth.CsrfValid(ctx, session)) return Errors.Csrf();
             if (session != null) s.Sessions.Delete(session.SessionId);
             RequestAuth.DeleteCookie(ctx, RequestAuth.SessionCookie);
             return Results.NoContent();

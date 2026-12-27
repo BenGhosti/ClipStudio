@@ -173,7 +173,7 @@ public sealed class LibraryService
                 encoder=excluded.encoder, width=excluded.width, height=excluded.height, fps=excluded.fps, bitrate=excluded.bitrate,
                 size_bytes=excluded.size_bytes, mtime_ticks=excluded.mtime_ticks, medal_source_id=excluded.medal_source_id,
                 original_file_name=excluded.original_file_name, original_path=excluded.original_path, extra_json=excluded.extra_json, updated_utc=excluded.updated_utc,
-                sha256=CASE WHEN excluded.sha256 IS NOT NULL AND excluded.sha256 <> '' THEN excluded.sha256 ELSE sha256 END,
+                sha256=excluded.sha256,
                 category=excluded.category, tags=excluded.tags, hidden=excluded.hidden;
             """;
         cmd.Parameters.AddWithValue("$id", c.Id);

@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -106,6 +107,8 @@ public sealed class CloudListResult
     public string? Cursor { get; set; }
     public List<CloudClipDto> Clips { get; set; } = [];
     public List<CloudDeletedDto> Deleted { get; set; } = [];
+    public bool NotModified { get; set; }
+    public string? ETag { get; set; }
 }
 
 public sealed class CloudHealth
@@ -290,18 +293,24 @@ public sealed class CloudClient : IDisposable
         }
     }
 
-    public async Task<CloudListResult> ListAsync(CancellationToken ct = default)
+    public async Task<CloudListResult> ListAsync(CancellationToken ct = default, string? ifNoneMatch = null)
     {
         string token = RequireToken();
         string baseUrl = await ResolveBaseUrlAsync(forUpload: false, ct).ConfigureAwait(false);
         using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/api/v1/clips");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (!string.IsNullOrWhiteSpace(ifNoneMatch)) req.Headers.TryAddWithoutValidation("If-None-Match", ifNoneMatch);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromSeconds(30));
         using var res = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        string? etag = res.Headers.ETag?.Tag;
+        if (res.StatusCode == HttpStatusCode.NotModified)
+            return new CloudListResult { NotModified = true, ETag = etag ?? ifNoneMatch };
         string body = await res.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
         if (!res.IsSuccessStatusCode) throw ParseError(res.StatusCode, body);
-        return JsonSerializer.Deserialize<CloudListResult>(body, JsonOpts) ?? new CloudListResult();
+        var result = JsonSerializer.Deserialize<CloudListResult>(body, JsonOpts) ?? new CloudListResult();
+        result.ETag = etag;
+        return result;
     }
 
     public async Task<CloudClipDto> UploadAsync(string filePath, string clipId, IProgress<double>? progress = null, CancellationToken ct = default)
@@ -393,7 +402,8 @@ public sealed class CloudClient : IDisposable
         catch { return null; }
     }
 
-    public async Task<string> DownloadClipAsync(string clipId, string targetPath, IProgress<double>? progress = null, CancellationToken ct = default)
+    public async Task<string> DownloadClipAsync(string clipId, string targetPath, IProgress<double>? progress = null, CancellationToken ct = default,
+        string? expectedSha256 = null, long expectedSize = 0)
     {
         string token = RequireToken();
         string baseUrl = await ResolveBaseUrlAsync(forUpload: false, ct).ConfigureAwait(false);
@@ -412,16 +422,19 @@ public sealed class CloudClient : IDisposable
         string tmp = targetPath + ".download.tmp";
         try
         {
+            string actualSha;
+            long done = 0;
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             await using (var src = await res.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false))
             await using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
                 byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
                 try
                 {
-                    long done = 0;
                     int n;
                     while ((n = await src.ReadAsync(buffer.AsMemory(0, buffer.Length), cts.Token).ConfigureAwait(false)) > 0)
                     {
+                        hasher.AppendData(buffer, 0, n);
                         await dst.WriteAsync(buffer.AsMemory(0, n), cts.Token).ConfigureAwait(false);
                         done += n;
                         if (total > 0) progress?.Report(Math.Min(1.0, done / (double)total));
@@ -430,6 +443,11 @@ public sealed class CloudClient : IDisposable
                 finally { ArrayPool<byte>.Shared.Return(buffer); }
                 await dst.FlushAsync(cts.Token).ConfigureAwait(false);
             }
+            actualSha = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+            if (expectedSize > 0 && done != expectedSize)
+                throw new CloudApiException(0, "size_mismatch", $"Downloaded clip size {done} does not match the cloud index ({expectedSize}).");
+            if (!string.IsNullOrWhiteSpace(expectedSha256) && !string.Equals(actualSha, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new CloudApiException(0, "sha_mismatch", "Downloaded clip checksum does not match the cloud index.");
             File.Move(tmp, targetPath, overwrite: true);
             progress?.Report(1.0);
             return targetPath;
