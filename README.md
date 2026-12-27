@@ -4,7 +4,7 @@
 
 **[⬇ Download the latest release](https://github.com/BenGhosti/ClipStudio/releases/latest)** · Made by **Ben_Ghosti** ([@ben_ghosti](https://instagram.com/ben_ghosti)) · [License](LICENSE)
 
-![ClipStudio Library – clips as cards with thumbnails, search, filters and inline rename / preview-sound / folder buttons](docs/screenshots/library.png)
+![ClipStudio Library – clips as cards with thumbnails, Select/view selector, search, filters and rename / organize-tags / preview-sound / folder buttons](docs/screenshots/library.png)
 
 ## Why ClipStudio?
 
@@ -26,12 +26,14 @@
 - **Video**: primary monitor by default; multiple monitors become separate video tracks in the same MKV. H.264, HEVC, AV1; 30 or 60 fps; hardware encoders (AMF / NVENC / QSV) or software x264 / x265 / SVT-AV1. Low-latency encoder settings and a capture-time anchor (FFmpeg `showinfo` on frame 0) keep audio and video in sync in the recorded MKV.
 - **Quality advisor**: presets *Space-saving*, *Balanced*, *High quality*, *Custom* with a red/yellow/green traffic light, GB/min and a realistic RAM estimate (5 raw float32 audio tracks + video GOP ring + app/encoder overhead).
 
-### 🎥 Viewer, mixer & export
-![ClipStudio Viewer – playback, multi-track audio mixer and export panel](docs/screenshots/viewer.png)
+![ClipStudio Capture – Microphone, Discord, Spotify and PC Audio tracks, clip buffer mode, encoder and realistic RAM estimate](docs/screenshots/capture.png)
 
-- **Click a card** to open the in-app viewer (click the card footer buttons for rename / preview-sound mute toggle / show in folder; hover a card for an inline preview).
+### 🎥 Viewer, mixer & export
+![ClipStudio Viewer – Organize, playback, multi-track audio mixer, export panel and filmstrip trim timeline](docs/screenshots/viewer.png)
+
+- **Click a card** to open the in-app viewer (click the card footer icons for rename / organize (category, tags, hide) / preview-sound mute toggle / show in folder; hover a card for an inline preview).
 - **Audio mixer**: per-track on/off and 0–200 % gain, applied live to playback and to the export. For Medal multi-track imports the `All Audio` mix track is skipped when real stems exist, so muting/gain is immediately audible.
-- **Trim / cutter** (filmstrip editor in the viewer, below playback): a **filmstrip timeline** with generated thumbnails, a playhead and **two draggable handles** – pull the handles to cut the start/end (the range outside is dimmed, the selected area outlined), click or drag on the strip to scrub. The **Start / End** fields (`m:ss.f` or seconds) stay in sync and can be filled from the current playback position with **Start = here** / **End = here**. **Trim & overwrite** cuts the clip frame-accurately (H.264/AAC re-encode, all audio/video tracks and Matroska tags kept) and the **original MKV is overwritten** in place after verification; duration, library index, thumbnail and the cloud copy (re-upload) follow automatically. The viewer waits until trimming has finished (no closing/exporting during the encode).
+- **Trim / cutter** (filmstrip editor in the viewer, below playback): a **filmstrip timeline** with generated thumbnails, a playhead and **two draggable handles** – pull the handles to cut the start/end (the range outside is dimmed, the selected area outlined), click or drag on the strip to scrub. The **Start / End** fields (`m:ss.f` or seconds) stay in sync with the handles; `I` / `O` set start / end at the current playhead position. **Trim & overwrite** cuts the clip frame-accurately (H.264/AAC re-encode, all audio/video tracks and Matroska tags kept) and the **original MKV is overwritten** in place after verification; duration, library index, thumbnail and the cloud copy (re-upload) follow automatically. The viewer waits until trimming has finished (no closing/exporting during the encode).
 - **Export** (from the viewer): **MP4** (video copy + AAC) or **MKV** (video copy + Opus, optionally all video tracks), or **audio only** soundboard clips as **WAV / MP3 / OGG / FLAC / M4A** with an exact time range (whole clip default). The export never modifies the master MKV (only **Trim & overwrite** does).
 - **Reliable custom buttons**: every mouse-up counts as a click – including rapid double-clicks (Windows sends `WM_LBUTTONDBLCLK` for the second press; FlatButton and ToggleSwitch normalize it back to a normal click), with mouse capture so slight movement/focus changes never swallow a click. Play/Pause, toggles, sliders, seek bar, analyzer list and trim timeline all handle rapid clicks; microphone live/clap tests start/stop the WASAPI device off the UI thread. Card footer icons (rename, organize, preview sound, folder) also keep working while selection mode is active.
 - **Shortcuts** (viewer): `Space` play/pause (instant, non-blocking), `←`/`→` seek ±1 s (`Shift` = ±0.1 s), `Home`/`End` jump to start/end, `I`/`O` set trim start/end at the playhead, `Esc` closes the viewer, `Del` moves a local clip to the Windows Recycle Bin (cloud-only clips go to cloud trash); the red trash-can button opens the delete menu.
@@ -39,6 +41,9 @@
 - **Batch actions**: click **Select** in the Library toolbar (or Ctrl/Shift+click cards) to multi-select; the batch bar offers **All**, **Tags & category…** (set/clear category, add/replace/remove/clear tags, hide/show), quick **Hide** / **Show**, **Delete** (move local clips to the Recycle Bin) and **Cancel**.
 
 ### 🗂️ Library
+![ClipStudio Library in compact list view with large thumbnails and the same filters/toolbar](docs/screenshots/library-list.png)
+![ClipStudio Library batch actions – multiple selected clips with All, Tags & category, Hide, Show, Delete and Cancel](docs/screenshots/library-batch.png)
+
 - **Virtualized smooth grid / list**: only visible cards exist, rendered in the background and blitted natively – smooth animated scrolling with mouse wheel, slim vertical scrollbar drag or keyboard. No horizontal scrollbar. One **view dropdown** switches between *Grid – Small / Medium / Large cards* and compact single-column **List view** (saved in settings).
 - **Hover preview refinements**: adjustable hover delay (Instant 0.15 s, Fast 0.3 s, Normal 0.5 s, Relaxed 0.9 s) and preview audio volume (global mute toggle on every card footer).
 - **Inline rename**: click the pencil on a card, type the name directly on the card, `Enter` or clicking elsewhere saves instantly (MKV tag + file name + cloud copy), `Esc` cancels. No dialogs.
@@ -53,11 +58,14 @@
 - **All audio tracks are kept** (Game, Microphone, Discord, …) with their original names. Duplicate-free via `MEDAL_SOURCE_ID`; originals are never deleted; a built-in **checkup** lists missing clips for re-import.
 
 ### ⚙️ Settings & quality of life
-![ClipStudio Settings – clip sound, overlay and cloud options inline](docs/screenshots/settings.png)
+![ClipStudio Settings – section navigation with Preview & Microphone (noise gate dB slider, live/clap test, hover preview controls)](docs/screenshots/settings.png)
 
 - **Settings with section navigation** – one clear left rail: **General** (click-to-capture hotkey field, autostart, automatic updates, FFmpeg status, encoder test), **Preview & Microphone** (hover-preview sound, hover delay, preview volume, **microphone noise gate** with dB threshold slider, live level meter and clap test), **Library & Storage** (disk usage, data folder switch/move, **Rebuild index from MKVs**, clear cache, open folder + **Storage Analyzer**), **Sound & Overlay**, **ClipStudio Cloud** and **About & License**. Only the active section is shown; smooth double-buffered scrolling.
 - **Microphone noise gate**: optional gate on the microphone stem with an adjustable threshold in dBFS (−42 dBFS default; opens above the threshold, closes 10 dB below, 8 ms attack / 160 ms release) so keyboard, fans and room noise stay out of speech pauses. **Live test** shows the current mic level against the threshold; **Clap test** measures the peak of a 3-second clap/speech test and reports whether the gate opens.
 - **Storage Analyzer**: scans the local library for the **10 largest clips** (show in folder or move to the Recycle Bin right from the list) and real duplicates (same file size + identical SHA-256), plus total library size and free disk space. Runs once on demand (and again after deleting), not on every tab switch.
+
+![ClipStudio Settings - Storage Analyzer listing the largest local clips and duplicate summary](docs/screenshots/settings-analyzer.png)
+
 - **Windows polish & housekeeping**: dark scrollbars for log/license boxes, dark context menus, no GDI leaks in the overlay, F9 gives mode-specific feedback, clearing the cache is blocked during recording/import, moving the data folder compares SHA-256 before treating same-name/same-size files as identical, and old daily logs are pruned to the 30 newest files.
 - **Clip sound**: optional short confirmation sound on save (built-in pop or custom WAV / MP3 / OGG / FLAC / M4A, volume adjustable). PC Audio capture is muted while it plays so it never ends up in a clip.
 - **Overlay**: optional click-through top-most "Clipped!" overlay (default off, no game hooks).
@@ -65,6 +73,8 @@
 - **Silent auto-updater with SHA-256 verification**: checks GitHub releases automatically in the background on startup, downloads `ClipStudio-Setup-<version>.exe` silently into `%LOCALAPPDATA%\ClipStudio\updates` (progress shown in Settings), verifies it against the release's `SHA256SUMS.txt` manifest before accepting it and again immediately before the elevated installer runs (so a swapped file in `%LOCALAPPDATA%` is rejected), and installs it when you press **Install update** (ClipStudio restarts automatically; cancelling UAC or an install failure restarts the existing app with a toast). The automatic check/download can be turned off; manual **Check for updates** / **Download update** / **Install update** are always available in **Settings → About & license**. No data is sent – only the public releases feed is read.
 
 ### ☁️ ClipStudio Cloud (optional, self-hosted)
+![ClipStudio Settings – ClipStudio Cloud section with retention policy, playback cache and queue dashboard](docs/screenshots/settings-cloud.png)
+
 - **Two-medium library**: one merged grid across this PC and your own ClipStudio Cloud server with presence badges (**This PC**, **Cloud**, **Cloud only**, **Only on this PC**, **Removed from cloud**, **Uploading x %**) and Presence / Device filters.
 - **Configured inline** in Settings → ClipStudio Cloud: public URL + optional LAN URL (LAN preferred when reachable), device token (DPAPI-encrypted), auto-upload, local retention policy (*Keep everything*, *Keep last N days*, *Keep up to N GB*, *Cloud only – evict after verified upload*), test connection, upload all, free up local space, clear playback cache, retry queue.
 - **Cloud queue dashboard**: a dedicated status panel shows the connection state, base URL, cloud index freshness, per-upload rows with live progress bars (uploading %, retry countdown, queued), pending renames, paused state, last error and local library / playback cache size.
