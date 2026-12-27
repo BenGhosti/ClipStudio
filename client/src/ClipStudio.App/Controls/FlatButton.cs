@@ -61,12 +61,28 @@ internal class FlatButton : Control
     {
         // Kein StandardClick: WinForms würde sonst zusätzlich zu unserem OnMouseUp-OnClick ein zweites Click-Event feuern
         // (jeder Buttonklick käme doppelt an – z. B. Weiter/Back im Assistenten oder Export).
+        // Use WinForms' mature mouse click pipeline (StandardClick) instead of firing Click manually: capture,
+        // focus handling, double-click suppression and release validation are handled by the framework.
+        // Manual click handling: every mouse-up inside the button is a click - including the second/third click of a
+        // rapid double-click. Windows sends WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN for fast repeated clicks;
+        // WndProc below converts it back to a normal button-down so no click is ever swallowed.
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
                  ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        // Explicitly off: WinForms' built-in click pipeline would otherwise fire a second Click next to our OnMouseUp.
+        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
         TabStop = true;
         Cursor = Cursors.Hand;
         Font = Theme.FontButton;
         Size = new Size(Theme.S(this, 120), Theme.S(this, 36));
+    }
+
+    private const int WmLeftButtonDown = 0x0201;
+    private const int WmLeftButtonDoubleClick = 0x0203;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WmLeftButtonDoubleClick) m.Msg = WmLeftButtonDown;
+        base.WndProc(ref m);
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -102,9 +118,8 @@ internal class FlatButton : Control
         {
             _pressed = true;
             _mouseInside = true;
-            // Capture the mouse until release: a tiny jitter or a focus change must never swallow a click.
-            try { Capture = true; } catch { /* handle not created in tests */ }
-            Focus();
+            try { Capture = true; } catch { /* no handle in synthetic tests */ }
+            if (!Focused) Focus();
             Invalidate();
         }
     }
@@ -118,15 +133,13 @@ internal class FlatButton : Control
         if (Capture) { try { Capture = false; } catch { /* ignore */ } }
         Invalidate();
         if (wasPressed && Enabled && ClientRectangle.Contains(e.Location))
-        {
             OnClick(EventArgs.Empty);
-        }
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
-        if (!Capture && _pressed)
+        if (!Capture && _pressed && Control.MouseButtons == MouseButtons.None)
         {
             _pressed = false;
             Invalidate();

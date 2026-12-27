@@ -259,6 +259,12 @@ internal sealed class TrimTimeline : Control
         }
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0203) m.Msg = 0x0201;
+        base.WndProc(ref m);
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);

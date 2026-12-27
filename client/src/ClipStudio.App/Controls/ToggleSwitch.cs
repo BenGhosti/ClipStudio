@@ -56,6 +56,13 @@ internal class ToggleSwitch : Control
         };
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        // Fast repeated clicks arrive as WM_LBUTTONDBLCLK; treat them as normal clicks so every tap toggles.
+        if (m.Msg == 0x0203) m.Msg = 0x0201;
+        base.WndProc(ref m);
+    }
+
     public void SetCheckedSilent(bool value)
     {
         _checked = value;

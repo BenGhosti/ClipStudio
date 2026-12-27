@@ -1130,13 +1130,24 @@ internal sealed class LibraryPage : Panel
             {
                 bool ctrl = (ModifierKeys & Keys.Control) != 0;
                 bool shift = (ModifierKeys & Keys.Shift) != 0;
-                if (SelectionMode || ctrl || shift)
+                // Footer icons (rename, organize, preview sound, folder) always work - even while selecting.
+                if (action != CardAction.None)
+                {
+                    CardActionRequested?.Invoke(idx, action);
+                    return;
+                }
+                if (SelectionMode)
+                {
+                    // Checkbox-like behaviour in selection mode: plain click toggles this clip, Shift extends the range.
+                    ToggleSelect(idx, ctrl: !shift, shift: shift);
+                    return;
+                }
+                if (ctrl || shift)
                 {
                     ToggleSelect(idx, ctrl, shift);
                     return;
                 }
-                if (action == CardAction.None) CardOpenRequested?.Invoke(idx);
-                else CardActionRequested?.Invoke(idx, action);
+                CardOpenRequested?.Invoke(idx);
             }
         }
 
@@ -1174,16 +1185,17 @@ internal sealed class LibraryPage : Panel
 
         // ------------------------------------------------------------------ Painting
 
-        private string HintFor(ClipCard card, CardAction action) => SelectionMode
-            ? (_selected.Contains(card.Index) ? "Selected – click to deselect" : "Click to select")
-            : action switch
+        private string HintFor(ClipCard card, CardAction action) => action != CardAction.None
+            ? action switch
             {
-            CardAction.Rename => "Rename",
-            CardAction.Organize => "Organize: category, tags, hide",
-            CardAction.PreviewSound => PreviewSoundOn ? "Preview sound: on – click to mute" : "Preview sound: off – click to unmute",
-            CardAction.Folder => "Show in folder",
-            _ => "Click to open"
-        };
+                CardAction.Rename => "Rename",
+                CardAction.Organize => "Organize: category, tags, hide",
+                CardAction.PreviewSound => PreviewSoundOn ? "Preview sound: on – click to mute" : "Preview sound: off – click to unmute",
+                _ => "Show in folder"
+            }
+            : SelectionMode
+                ? (_selected.Contains(card.Index) ? "Selected – click to deselect" : "Click to select")
+                : "Click to open";
 
         protected override void OnPaint(PaintEventArgs e)
         {

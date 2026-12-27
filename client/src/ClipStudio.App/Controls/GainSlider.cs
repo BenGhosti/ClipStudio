@@ -60,6 +60,29 @@ internal class GainSlider : Control
         return (int)Math.Round(Minimum + t * (Maximum - Minimum));
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        // Rapid repeated clicks arrive as WM_LBUTTONDBLCLK; keep the double-click reset on sliders, otherwise
+        // treat it as a normal press so no click is swallowed.
+        if (m.Msg == 0x0203)
+        {
+            if (Enabled)
+            {
+                if (Minimum == 0 && Maximum == 200) { Value = 100; }
+                else
+                {
+                    int x = (short)(m.LParam.ToInt64() & 0xffff);
+                    _dragging = true;
+                    try { Capture = true; } catch { /* ignore */ }
+                    Value = ValueFromX(x);
+                    Invalidate();
+                }
+            }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);

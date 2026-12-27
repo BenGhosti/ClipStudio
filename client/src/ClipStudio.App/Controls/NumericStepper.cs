@@ -48,6 +48,12 @@ internal sealed class NumericStepper : Control
         Invalidate();
     }
 
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0203) m.Msg = 0x0201;
+        base.WndProc(ref m);
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
