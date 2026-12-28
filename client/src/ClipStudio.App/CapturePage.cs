@@ -454,7 +454,7 @@ internal sealed class CapturePage : Panel
         }
         if (showMeters)
         {
-            _captureCard.Waveform.AddColumn(meters.WavePeak[0], meters.WavePeak[1], meters.WavePeak[2], meters.WavePeak[3]);
+            _captureCard.Waveform.RefreshFromEngine(_host.Engine);
             var live = _host.Engine.GetLiveStatus();
             if (live.IsRunning) _captureCard.UpdateLive(live);
         }

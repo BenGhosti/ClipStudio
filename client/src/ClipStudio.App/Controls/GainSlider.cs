@@ -36,7 +36,10 @@ internal class GainSlider : Control
     public GainSlider()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint |
-                 ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.StandardClick, true);
+                 ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        // Manual click/drag handling: convert double-click messages to normal presses. A rapid second click must set
+        // the slider to the clicked position (or continue a drag) instead of snapping to 100 % or being swallowed.
+        SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
         TabStop = true;
         Cursor = Cursors.Hand;
         Size = new Size(Theme.S(this, 200), Theme.S(this, 22));
@@ -60,26 +63,14 @@ internal class GainSlider : Control
         return (int)Math.Round(Minimum + t * (Maximum - Minimum));
     }
 
+    private const int WmLeftButtonDown = 0x0201;
+    private const int WmLeftButtonDoubleClick = 0x0203;
+
     protected override void WndProc(ref Message m)
     {
-        // Rapid repeated clicks arrive as WM_LBUTTONDBLCLK; keep the double-click reset on sliders, otherwise
-        // treat it as a normal press so no click is swallowed.
-        if (m.Msg == 0x0203)
-        {
-            if (Enabled)
-            {
-                if (Minimum == 0 && Maximum == 200) { Value = 100; }
-                else
-                {
-                    int x = (short)(m.LParam.ToInt64() & 0xffff);
-                    _dragging = true;
-                    try { Capture = true; } catch { /* ignore */ }
-                    Value = ValueFromX(x);
-                    Invalidate();
-                }
-            }
-            return;
-        }
+        // Windows sends WM_LBUTTONDBLCLK instead of WM_LBUTTONDOWN for the second rapid click. Normalize it so every
+        // click positions the thumb at the cursor and can drag immediately.
+        if (m.Msg == WmLeftButtonDoubleClick) m.Msg = WmLeftButtonDown;
         base.WndProc(ref m);
     }
 
@@ -88,13 +79,8 @@ internal class GainSlider : Control
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left || !Enabled) return;
         Focus();
-        if (e.Clicks >= 2)
-        {
-            Value = 100;
-            return;
-        }
         _dragging = true;
-        Capture = true;
+        try { Capture = true; } catch { /* no handle in synthetic tests */ }
         Value = ValueFromX(e.X);
         Invalidate();
     }
@@ -114,7 +100,17 @@ internal class GainSlider : Control
         if (_dragging)
         {
             _dragging = false;
-            Capture = false;
+            if (Capture) { try { Capture = false; } catch { /* ignore */ } }
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (!Capture && _dragging && Control.MouseButtons == MouseButtons.None)
+        {
+            _dragging = false;
             Invalidate();
         }
     }
@@ -162,6 +158,7 @@ internal class GainSlider : Control
     {
         base.OnLostFocus(e);
         _dragging = false;
+        if (Capture) { try { Capture = false; } catch { /* ignore */ } }
         Invalidate();
     }
 

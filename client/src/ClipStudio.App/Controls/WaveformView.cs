@@ -8,8 +8,6 @@ internal sealed class WaveformView : Control
     private const int ColumnCount = 300;
     private const int TrackCount = AudioConst.SourceTrackCount;
     private readonly float[][] _columns = [.. Enumerable.Range(0, TrackCount).Select(_ => new float[ColumnCount])];
-    private readonly float[] _smooth = new float[TrackCount];
-    private int _head;
     private bool _hasData;
     private bool _active;
 
@@ -22,12 +20,7 @@ internal sealed class WaveformView : Control
 
     public void BeginRecording()
     {
-        for (int t = 0; t < TrackCount; t++)
-        {
-            Array.Clear(_columns[t]);
-            _smooth[t] = 0f;
-        }
-        _head = 0;
+        for (int t = 0; t < TrackCount; t++) Array.Clear(_columns[t]);
         _hasData = false;
         _active = true;
         Invalidate();
@@ -39,19 +32,10 @@ internal sealed class WaveformView : Control
         Invalidate();
     }
 
-    public void AddColumn(float micPeak, float discordPeak, float spotifyPeak, float pcPeak)
+    /// <summary>Pulls fixed audio-time waveform buckets from the engine (keeps the strip continuous even if the UI timer jitters).</summary>
+    public void RefreshFromEngine(AudioEngine engine)
     {
-        Span<float> peaks = [micPeak, discordPeak, spotifyPeak, pcPeak];
-        for (int t = 0; t < TrackCount; t++)
-        {
-            float target = Math.Clamp(peaks[t], 0f, 1.5f);
-            float s = _smooth[t];
-            s = target > s ? target : s * 0.86f + target * 0.14f;
-            if (s < 0.0008f) s = 0f;
-            _smooth[t] = s;
-            _columns[t][_head] = s;
-        }
-        _head = (_head + 1) % ColumnCount;
+        engine.ReadWaveColumns(ColumnCount, _columns);
         _hasData = true;
         Invalidate();
     }
@@ -97,8 +81,8 @@ internal sealed class WaveformView : Control
         float waveLeft = padL + labelW + Theme.S(this, 8);
         float waveRight = Width - padR;
         float waveW = Math.Max(10f, waveRight - waveLeft);
-        float step = waveW / (ColumnCount - 1);
-        float lineW = Math.Max(1.25f, Theme.F(this, 1.45f));
+        float step = waveW / ColumnCount;
+        float barW = Math.Max(1f, step + 0.55f);
         string[] labels = ["Mic", "Discord", "Spotify", "PC"];
 
         g.SmoothingMode = SmoothingMode.None;
@@ -109,7 +93,7 @@ internal sealed class WaveformView : Control
             float centerY = laneTop + laneH / 2f;
             Color color = Theme.TrackColors[t];
 
-            // Label + Farbpunkt
+            // Label + colored dot
             float dot = Theme.F(this, 6f);
             using (var dotBrush = new SolidBrush(Theme.Alpha(color, _active ? 255 : 150)))
             {
@@ -119,7 +103,7 @@ internal sealed class WaveformView : Control
             TextRenderer.DrawText(g, labels[t], Theme.FontTiny, labelRect, Theme.TextMuted,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
-            // Basislinie
+            // Baseline
             using (var basePen = new Pen(Theme.Alpha(Theme.Border, 95), 1f))
             {
                 g.DrawLine(basePen, waveLeft, centerY, waveRight, centerY);
@@ -129,23 +113,20 @@ internal sealed class WaveformView : Control
             int recentStart = (int)(ColumnCount * 0.52f);
             Color oldColor = Theme.Alpha(color, _active ? 125 : 75);
             Color newColor = Theme.Alpha(color, _active ? 245 : 140);
-            using var oldPen = new Pen(oldColor, lineW);
-            using var newPen = new Pen(newColor, lineW);
+            using var oldBrush = new SolidBrush(oldColor);
+            using var newBrush = new SolidBrush(newColor);
 
             for (int col = 0; col < ColumnCount; col++)
             {
-                int idx = (_head - ColumnCount + col) % ColumnCount;
-                if (idx < 0) idx += ColumnCount;
-                float v = _columns[t][idx];
+                float v = _columns[t][col];
                 if (v <= 0.0008f) continue;
                 float h = MathF.Pow(Math.Min(v, 1.4f), 0.55f) * laneH * 0.50f;
                 h = Math.Clamp(h, 1.2f, halfMax);
                 float x = waveLeft + col * step;
-                g.DrawLine(col >= recentStart ? newPen : oldPen, x, centerY - h, x, centerY + h);
+                g.FillRectangle(col >= recentStart ? newBrush : oldBrush, x, centerY - h, barW, h * 2f);
             }
         }
 
-        // Dezenter Verlauf nach links (historische Daten blasser)
         g.Restore(clipState);
     }
 

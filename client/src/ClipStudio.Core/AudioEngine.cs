@@ -44,6 +44,50 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     private float _micGateGain = 1f;
     private float[] _micGateScratch = new float[8192];
 
+    // Live PC-Audio separation: PC loopback still contains Spotify (Windows process loopback can exclude only one
+    // process tree - Discord). Spotify is captured separately and kept in a frame-aligned ring buffer; PC packets are
+    // delayed slightly so the matching Spotify frames have arrived, then Spotify is subtracted before the PC stem is
+    // stored or metered. Two independent process-loopback streams have a small, constant startup latency offset
+    // (observed up to several dozen milliseconds), so the offset is estimated continuously by normalized
+    // cross-correlation instead of assuming sample-exact timestamps.
+    private const int PcSeparateDelayMs = 180;
+    private const int PcSeparationDisplayFrames = PcSeparateDelayMs * AudioConst.SampleRate / 1000 + 480; // 190 ms
+    private const int SeparationMaxLagFrames = 3600; // +/- 75 ms
+    private const int SeparationRingFrames = 262144; // power of two, ~5.46 s at 48 kHz
+    private const int SeparationRingMask = SeparationRingFrames - 1;
+    private const int CorrWindowFrames = 1024;
+    private const int CorrLocalRadius = 48; // +/- 1 ms around the locked lag on periodic re-checks
+    private const long CorrUpdateFrames = AudioConst.SampleRate / 2; // re-check every 0.5 s
+    private const long CorrRetryFrames = AudioConst.SampleRate / 10;
+    private const int WaveColumnFrames = 1920; // 40 ms per waveform column
+    private const int WaveHistoryColumns = 320; // 12.8 s history
+
+    private readonly float[] _spotifyRing = new float[SeparationRingFrames * 2];
+    private readonly long[] _spotifyFrameTag = new long[SeparationRingFrames];
+    private readonly float[] _pcRawRing = new float[SeparationRingFrames * 2];
+    private readonly long[] _pcRawFrameTag = new long[SeparationRingFrames];
+    private readonly Queue<PendingPcPacket> _pendingPc = new();
+    private float[] _pcCleanScratch = new float[8192];
+    private bool _separatePc;
+    private long _separationLagFrames;
+    private bool _separationLagValid;
+    private long _nextLagSearchFrame;
+    private bool _forceLagSearch = true;
+    private double _lastSeparationCorr;
+    private readonly float[] _corrPcWindow = new float[CorrWindowFrames];
+    private readonly float[] _corrSpotMono = new float[CorrWindowFrames + 2 * SeparationMaxLagFrames + 32];
+    private readonly float[] _corrSpotPrefix = new float[CorrWindowFrames + 2 * SeparationMaxLagFrames + 33];
+    private readonly float[][] _waveBuckets = [.. Enumerable.Range(0, AudioConst.SourceTrackCount).Select(_ => new float[WaveHistoryColumns])];
+    private readonly long[][] _waveBucketTags = [.. Enumerable.Range(0, AudioConst.SourceTrackCount).Select(_ => new long[WaveHistoryColumns])];
+
+    private sealed class PendingPcPacket
+    {
+        public long StartFrame;
+        public long ReadyAt;
+        public required float[] Samples;
+        public int SampleCount;
+    }
+
     private int _chunkCounter;
     private int _saveCounter;
     private readonly Dictionary<long, ClipSegment> _chunkByIndex = new();
@@ -61,7 +105,6 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
     private readonly float[] _gains = [1f, 1f, 1f, 1f];
     private readonly float[] _meterPeak = new float[AudioConst.SourceTrackCount];
-    private readonly float[] _wavePeak = new float[AudioConst.SourceTrackCount];
     private int _disposed;
 
     /// <summary>Wird nach erfolgreichem Speichern eines Clips ausgelöst (Hintergrund-Thread).</summary>
@@ -284,6 +327,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _spotifyPid = spotifyInfo?.Pid;
                 _captureMode = mode == CaptureMode.Continuous ? CaptureMode.Continuous : CaptureMode.Replay;
                 ResetRollingStateLocked();
+                _separatePc = cap.PcEnabled && cap.SpotifyEnabled && spotify != null && pc != null;
                 _running = true;
             }
 
@@ -316,6 +360,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _discordStream = started.FirstOrDefault(s => s.Track == TrackKind.Discord);
                 _spotifyStream = started.FirstOrDefault(s => s.Track == TrackKind.Spotify);
                 _pcStream = started.FirstOrDefault(s => s.Track == TrackKind.Pc);
+                lock (_gate)
+                {
+                    _separatePc = cap.PcEnabled && cap.SpotifyEnabled && _spotifyStream != null && _pcStream != null;
+                }
 
                 if (vset is { Enabled: true })
                 {
@@ -348,13 +396,36 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             _running = false;
             _videoTracks.Clear();
             _pcSuppressUntilQpc = 0;
+            ClearPendingPcLocked();
             DiscardAllChunksLocked();
         }
         TryDeleteDir(sessionWork);
     }
 
+    private void ClearPendingPcLocked()
+    {
+        while (_pendingPc.Count > 0)
+        {
+            var p = _pendingPc.Dequeue();
+            try { System.Buffers.ArrayPool<float>.Shared.Return(p.Samples); } catch { /* ignore */ }
+        }
+        Array.Clear(_spotifyFrameTag);
+        Array.Clear(_pcRawFrameTag);
+        for (int t = 0; t < AudioConst.SourceTrackCount; t++)
+        {
+            Array.Clear(_waveBuckets[t]);
+            Array.Clear(_waveBucketTags[t]);
+        }
+        _separationLagFrames = 0;
+        _separationLagValid = false;
+        _nextLagSearchFrame = 0;
+        _forceLagSearch = true;
+        _lastSeparationCorr = 0;
+    }
+
     private void ResetRollingStateLocked()
     {
+        ClearPendingPcLocked();
         DiscardAllChunksLocked();
         _chunkCounter = 0;
         _saveCounter = 0;
@@ -364,7 +435,6 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         _videoTracks.Clear();
         _pcSuppressUntilQpc = 0;
         Array.Clear(_meterPeak);
-        Array.Clear(_wavePeak);
     }
 
     private void DiscardAllChunksLocked()
@@ -387,6 +457,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         lock (_gate)
         {
             if (!_running || _captureMode != CaptureMode.Replay) return false;
+            DrainPendingPcLocked(force: true);
 
             long press = CurrentTimelineFrameLocked();
             ClipSaveJob job;
@@ -482,15 +553,43 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         lock (_gate)
         {
             var meter = new float[AudioConst.SourceTrackCount];
-            var wave = new float[AudioConst.SourceTrackCount];
             for (int i = 0; i < AudioConst.SourceTrackCount; i++)
             {
                 meter[i] = _meterPeak[i];
-                wave[i] = _wavePeak[i];
                 _meterPeak[i] = 0f;
-                _wavePeak[i] = 0f;
             }
-            return new MeterSnapshot(meter, wave);
+            return new MeterSnapshot(meter);
+        }
+    }
+
+    /// <summary>
+    /// Copies the most recent waveform columns (fixed 40 ms audio-time buckets) into <paramref name="destination"/>.
+    /// Using audio timeline buckets instead of UI timer ticks keeps the live waveform continuous and gap-free even when
+    /// the UI timer jitters or the window stalls.
+    /// </summary>
+    public void ReadWaveColumns(int count, float[][] destination)
+    {
+        if (count <= 0 || destination == null) return;
+        lock (_gate)
+        {
+            long now = _running ? CurrentTimelineFrameLocked() : 0;
+            // With live PC/Spotify separation the PC stem is finalized ~0.19 s after capture; keep the whole strip at
+            // that timeline edge so the PC lane never shows trailing holes while it catches up.
+            if (_running && _separatePc) now = Math.Max(0, now - PcSeparationDisplayFrames);
+            long newestBucket = Math.Max(0, now / WaveColumnFrames);
+            for (int t = 0; t < AudioConst.SourceTrackCount; t++)
+            {
+                var dst = destination[t];
+                if (dst == null) continue;
+                int n = Math.Min(count, dst.Length);
+                for (int i = 0; i < n; i++)
+                {
+                    long bucket = newestBucket - (n - 1 - i);
+                    if (bucket < 0) { dst[i] = 0f; continue; }
+                    int idx = (int)(bucket % WaveHistoryColumns);
+                    dst[i] = _waveBucketTags[t][idx] == bucket + 1 ? _waveBuckets[t][idx] : 0f;
+                }
+            }
         }
     }
 
@@ -619,6 +718,13 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     _discordStream = newDiscord;
                     _pcStream = newPc;
                     _discordPid = info?.Pid;
+                    if (newPc != null)
+                    {
+                        // A fresh loopback client can have a different startup latency relative to Spotify.
+                        _forceLagSearch = true;
+                        _separationLagValid = false;
+                    }
+                    _separatePc = cap.PcEnabled && cap.SpotifyEnabled && _spotifyStream != null && _pcStream != null;
                 }
                 else
                 {
@@ -679,6 +785,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     oldS = _spotifyStream;
                     _spotifyStream = null;
                     _spotifyPid = info?.Pid;
+                    _separatePc = false;
+                    _separationLagValid = false;
+                    _forceLagSearch = true;
                 }
                 try { oldS?.StopAndDispose(); } catch (Exception ex) { Log.Warn("Old Spotify stream could not be stopped", ex); }
                 Log.Info($"Spotify target updated: {oldPid?.ToString() ?? "none"} -> {info?.Pid.ToString() ?? "none"}");
@@ -709,6 +818,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     oldSpotify = _spotifyStream;
                     _spotifyStream = newSpotify;
                     _spotifyPid = info.Pid;
+                    _separatePc = cap.PcEnabled && cap.SpotifyEnabled && _pcStream != null;
+                    _separationLagValid = false;
+                    _forceLagSearch = true;
                 }
                 else
                 {
@@ -760,6 +872,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             List<VideoCaptureTrack> videoTracks;
             lock (_gate)
             {
+                DrainPendingPcLocked(force: true);
                 videoTracks = [.. _videoTracks];
                 _videoTracks.Clear();
             }
@@ -823,6 +936,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
             lock (_gate)
             {
+                ClearPendingPcLocked();
                 DiscardAllChunksLocked();
             }
 
@@ -878,6 +992,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 _spotifyPid = null;
                 _captureMode = CaptureMode.Replay;
                 ResetRollingStateLocked();
+                _separatePc = cap.PcEnabled && cap.SpotifyEnabled;
                 _running = true;
             }
         }
@@ -921,21 +1036,25 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     {
         int frames = stereoFrames.Length / 2;
         if (frames <= 0) return;
-
-        float peak = 0f;
-        for (int i = 0; i < frames * 2; i++)
-        {
-            float a = Math.Abs(stereoFrames[i]);
-            if (a > peak) peak = a;
-        }
+        int sampleCount = frames * 2;
 
         lock (_gate)
         {
             if (!_running) return;
+            if (track == TrackKind.Pc && _separatePc)
+            {
+                // Feed the same deferred path as a real PC capture packet (lag is estimated from the ring buffers).
+                var raw = stereoFrames.Slice(0, sampleCount);
+                WritePcRawRingLocked(startFrame, raw);
+                var buf = System.Buffers.ArrayPool<float>.Shared.Rent(sampleCount);
+                raw.CopyTo(buf);
+                _pendingPc.Enqueue(new PendingPcPacket { StartFrame = startFrame, ReadyAt = 0, Samples = buf, SampleCount = sampleCount });
+                return;
+            }
+            float peak = ComputePeak(stereoFrames.Slice(0, sampleCount));
             int t = (int)track;
             if (peak > _meterPeak[t]) _meterPeak[t] = peak;
-            if (peak > _wavePeak[t]) _wavePeak[t] = peak;
-            RouteFramesLocked(track, startFrame, stereoFrames);
+            RouteFramesLocked(track, startFrame, stereoFrames.Slice(0, sampleCount));
         }
     }
 
@@ -1081,9 +1200,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 await Task.Delay(drainDelayMs).ConfigureAwait(false);
             }
 
-            // Schreibpuffer der benoetigten Chunks sichtbar machen.
+            // Schreibpuffer der benoetigten Chunks sichtbar machen (inkl. noch gepufferter PC-Pakete).
             lock (_gate)
             {
+                DrainPendingPcLocked(force: true);
                 FlushJobChunksLocked(job);
             }
 
@@ -1092,23 +1212,23 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
 
             lock (_gate)
             {
+                DrainPendingPcLocked(force: true);
                 FlushJobChunksLocked(job);
             }
 
             float[] gains;
             OutputOptions outOpt;
             string? ffmpegPath;
-            bool separateSpotify;
             lock (_gate)
             {
                 gains = [_gains[0], _gains[1], _gains[2], _gains[3]];
                 outOpt = _outputOptions;
                 ffmpegPath = _outputOptions.FfmpegPath;
-                separateSpotify = _captureOptions.SpotifyEnabled;
             }
 
             ffmpegPath ??= FfmpegLocator.Find();
-            var result = await ClipFinalizer.FinalizeAsync(job, outOpt.OutputDirectory, gains, outOpt, ffmpegPath ?? string.Empty, separateSpotify).ConfigureAwait(false);
+            // PC Audio is already separated live at capture time (Spotify subtracted before storing the PC stem).
+            var result = await ClipFinalizer.FinalizeAsync(job, outOpt.OutputDirectory, gains, outOpt, ffmpegPath ?? string.Empty, separateSpotify: false).ConfigureAwait(false);
 
             lock (_gate)
             {
@@ -1157,29 +1277,31 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         int frames = samples.Length / 2;
         if (frames <= 0) return;
 
-        float peak = 0f;
-        int sampleCount = frames * 2;
-        for (int i = 0; i < sampleCount; i++)
-        {
-            float a = Math.Abs(samples[i]);
-            if (a > peak) peak = a;
-        }
-        if (float.IsNaN(peak) || float.IsInfinity(peak)) peak = 0f;
-
         lock (_gate)
         {
             if (!_running) return;
-            int t = (int)stream.Track;
-            if (t == (int)TrackKind.Pc && _pcSuppressUntilQpc > 0)
+            TrackKind track = stream.Track;
+            int t = (int)track;
+            if (track == TrackKind.Pc && _pcSuppressUntilQpc > 0)
             {
                 if (Stopwatch.GetTimestamp() < _pcSuppressUntilQpc) return;
                 _pcSuppressUntilQpc = 0;
             }
-            if (peak > _meterPeak[t]) _meterPeak[t] = peak;
-            if (peak > _wavePeak[t]) _wavePeak[t] = peak;
-            if (stream.Track == TrackKind.Mic && _captureOptions.MicNoiseGate)
+            if (track == TrackKind.Mic && _captureOptions.MicNoiseGate)
                 samples = ApplyMicNoiseGate(samples);
+
+            if (track == TrackKind.Pc && _separatePc)
+            {
+                EnqueuePcPacketLocked(stream.Timeline, qpcPosition, samples, frames);
+                DrainPendingPcLocked(force: false);
+                return;
+            }
+
+            samples = samples.Slice(0, frames * 2);
+            float peak = ComputePeak(samples);
+            if (peak > _meterPeak[t]) _meterPeak[t] = peak;
             RoutePacketLocked(stream.Timeline, qpcPosition, samples, frames);
+            DrainPendingPcLocked(force: false);
         }
     }
 
@@ -1221,6 +1343,234 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         return _micGateScratch.AsSpan(0, samples.Length);
     }
 
+    private static float ComputePeak(ReadOnlySpan<float> samples)
+    {
+        float peak = 0f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            float a = Math.Abs(samples[i]);
+            if (a > peak) peak = a;
+        }
+        return float.IsNaN(peak) || float.IsInfinity(peak) ? 0f : peak;
+    }
+
+    private void AddWaveSegmentLocked(TrackKind track, long startFrame, ReadOnlySpan<float> samples)
+    {
+        int frames = samples.Length / 2;
+        if (frames <= 0) return;
+        int t = (int)track;
+        int off = 0;
+        long frame = startFrame;
+        while (off < frames)
+        {
+            long bucket = frame / WaveColumnFrames;
+            long bucketEnd = (bucket + 1) * WaveColumnFrames;
+            int take = (int)Math.Min(frames - off, bucketEnd - frame);
+            if (take <= 0) break;
+            float peak = 0f;
+            int sampleBase = off * 2;
+            for (int i = 0; i < take * 2; i++)
+            {
+                float a = Math.Abs(samples[sampleBase + i]);
+                if (a > peak) peak = a;
+            }
+            if (float.IsNaN(peak) || float.IsInfinity(peak)) peak = 0f;
+            if (bucket >= 0)
+            {
+                int idx = (int)(bucket % WaveHistoryColumns);
+                long tag = bucket + 1;
+                if (_waveBucketTags[t][idx] != tag)
+                {
+                    _waveBucketTags[t][idx] = tag;
+                    _waveBuckets[t][idx] = peak;
+                }
+                else if (peak > _waveBuckets[t][idx])
+                {
+                    _waveBuckets[t][idx] = peak;
+                }
+            }
+            off += take;
+            frame += take;
+        }
+    }
+
+    private void WriteSpotifyRingLocked(long startFrame, ReadOnlySpan<float> samples)
+    {
+        int frames = samples.Length / 2;
+        for (int i = 0; i < frames; i++)
+        {
+            long f = startFrame + i;
+            if (f < 0) continue;
+            int idx = (int)(f & SeparationRingMask);
+            _spotifyRing[idx * 2] = samples[i * 2];
+            _spotifyRing[idx * 2 + 1] = samples[i * 2 + 1];
+            _spotifyFrameTag[idx] = f + 1;
+        }
+    }
+
+    private void WritePcRawRingLocked(long startFrame, ReadOnlySpan<float> samples)
+    {
+        int frames = samples.Length / 2;
+        for (int i = 0; i < frames; i++)
+        {
+            long f = startFrame + i;
+            if (f < 0) continue;
+            int idx = (int)(f & SeparationRingMask);
+            _pcRawRing[idx * 2] = samples[i * 2];
+            _pcRawRing[idx * 2 + 1] = samples[i * 2 + 1];
+            _pcRawFrameTag[idx] = f + 1;
+        }
+    }
+
+    private void EnqueuePcPacketLocked(SourceTimeline src, long qpc, ReadOnlySpan<float> samples, int frames)
+    {
+        if (!ComputePacketPlacementLocked(src, qpc, frames, out long startAbs, out int offset)) return;
+        int outFrames = frames - offset;
+        if (outFrames <= 0) return;
+        src.NextFrame = startAbs + outFrames;
+        int sampleCount = outFrames * 2;
+        var slice = samples.Slice(offset * 2, sampleCount);
+        WritePcRawRingLocked(startAbs, slice);
+        var buffer = System.Buffers.ArrayPool<float>.Shared.Rent(sampleCount);
+        slice.CopyTo(buffer);
+        long readyAt = Stopwatch.GetTimestamp() + (long)PcSeparateDelayMs * Stopwatch.Frequency / 1000L;
+        _pendingPc.Enqueue(new PendingPcPacket { StartFrame = startAbs, ReadyAt = readyAt, Samples = buffer, SampleCount = sampleCount });
+    }
+
+    private void DrainPendingPcLocked(bool force)
+    {
+        long now = Stopwatch.GetTimestamp();
+        while (_pendingPc.Count > 0)
+        {
+            var p = _pendingPc.Peek();
+            if (!force && p.ReadyAt > now) break;
+            _pendingPc.Dequeue();
+            try { ProcessPendingPcLocked(p); }
+            finally { System.Buffers.ArrayPool<float>.Shared.Return(p.Samples); }
+        }
+    }
+
+    private void ProcessPendingPcLocked(PendingPcPacket p)
+    {
+        int frames = p.SampleCount / 2;
+        if (frames <= 0) return;
+        long start = p.StartFrame;
+        long end = start + frames;
+        if (!_separationLagValid || _forceLagSearch || end >= _nextLagSearchFrame)
+        {
+            if (_forceLagSearch) _separationLagValid = false;
+            _forceLagSearch = false;
+            bool ok = EstimateSeparationLagLocked(end);
+            _nextLagSearchFrame = end + (ok ? CorrUpdateFrames : CorrRetryFrames);
+        }
+        if (_pcCleanScratch.Length < p.SampleCount)
+            _pcCleanScratch = new float[Math.Max(p.SampleCount, _pcCleanScratch.Length * 2)];
+        int lag = (int)_separationLagFrames;
+        for (int i = 0; i < frames; i++)
+        {
+            float sl = 0f, sr = 0f;
+            long sf = start + i + lag;
+            if (sf >= 0)
+            {
+                int idx = (int)(sf & SeparationRingMask);
+                if (_spotifyFrameTag[idx] == sf + 1)
+                {
+                    sl = _spotifyRing[idx * 2];
+                    sr = _spotifyRing[idx * 2 + 1];
+                }
+            }
+            _pcCleanScratch[i * 2] = p.Samples[i * 2] - sl;
+            _pcCleanScratch[i * 2 + 1] = p.Samples[i * 2 + 1] - sr;
+        }
+        var clean = _pcCleanScratch.AsSpan(0, p.SampleCount);
+        float peak = ComputePeak(clean);
+        int t = (int)TrackKind.Pc;
+        if (peak > _meterPeak[t]) _meterPeak[t] = peak;
+        RouteFramesLocked(TrackKind.Pc, start, clean);
+    }
+
+    /// <summary>
+    /// Estimates the sample offset L for which Spotify frame (f + L) matches raw PC frame f. Both captures are
+    /// independent WASAPI process-loopback clients on the same endpoint clock, so L stays constant while the clients
+    /// live but can differ by tens of milliseconds per client start. A full-rate normalized cross-correlation over
+    /// the search range locks to the exact sample (broadband audio would be lost by naive decimation); periodic
+    /// re-checks only search a narrow window around the locked lag.
+    /// </summary>
+    private bool EstimateSeparationLagLocked(long endFrame)
+    {
+        long winStart = endFrame - CorrWindowFrames;
+        float pcE = 0f;
+        for (int i = 0; i < CorrWindowFrames; i++)
+        {
+            long f = winStart + i;
+            float m = 0f;
+            if (f >= 0)
+            {
+                int idx = (int)(f & SeparationRingMask);
+                if (_pcRawFrameTag[idx] == f + 1)
+                    m = (_pcRawRing[idx * 2] + _pcRawRing[idx * 2 + 1]) * 0.5f;
+            }
+            _corrPcWindow[i] = m;
+            pcE += m * m;
+        }
+        if (pcE < 1e-9f) return false;
+
+        const int margin = 8;
+        long spotBase = winStart - SeparationMaxLagFrames - margin;
+        int spotLen = CorrWindowFrames + 2 * SeparationMaxLagFrames + 2 * margin;
+        if (spotLen > _corrSpotMono.Length) spotLen = _corrSpotMono.Length;
+        _corrSpotPrefix[0] = 0f;
+        float spotAllE = 0f;
+        for (int i = 0; i < spotLen; i++)
+        {
+            long f = spotBase + i;
+            float m = 0f;
+            if (f >= 0)
+            {
+                int idx = (int)(f & SeparationRingMask);
+                if (_spotifyFrameTag[idx] == f + 1)
+                    m = (_spotifyRing[idx * 2] + _spotifyRing[idx * 2 + 1]) * 0.5f;
+            }
+            _corrSpotMono[i] = m;
+            float sq = m * m;
+            spotAllE += sq;
+            _corrSpotPrefix[i + 1] = _corrSpotPrefix[i] + sq;
+        }
+        if (spotAllE < 1e-9f) return false;
+
+        bool fullSearch = !_separationLagValid || _forceLagSearch;
+        int center = SeparationMaxLagFrames + margin;
+        int minLag = fullSearch ? -SeparationMaxLagFrames : (int)_separationLagFrames - CorrLocalRadius;
+        int maxLag = fullSearch ? SeparationMaxLagFrames : (int)_separationLagFrames + CorrLocalRadius;
+        minLag = Math.Max(minLag, -SeparationMaxLagFrames);
+        maxLag = Math.Min(maxLag, SeparationMaxLagFrames);
+        float invPc = 1f / MathF.Sqrt(pcE);
+        float bestCorr = -2f;
+        int bestLag = 0;
+        for (int lag = minLag; lag <= maxLag; lag++)
+        {
+            int off = center + lag;
+            if (off < 0 || off + CorrWindowFrames > spotLen) continue;
+            float sE = _corrSpotPrefix[off + CorrWindowFrames] - _corrSpotPrefix[off];
+            if (sE < 1e-9f) continue;
+            float dot = 0f;
+            for (int i = 0; i < CorrWindowFrames; i++)
+                dot += _corrPcWindow[i] * _corrSpotMono[off + i];
+            float corr = dot * invPc / MathF.Sqrt(sE);
+            if (corr > bestCorr) { bestCorr = corr; bestLag = lag; }
+        }
+        float threshold = fullSearch ? 0.10f : 0.05f;
+        if (bestCorr < threshold) return false;
+        if (!fullSearch && (bestLag <= minLag || bestLag >= maxLag)) _forceLagSearch = true;
+        bool wasValid = _separationLagValid;
+        _separationLagFrames = bestLag;
+        _separationLagValid = true;
+        _lastSeparationCorr = bestCorr;
+        if (!wasValid)
+            Log.Info($"PC Audio separation locked: Spotify aligned at {bestLag} frames ({bestLag * 1000.0 / AudioConst.SampleRate:0.0} ms, correlation {bestCorr:0.00})");
+        return true;
+    }
+
     private void OnStreamError(CaptureStream stream, Exception ex)
     {
         bool running;
@@ -1230,10 +1580,10 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
         EmitNotice(EngineNoticeLevel.Error, $"{AudioConst.TrackDisplayNames[(int)stream.Track]}: recording interrupted – {ex.Message}", ex);
     }
 
-    private void RoutePacketLocked(SourceTimeline src, long qpc, ReadOnlySpan<float> samples, int frames)
+    private bool ComputePacketPlacementLocked(SourceTimeline src, long qpc, int frames, out long startAbs, out int offset)
     {
-        int offset = 0;
-        long startAbs;
+        offset = 0;
+        startAbs = 0;
         bool hasQpc = qpc > 0;
 
         if (!src.Anchored)
@@ -1242,7 +1592,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
             if (pos < 0)
             {
                 long drop = -pos;
-                if (drop >= frames) return;
+                if (drop >= frames) return false;
                 offset = (int)drop;
                 pos = 0;
             }
@@ -1268,7 +1618,7 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                     if (skip >= frames)
                     {
                         src.ExpectedQpcTicks = qpc + frames * TicksPerFrame;
-                        return;
+                        return false;
                     }
                     offset = (int)skip;
                 }
@@ -1279,7 +1629,12 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
                 src.ExpectedQpcTicks += frames * TicksPerFrame;
             }
         }
+        return frames - offset > 0;
+    }
 
+    private void RoutePacketLocked(SourceTimeline src, long qpc, ReadOnlySpan<float> samples, int frames)
+    {
+        if (!ComputePacketPlacementLocked(src, qpc, frames, out long startAbs, out int offset)) return;
         int outFrames = frames - offset;
         if (outFrames <= 0) return;
         RouteFramesLocked(src.Track, startAbs, samples.Slice(offset * 2, outFrames * 2));
@@ -1289,6 +1644,9 @@ public sealed class AudioEngine : IAsyncDisposable, IDisposable
     private void RouteFramesLocked(TrackKind track, long startAbs, ReadOnlySpan<float> samples)
     {
         int total = samples.Length / 2;
+        if (total <= 0) return;
+        AddWaveSegmentLocked(track, startAbs, samples);
+        if (track == TrackKind.Spotify) WriteSpotifyRingLocked(startAbs, samples);
         int off = 0;
         long cur = startAbs;
 

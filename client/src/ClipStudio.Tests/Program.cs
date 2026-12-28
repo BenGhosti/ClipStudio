@@ -1856,37 +1856,78 @@ internal static class Program
         var outOpt = new OutputOptions { OutputDirectory = dir, FfmpegPath = _ffmpeg, FfprobePath = _ffprobe, AudioCodec = AudioCodecKind.Flac, AudioBitrateKbps = 192 };
         await engine.StartSyntheticAsync(cap, outOpt);
         int frames = 2 * 48000;
-        float[] spotify = new float[frames * 2], pc = new float[frames * 2];
-        Array.Fill(spotify, 0.25f);
-        Array.Fill(pc, 0.75f); // 0.25 Spotify + 0.50 other apps
+        // Simulate the real-world startup latency offset between two process-loopback clients: the PC stream
+        // contains the Spotify signal shifted by lagFrames plus independent game/app tones.
+        int lagFrames = 733; // ~15.3 ms
+        int spotifyFrames = frames + lagFrames;
+        float[] spotify = new float[spotifyFrames * 2], pc = new float[frames * 2];
+        float[] spotifyLeft = new float[spotifyFrames], otherLeft = new float[frames];
+        var rngSpotify = new Random(1234);
+        for (int i = 0; i < spotifyFrames; i++)
+        {
+            double t = i / Sr;
+            float s = (float)(0.15 * Math.Sin(2 * Math.PI * 440 * t) + 0.08 * Math.Sin(2 * Math.PI * 660 * t) + 0.06 * Math.Sin(2 * Math.PI * 990 * t) + (rngSpotify.NextDouble() * 2 - 1) * 0.10);
+            spotify[i * 2] = s;
+            spotify[i * 2 + 1] = s;
+            spotifyLeft[i] = s;
+        }
+        var rngOther = new Random(5678);
+        for (int i = 0; i < frames; i++)
+        {
+            double t = i / Sr;
+            float s = spotifyLeft[i + lagFrames];
+            float o = (float)(0.16 * Math.Sin(2 * Math.PI * 1310 * t) + 0.09 * Math.Sin(2 * Math.PI * 1777 * t) + (rngOther.NextDouble() * 2 - 1) * 0.05);
+            otherLeft[i] = o;
+            pc[i * 2] = s + o;
+            pc[i * 2 + 1] = s + o;
+        }
         engine.InjectSyntheticAtFrame(TrackKind.Spotify, 0, spotify);
         engine.InjectSyntheticAtFrame(TrackKind.Pc, 0, pc);
         await Task.Delay(1400);
         Check(engine.SaveReplayClipNow(), "synthetic clip requested");
+        var wave = new float[4][];
+        for (int t = 0; t < 4; t++) wave[t] = new float[300];
+        engine.ReadWaveColumns(300, wave);
+        Check(wave[2].Skip(270).All(v => v > 0.001f), "Spotify live waveform strip is continuous (no dropped columns)");
+        Check(wave[3].Skip(270).All(v => v > 0.001f), "PC live waveform strip excludes Spotify but stays continuous");
         var res = await waiter.NextAsync(20, "Spotify separation");
         await engine.StopAsync();
         Equal(5, res.AudioTrackCount, "five audio tracks (Mix, Mic, Discord, Spotify, PC)");
-        static async Task<double> MeanAbsAsync(string ffmpeg, string path, int audioStream)
+        static async Task<float[]> DecodeLeftAsync(string ffmpeg, string path, int audioStream)
         {
             var psi = new ProcessStartInfo(ffmpeg) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-            foreach (var a in new[] { "-v", "error", "-i", path, "-map", $"0:a:{audioStream}", "-f", "s16le", "-ac", "1", "-ar", "48000", "-" }) psi.ArgumentList.Add(a);
+            foreach (var a in new[] { "-v", "error", "-i", path, "-map", $"0:a:{audioStream}", "-f", "f32le", "-ac", "2", "-ar", "48000", "-" }) psi.ArgumentList.Add(a);
             using var p = Process.Start(psi) ?? throw new TestFailure("ffmpeg could not be started");
             using var ms = new MemoryStream();
             await p.StandardOutput.BaseStream.CopyToAsync(ms);
             await p.WaitForExitAsync();
             if (p.ExitCode != 0) throw new TestFailure("audio extract failed: " + await p.StandardError.ReadToEndAsync());
             byte[] raw = ms.ToArray();
-            int n = raw.Length / 2;
-            if (n == 0) throw new TestFailure("no audio decoded");
-            double sum = 0;
-            for (int i = 0; i < n; i++) sum += Math.Abs(BitConverter.ToInt16(raw, i * 2) / 32768.0);
-            return sum / n;
+            int frames = raw.Length / 8;
+            if (frames == 0) throw new TestFailure("no audio decoded");
+            var left = new float[frames];
+            for (int i = 0; i < frames; i++) left[i] = BitConverter.ToSingle(raw, i * 8);
+            return left;
         }
-        double spotAvg = await MeanAbsAsync(_ffmpeg, res.MkvPath, 3);
-        double pcAvg = await MeanAbsAsync(_ffmpeg, res.MkvPath, 4);
-        Console.WriteLine($"       stem levels: spotify={spotAvg:0.000}, pc(other)={pcAvg:0.000} (expected ~0.25 / ~0.50)");
-        Check(Math.Abs(spotAvg - 0.25) < 0.03, "Spotify stem contains only Spotify");
-        Check(Math.Abs(pcAvg - 0.50) < 0.04, "PC Audio stem has Spotify subtracted");
+        static (double corr, double rmsErr) Compare(float[] actual, float[] expected)
+        {
+            int n = Math.Min(actual.Length, expected.Length);
+            double sa = 0, se = 0, sae = 0, err = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double a = actual[i], e = expected[i];
+                sa += a * a; se += e * e; sae += a * e; err += (a - e) * (a - e);
+            }
+            double corr = sae / Math.Sqrt(Math.Max(1e-12, sa * se));
+            return (corr, Math.Sqrt(err / Math.Max(1, n)));
+        }
+        float[] gotSpotify = await DecodeLeftAsync(_ffmpeg, res.MkvPath, 3);
+        float[] gotPc = await DecodeLeftAsync(_ffmpeg, res.MkvPath, 4);
+        var spotCmp = Compare(gotSpotify, spotifyLeft);
+        var pcCmp = Compare(gotPc, otherLeft);
+        Console.WriteLine($"       spotify stem: corr={spotCmp.corr:0.0000} rmsErr={spotCmp.rmsErr:0.0000} | PC(other) stem: corr={pcCmp.corr:0.0000} rmsErr={pcCmp.rmsErr:0.0000}");
+        Check(spotCmp.corr > 0.98 && spotCmp.rmsErr < 0.02, "Spotify stem contains Spotify unmodified");
+        Check(pcCmp.corr > 0.98 && pcCmp.rmsErr < 0.03, "PC Audio stem has time-shifted Spotify subtracted and keeps other audio");
     }
 
     private static async Task RunFfmpegAsync(string[] args, string what)
