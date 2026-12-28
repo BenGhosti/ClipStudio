@@ -104,7 +104,7 @@ public enum EngineNoticeLevel
 
 public sealed record EngineNotice(EngineNoticeLevel Level, string Message, Exception? Exception = null);
 
-public sealed record MeterSnapshot(float[] MeterPeak, float[] WavePeak);
+public sealed record MeterSnapshot(float[] MeterPeak);
 
 public sealed class DeviceInfo
 {
