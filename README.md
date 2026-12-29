@@ -196,8 +196,8 @@ Two GitHub Actions workflows live in `.github\workflows`:
 Release checklist: run the silent client and server tests locally, bump the version in both files, commit, then:
 
 ```powershell
-git tag v2.8.2
-git push origin v2.8.2
+git tag v2.8.3
+git push origin v2.8.3
 ```
 
 The app checks the latest GitHub release via `GET https://api.github.com/repos/BenGhosti/ClipStudio/releases/latest` (see `client\src\ClipStudio.Core\UpdateService.cs`). The release workflow attaches `SHA256SUMS.txt`; the updater verifies the installer against it before accepting and again right before the elevated install. A tag pushed to GitHub is the update signal for installed apps.
