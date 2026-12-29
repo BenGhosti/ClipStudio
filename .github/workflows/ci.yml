@@ -58,5 +58,7 @@ jobs:
         run: dotnet build client/src/ClipStudio.App/ClipStudio.App.csproj -c Release
       - name: Build cloud server (for client integration test)
         run: dotnet build server/ClipStudio.Cloud/ClipStudio.Cloud.csproj -c Release
-      - name: Client tests (Release)
+      - name: Client tests (Release, headless subset)
+        env:
+          CLIPSTUDIO_TEST_HEADLESS: '1'
         run: dotnet run --project client/src/ClipStudio.Tests/ClipStudio.Tests.csproj -c Release

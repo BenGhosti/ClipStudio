@@ -49,27 +49,58 @@ internal static class Program
             Console.WriteLine($"ffprobe: {_ffprobe}");
             Console.WriteLine($"Daten:   {_dataDir}\n");
 
+            // Headless CI runners have no desktop duplication (ddagrab), so tests that need a live capture are skipped
+            // there; the full suite (including replay/trim/export on the captured master) runs locally on a desktop.
+            bool headless = string.Equals(Environment.GetEnvironmentVariable("CLIPSTUDIO_TEST_HEADLESS"), "1", StringComparison.Ordinal);
+
             await RunTest("Settings & data folder (v2, schema 2)", TestSettingsAndPaths);
             await RunTest("Quality advisor: presets, traffic light, GB/min & RAM estimate", TestQualityAdvisor);
             await RunTest("File naming & automatic titles from monitors", TestNaming);
             await RunTest("FFmpeg/encoder detection (hardware/software, cache)", TestEncoders);
             await RunTest("DXGI monitor enumeration", TestMonitors);
             await RunTest("Medal scanner ignores Top Clips, editor\\ and Imported", TestMedalScannerFilters);
-            await RunTest("Replay with video+audio: RAM buffer → master MKV with tags → library.db", TestReplayVideoAudioMaster);
-            await RunTest("Library: rebuild from MKVs, moving, external MKV, renaming", TestLibraryRebuildAndRename);
-            await RunTest("Clip trim (overwrite original) + robust Unicode/emoji clip names", TestClipTrimAndUnicodeNames);
-            await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
+            if (headless)
+            {
+                foreach (string name in new[]
+                {
+                    "Replay with video+audio: RAM buffer → master MKV with tags → library.db",
+                    "Library: rebuild from MKVs, moving, external MKV, renaming",
+                    "Clip trim (overwrite original) + robust Unicode/emoji clip names",
+                    "Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched",
+                    "Thumbnails and FFmpeg preview/audio-mix commands (silent)",
+                    "Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range",
+                    "Storage: usage stats, clear cache, move data folder + rebuild index",
+                    "Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed",
+                })
+                {
+                    _skipped++;
+                    Console.WriteLine($"[SKIP] {name}: CLIPSTUDIO_TEST_HEADLESS=1 (needs live desktop capture)");
+                }
+            }
+            else
+            {
+                await RunTest("Replay with video+audio: RAM buffer → master MKV with tags → library.db", TestReplayVideoAudioMaster);
+                await RunTest("Library: rebuild from MKVs, moving, external MKV, renaming", TestLibraryRebuildAndRename);
+                await RunTest("Clip trim (overwrite original) + robust Unicode/emoji clip names", TestClipTrimAndUnicodeNames);
+                await RunTest("Export: MP4 (H.264/AAC) & MKV (video copy/Opus), master stays untouched", TestExport);
+            }
             await RunTest("Continuous recording: exactly one MKV per session, F9 disabled", TestContinuous);
             await RunTest("Titles: 'Untitled' detection and library filters/sorting", TestTitlesAndQuery);
             await RunTest("Cloud: settings/token, merge, presence/device filters, retention rules, clip sources", TestCloudLogic);
             await RunTest("Cloud integration: client upload/list/thumb/stream/export/PATCH/DELETE + upload queue", TestCloudIntegration);
             await RunTest("Medal v4 library database: custom clip names mapped during import scan", TestMedalLibraryTitles);
-            await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
+            if (!headless)
+            {
+                await RunTest("Thumbnails and FFmpeg preview/audio-mix commands (silent)", TestThumbnailsAndMediaCommands);
+            }
             await RunTest("Time text parsing (seconds / m:ss)", TestTimeText);
-            await RunTest("Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range", TestAudioOnlyExport);
-            await RunTest("Storage: usage stats, clear cache, move data folder + rebuild index", TestStorageManagement);
+            if (!headless)
+            {
+                await RunTest("Audio-only export (soundboard): WAV/MP3/OGG/FLAC/M4A + time range", TestAudioOnlyExport);
+                await RunTest("Storage: usage stats, clear cache, move data folder + rebuild index", TestStorageManagement);
+            }
             await RunTest("Medal import: remux, compress, no duplicates, checkup & re-import", TestMedalImport);
-            await RunTest("Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed", TestMedalMultiTrackImport);
+            if (!headless) await RunTest("Medal multi-track import: Game/Microphone/Discord audio tracks kept + mixed", TestMedalMultiTrackImport);
             await RunTest("New settings defaults/normalization + storage analyzer (largest + duplicates)", TestNewSettingsAndStorageAnalyzer);
             await RunTest("Spotify stem separation: PC Audio excludes the separately captured Spotify track", TestSpotifyStemSeparation);
         }
