@@ -14,14 +14,26 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
+      - name: Private-data guard (tracked files + history)
+        run: |
+          python scripts/check_private_data.py
+          python scripts/check_private_data.py --history
+
       - name: Check tag matches app and installer version
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $ver = $tag.TrimStart('v')
           [xml]$proj = Get-Content client\src\ClipStudio.App\ClipStudio.App.csproj
           $projVer = [string]($proj.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
@@ -61,8 +73,9 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $ver = $tag.TrimStart('v')
           $asset = "client\dist\installer\ClipStudio-Setup-$ver.exe"
           if (-not (Test-Path $asset)) { throw "Missing installer asset: $asset" }

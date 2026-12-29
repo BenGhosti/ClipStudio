@@ -317,7 +317,9 @@
       return;
     }
     if (path.startsWith('/clip/')) {
-      const id = decodeURIComponent(path.slice('/clip/'.length));
+      let id = '';
+      try { id = decodeURIComponent(path.slice('/clip/'.length)); } catch { id = ''; }
+      if (!id) { history.replaceState(null, '', '/'); await renderGallery(seq); return; }
       await renderDetail(id, seq);
       return;
     }
@@ -818,7 +820,7 @@
           h('div', { class: 'field' }, h('label', { text: 'PIN (optional)' }), pin)),
         h('div', { class: 'field', style: { display: 'none' } }, customDays),
         errEl,
-        h('div', { class: 'share-note' }, icon('lock'), h('span', { text: 'View only – sharing links cannot be downloaded.' })),
+        h('div', { class: 'share-note' }, icon('lock'), h('span', { text: 'View only - the clip streams through a private preview, no download link is offered. Screen capture cannot be prevented by browsers.' })),
         createBtn);
 
       expiry.addEventListener('change', () => {

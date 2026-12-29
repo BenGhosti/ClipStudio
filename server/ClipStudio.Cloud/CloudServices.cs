@@ -39,7 +39,7 @@ public sealed class CloudServices
         Db = new CloudDb(options);
         Db.Initialize();
         Db.BootstrapAdmin(options.AdminUser, options.AdminPassword);
-        ShareKey = Convert.FromBase64String(Db.GetOrCreateShareKey());
+        ShareKey = ResolveShareKey(options, Db);
 
         Clips = new ClipRepository(Db);
         Devices = new DeviceRepository(Db);
@@ -54,5 +54,18 @@ public sealed class CloudServices
         Proxies = new ProxyBuilder(Clips, Store, Media, options, loggerFactory.CreateLogger<ProxyBuilder>());
         Retagger = new Retagger(Clips, Store, Media, loggerFactory.CreateLogger<Retagger>());
         Version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.0";
+    }
+
+    private static byte[] ResolveShareKey(CloudOptions options, CloudDb db)
+    {
+        if (!string.IsNullOrWhiteSpace(options.ShareKey))
+        {
+            byte[] key;
+            try { key = Convert.FromBase64String(options.ShareKey.Trim()); }
+            catch (FormatException) { throw new InvalidOperationException("CLIPSTUDIO__SHARE_KEY must be base64-encoded 32 random bytes."); }
+            if (key.Length != 32) throw new InvalidOperationException("CLIPSTUDIO__SHARE_KEY must decode to exactly 32 bytes.");
+            return key;
+        }
+        return Convert.FromBase64String(db.GetOrCreateShareKey());
     }
 }

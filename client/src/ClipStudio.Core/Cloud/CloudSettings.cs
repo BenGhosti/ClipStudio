@@ -24,6 +24,18 @@ public sealed class CloudSettings
     public int RetentionMaxGb { get; set; } = 50;
     public int CacheMaxGb { get; set; } = 10;
 
+    /// <summary>True for absolute http:// or https:// URLs with a host (LAN URLs may use plain HTTP).</summary>
+    public static bool IsHttpUrl(string? value) =>
+        Uri.TryCreate((value ?? string.Empty).Trim(), UriKind.Absolute, out var uri) &&
+        (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) &&
+        !string.IsNullOrWhiteSpace(uri.Host);
+
+    /// <summary>True for absolute https:// URLs with a host (required for the public URL: tokens must never travel in clear text).</summary>
+    public static bool IsHttpsUrl(string? value) =>
+        Uri.TryCreate((value ?? string.Empty).Trim(), UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps &&
+        !string.IsNullOrWhiteSpace(uri.Host);
+
     public void Normalize()
     {
         PublicUrl = (PublicUrl ?? string.Empty).Trim();

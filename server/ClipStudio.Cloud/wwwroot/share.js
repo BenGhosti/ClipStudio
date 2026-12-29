@@ -110,10 +110,13 @@
     if ((e.ctrlKey || e.metaKey) && ['s', 'p', 'u'].includes((e.key || '').toLowerCase())) e.preventDefault();
   });
 
-  const token = decodeURIComponent(location.pathname.replace(/^\/s\//, '').replace(/\/+$/, ''));
+  let token = '';
+  try { token = decodeURIComponent(location.pathname.replace(/^\/s\//, '').replace(/\/+$/, '')); }
+  catch { token = ''; }
   let lastMeta = null;
 
   async function getMeta() {
+    if (!token) return { status: 404, data: null };
     const res = await fetch(`/s/${encodeURIComponent(token)}/meta`, { credentials: 'same-origin', cache: 'no-store' });
     const data = await res.json().catch(() => null);
     return { status: res.status, data };
@@ -203,7 +206,8 @@
     const stTitle = h('div', { class: 'status-title', text: 'Preparing preview…' });
     const stSub = h('div', { class: 'status-sub', text: 'The browser preview is being prepared on the server.' });
     const track = h('div', { class: 'progress-track' }, fill);
-    const retry = h('button', { class: 'btn btn-sm', type: 'button', text: 'Reload', onclick: () => load() });
+    let forceRetry = false;
+    const retry = h('button', { class: 'btn btn-sm', type: 'button', text: 'Try again', onclick: () => { forceRetry = true; startPlayer(); } });
     retry.style.display = 'none';
     const status = h('div', { class: 'player-status' }, spinner, stTitle, stSub, track, retry);
     const wrap = h('div', { class: 'share-player-wrap' }, video, viewBadge, watermark, status);
@@ -240,6 +244,8 @@
 
     function startPlayer() {
       const my = ++tokenSeq;
+      let retryPending = forceRetry;
+      forceRetry = false;
       const base = `/s/${encodeURIComponent(token)}/proxy?vt=${vt}` + (at != null ? `&at=${at}` : '');
       const statusUrl = base + '&status=1';
       spinner.style.display = ''; track.style.display = ''; retry.style.display = 'none'; fill.style.width = '0%';
@@ -252,7 +258,10 @@
         if (my !== tokenSeq) return;
         let res; let data = null;
         try {
-          res = await fetch(statusUrl, { credentials: 'same-origin', cache: 'no-store' });
+          // The retry flag is only sent with the first status poll; otherwise a permanently failing proxy would loop.
+          const url = statusUrl + (retryPending ? '&retry=1' : '');
+          retryPending = false;
+          res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
           data = await res.json().catch(() => null);
         } catch {
           if (my === tokenSeq) showError('Network error while preparing the preview.');

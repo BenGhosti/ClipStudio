@@ -47,7 +47,7 @@ public static class AuthEndpoints
             if (req == null || string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrEmpty(req.Password))
                 return Errors.BadRequest("invalid_request", "Username and password are required.");
 
-            string ip = RequestAuth.ClientIp(ctx);
+            string ip = RequestAuth.ClientIp(ctx, s.Options);
             if (s.LoginLimiter.IsLocked(ip, out var retry))
                 return Errors.TooMany($"Too many login attempts. Try again in {Math.Ceiling(retry.TotalSeconds)} seconds.");
 
@@ -69,7 +69,7 @@ public static class AuthEndpoints
             s.Sessions.Create(Guid.NewGuid().ToString("N"), user!.Id, TokenService.Sha256Hex(token), csrf,
                 nowIso, CloudTime.ToIso(now.AddDays(30)), ip, ctx.Request.Headers.UserAgent.FirstOrDefault());
             s.Users.UpdateLastLogin(user.Id, nowIso);
-            RequestAuth.AppendCookie(ctx, RequestAuth.SessionCookie, token, now.AddDays(30), TimeSpan.FromDays(30));
+            RequestAuth.AppendCookie(ctx, s.Options, RequestAuth.SessionCookie, token, now.AddDays(30), TimeSpan.FromDays(30));
             return Results.Json(new { username = user.Username, role = user.Role, instanceName = s.Options.InstanceName, csrf });
         });
 
@@ -78,7 +78,7 @@ public static class AuthEndpoints
             var session = RequestAuth.AuthenticateCookie(s, ctx);
             if (session != null && !RequestAuth.CsrfValid(ctx, session)) return Errors.Csrf();
             if (session != null) s.Sessions.Delete(session.SessionId);
-            RequestAuth.DeleteCookie(ctx, RequestAuth.SessionCookie);
+            RequestAuth.DeleteCookie(ctx, s.Options, RequestAuth.SessionCookie);
             return Results.NoContent();
         });
 

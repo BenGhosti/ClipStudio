@@ -1321,6 +1321,46 @@ internal static class Program
         Equal(1, norm.Cloud.RetentionMaxGb, "max GB clamped");
         Equal(1, norm.Cloud.CacheMaxGb, "cache GB clamped");
 
+        // --- URL policy: public URL must be https, LAN URL may be http ---
+        Equal(false, CloudSettings.IsHttpsUrl("http://cloud.example.test"), "http public URL rejected");
+        Equal(true, CloudSettings.IsHttpsUrl("https://cloud.example.test"), "https public URL accepted");
+        Equal(false, CloudSettings.IsHttpsUrl("ftp://cloud.example.test"), "non-http scheme rejected");
+        Equal(true, CloudSettings.IsHttpUrl("http://192.168.1.50:8080"), "http LAN URL accepted");
+        Equal(true, CloudSettings.IsHttpUrl("https://192.168.1.50:8443"), "https LAN URL accepted");
+        Equal(false, CloudSettings.IsHttpUrl("not a url"), "garbage URL rejected");
+
+        // Resolver never picks an http:// public URL (e.g. manually edited settings.json); LAN fallback still works.
+        var httpPub = AppSettings.CreateDefault();
+        httpPub.Cloud.Enabled = true;
+        httpPub.Cloud.PublicUrl = "http://cloud.example.test";
+        httpPub.Cloud.LanUrl = "http://192.168.1.50:8080";
+        httpPub.Cloud.DeviceToken = CloudToken.Protect("csd_" + new string('B', 43));
+        using (var c = new CloudClient(httpPub))
+        {
+            Equal("http://192.168.1.50:8080", c.CurrentBaseUrl, "http public URL is ignored, LAN URL is used");
+        }
+        var onlyHttpPub = AppSettings.CreateDefault();
+        onlyHttpPub.Cloud.Enabled = true;
+        onlyHttpPub.Cloud.PublicUrl = "http://cloud.example.test";
+        onlyHttpPub.Cloud.DeviceToken = CloudToken.Protect("csd_" + new string('B', 43));
+        using (var c = new CloudClient(onlyHttpPub))
+        {
+            bool threw = false;
+            try { await c.ListAsync(); } catch (CloudApiException ex) { threw = ex.Code == "not_configured"; }
+            Check(threw, "only an http:// public URL: requests fail with not_configured");
+        }
+
+        // FFmpeg TLS verification is explicit for https inputs only.
+        var tlsArgs = new List<string>();
+        CloudMediaInput.AppendTlsVerify(tlsArgs, "https://cloud.example.test/api/v1/clips/e/stream");
+        Equal("-tls_verify,1", string.Join(",", tlsArgs), "https FFmpeg input pins -tls_verify 1");
+        var plainArgs = new List<string>();
+        CloudMediaInput.AppendTlsVerify(plainArgs, "http://192.168.1.50:8080/api/v1/clips/e/stream");
+        Equal(0, plainArgs.Count, "http LAN input gets no tls_verify flag");
+        var thumbArgs = MediaCommands.ThumbnailArgs("https://cloud.example.test/api/v1/clips/e/stream", 0, 1, Path.Combine(_dataDir, "t.jpg"), 480, "Authorization: Bearer x\r\n");
+        int thumbTls = thumbArgs.IndexOf("-tls_verify");
+        Check(thumbTls >= 0 && thumbTls + 1 < thumbArgs.Count && thumbArgs[thumbTls + 1] == "1" && thumbTls < thumbArgs.IndexOf("-i"), "MediaCommands adds -tls_verify 1 before -i for https inputs");
+
         string token = "csd_" + new string('A', 43);
         string stored = CloudToken.Protect(token);
         Check(stored != token && stored.Length > 10, "device token is not stored in plain text");
@@ -1561,7 +1601,8 @@ internal static class Program
 
             var settings = AppSettings.CreateDefault();
             settings.Cloud.Enabled = true;
-            settings.Cloud.PublicUrl = baseUrl;
+            // The local test server speaks plain HTTP, so it is configured as LAN URL (public URLs require https://).
+            settings.Cloud.LanUrl = baseUrl;
             settings.Cloud.DeviceToken = CloudToken.Protect(token);
             settings.Cloud.DeviceName = "Test PC";
             client = new CloudClient(settings);
