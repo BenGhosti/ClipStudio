@@ -5,7 +5,8 @@ namespace ClipStudio.Cloud.Auth;
 /// <summary>PBKDF2-SHA256 password/PIN hashing (format: pbkdf2-sha256$iterations$salt$hash).</summary>
 public static class PasswordHasher
 {
-    private const int Iterations = 100_000;
+    // OWASP 2023+ recommendation for PBKDF2-HMAC-SHA256. Existing hashes keep their stored iteration count.
+    private const int Iterations = 600_000;
     private const int SaltSize = 16;
     private const int KeySize = 32;
 

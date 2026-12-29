@@ -227,7 +227,7 @@ public static class AdminEndpoints
         var (_, error) = RequestAuth.RequireCookie(s, ctx, csrf: true);
         if (error != null) return error;
         s.Sessions.DeleteAllExcept(null);
-        RequestAuth.DeleteCookie(ctx, RequestAuth.SessionCookie);
+        RequestAuth.DeleteCookie(ctx, s.Options, RequestAuth.SessionCookie);
         return Results.NoContent();
     }
 

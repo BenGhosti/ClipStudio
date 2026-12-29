@@ -654,6 +654,77 @@ await Run("reindex rebuilds an empty database from MKV tags (auto transcode dete
     Assert.Eq(devices.Body.GetArrayLength(), 0, "devices/tokens are not part of the clip reindex");
 });
 
+await Run("proxy trust, Secure cookies, HSTS and request hardening", async () =>
+{
+    await EnsureFixtureAsync();
+    const string currentPassword = "New-Admin-Pass-67890"; // changed by the admin test above
+    // Loopback is a trusted proxy by default; X-Forwarded-Proto may be a comma-separated list.
+    using var proxyClient = new TestClient(server!.BaseUrl);
+    var httpsLogin = await proxyClient.SendAsync(HttpMethod.Post, "/api/auth/login", json: new { username = "admin", password = currentPassword },
+        headers: new Dictionary<string, string> { ["X-Forwarded-Proto"] = "https, http" });
+    Assert.Eq(httpsLogin.Status, HttpStatusCode.OK, "login behind https proxy");
+    string httpsCookie = string.Join("; ", httpsLogin.Response.Headers.TryGetValues("Set-Cookie", out var sc1) ? sc1 : []);
+    Assert.True(httpsCookie.Contains("; secure", StringComparison.OrdinalIgnoreCase), "session cookie is Secure behind X-Forwarded-Proto: https, http: " + httpsCookie);
+    Assert.True(httpsCookie.Contains("HttpOnly", StringComparison.OrdinalIgnoreCase) && httpsCookie.Contains("SameSite=Lax", StringComparison.OrdinalIgnoreCase), "cookie keeps HttpOnly + SameSite=Lax");
+    Assert.True(httpsLogin.Response.Headers.TryGetValues("Strict-Transport-Security", out var hsts1) && hsts1.Any(), "HSTS header on https response");
+    Assert.True(httpsLogin.Response.Headers.TryGetValues("Cache-Control", out var cc1) && cc1.Any(v => v.Contains("no-store", StringComparison.OrdinalIgnoreCase)), "API JSON response is no-store");
+
+    // Plain HTTP (direct LAN access): no Secure cookie and no HSTS.
+    using var plainClient = new TestClient(server.BaseUrl);
+    var plainLogin = await plainClient.SendAsync(HttpMethod.Post, "/api/auth/login", json: new { username = "admin", password = currentPassword },
+        headers: new Dictionary<string, string> { ["X-Forwarded-Proto"] = "http" });
+    Assert.Eq(plainLogin.Status, HttpStatusCode.OK, "plain HTTP login");
+    string plainCookie = string.Join("; ", plainLogin.Response.Headers.TryGetValues("Set-Cookie", out var sc2) ? sc2 : []);
+    Assert.True(!plainCookie.Contains("; secure", StringComparison.OrdinalIgnoreCase), "no Secure cookie over plain HTTP");
+    Assert.True(!(plainLogin.Response.Headers.TryGetValues("Strict-Transport-Security", out _)), "no HSTS over plain HTTP");
+
+    // CF-Visitor fallback when the proxy does not forward X-Forwarded-Proto.
+    using var cfClient = new TestClient(server.BaseUrl);
+    var cfLogin = await cfClient.SendAsync(HttpMethod.Post, "/api/auth/login", json: new { username = "admin", password = currentPassword },
+        headers: new Dictionary<string, string> { ["CF-Visitor"] = "{\"scheme\":\"https\"}" });
+    Assert.Eq(cfLogin.Status, HttpStatusCode.OK, "login behind Cloudflare visitor header");
+    string cfCookie = string.Join("; ", cfLogin.Response.Headers.TryGetValues("Set-Cookie", out var sc3) ? sc3 : []);
+    Assert.True(cfCookie.Contains("; secure", StringComparison.OrdinalIgnoreCase), "Secure cookie from CF-Visitor fallback");
+
+    // JSON endpoints require application/json (blocks simple cross-site form posts / login CSRF).
+    using var textClient = new TestClient(server.BaseUrl);
+    var textLogin = await textClient.SendAsync(HttpMethod.Post, "/api/auth/login",
+        content: new StringContent(JsonSerializer.Serialize(new { username = "admin", password = currentPassword }), Encoding.UTF8, "text/plain"));
+    Assert.Eq(textLogin.Status, HttpStatusCode.BadRequest, "JSON body with text/plain content type is rejected");
+
+    // Untrusted direct peer: forwarding headers from non-proxy peers must be ignored completely.
+    await using var untrusted = await TestServer.StartAsync(root: ParallelRoot(work, "untrusted"), adminPassword: currentPassword,
+        instanceName: "Untrusted Cloud", extraEnv: new Dictionary<string, string> { ["CLIPSTUDIO__TRUSTED_PROXIES"] = "10.0.0.0/8" });
+    using var spoof = new TestClient(untrusted.BaseUrl);
+    var spoofLogin = await spoof.SendAsync(HttpMethod.Post, "/api/auth/login", json: new { username = "admin", password = currentPassword },
+        headers: new Dictionary<string, string> { ["X-Forwarded-Proto"] = "https", ["CF-Connecting-IP"] = "203.0.113.9", ["CF-Visitor"] = "{\"scheme\":\"https\"}" });
+    Assert.Eq(spoofLogin.Status, HttpStatusCode.OK, "login at untrusted peer");
+    string spoofCookie = string.Join("; ", spoofLogin.Response.Headers.TryGetValues("Set-Cookie", out var sc4) ? sc4 : []);
+    Assert.True(!spoofCookie.Contains("; secure", StringComparison.OrdinalIgnoreCase), "untrusted X-Forwarded-Proto must not make the cookie Secure");
+    Assert.True(!(spoofLogin.Response.Headers.TryGetValues("Strict-Transport-Security", out _)), "untrusted X-Forwarded-Proto must not trigger HSTS");
+
+    // Rotating CF-Connecting-IP from an untrusted peer must not reset the login limiter (real peer 127.0.0.1 is used).
+    HttpStatusCode last = HttpStatusCode.OK;
+    for (int i = 0; i < 11; i++)
+    {
+        using var attacker = new TestClient(untrusted.BaseUrl);
+        var r = await attacker.SendAsync(HttpMethod.Post, "/api/auth/login", json: new { username = "admin", password = "wrong-password" },
+            headers: new Dictionary<string, string> { ["CF-Connecting-IP"] = $"203.0.113.{i + 1}" });
+        last = r.Status;
+    }
+    Assert.Eq(last, HttpStatusCode.TooManyRequests, "spoofed CF-Connecting-IP rotates do not bypass the login limiter");
+
+    // Large upload still works after the global body limit was reduced to 1 MB for JSON endpoints.
+    string largeId = RandomId();
+    string largeFile = await MakeClipAsync("large-upload-" + largeId[..6], largeId, idTag: false, width: 1280, height: 720, seconds: 10);
+    long largeSize = new FileInfo(largeFile).Length;
+    Assert.True(largeSize > 1024 * 1024, "fixture for large upload exceeds 1 MB (" + largeSize + ")");
+    var largeUp = await UploadAsync(deviceClient!, largeFile, xClipId: largeId, clientSha: await TestJson.Sha256Async(largeFile));
+    Assert.Eq(largeUp.Status, HttpStatusCode.Created, "upload larger than the JSON body limit: " + largeUp.Raw[..Math.Min(200, largeUp.Raw.Length)]);
+    Assert.Eq(Assert.Str(largeUp.Body, "id"), largeId, "large upload clip id");
+    Assert.Eq((await deviceClient!.SendAsync(HttpMethod.Delete, "/api/v1/clips/" + largeId)).Status, HttpStatusCode.NoContent, "cleanup large upload");
+});
+
 int passed = results.Count(r => r.Ok);
 int failed = results.Count(r => !r.Ok);
 Console.WriteLine();

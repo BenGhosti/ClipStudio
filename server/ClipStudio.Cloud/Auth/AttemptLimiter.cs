@@ -41,7 +41,9 @@ public sealed class AttemptLimiter
             PruneLocked(now);
             if (!_entries.TryGetValue(key, out var e))
             {
-                if (_entries.Count >= MaxEntries) return false; // hard memory cap against spoofed-key floods
+                // Hard memory cap: fail closed instead of silently dropping new keys, otherwise an attacker who fills
+                // the table with arbitrary keys would disable rate limiting for every further key.
+                if (_entries.Count >= MaxEntries) return true;
                 e = new Entry();
                 _entries[key] = e;
             }

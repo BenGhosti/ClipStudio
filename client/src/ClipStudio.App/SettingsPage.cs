@@ -1603,8 +1603,8 @@ internal sealed class SettingsPage : Panel
         string pub = _cloudPublicUrl.Text.Trim();
         string lan = _cloudLanUrl.Text.Trim();
         string token = _cloudToken.Text.Trim();
-        if (pub.Length > 0 && !IsHttpUrl(pub)) { error = "Public URL must start with http:// or https://."; return _host.Settings.Cloud; }
-        if (lan.Length > 0 && !IsHttpUrl(lan)) { error = "LAN URL must start with http:// or https://."; return _host.Settings.Cloud; }
+        if (pub.Length > 0 && !CloudSettings.IsHttpsUrl(pub)) { error = "Public URL must start with https:// (the device token is never sent over plain HTTP)."; return _host.Settings.Cloud; }
+        if (lan.Length > 0 && !CloudSettings.IsHttpUrl(lan)) { error = "LAN URL must start with http:// or https://."; return _host.Settings.Cloud; }
         if (_cloudEnable.Checked && pub.Length == 0 && lan.Length == 0) { error = "Enter a public and/or LAN URL."; return _host.Settings.Cloud; }
         if (_cloudEnable.Checked && token.Length == 0) { error = "Enter the device token (create one in the web UI under Devices)."; return _host.Settings.Cloud; }
         if (!int.TryParse(_cloudDays.Text.Trim(), out int days) || days < 1 || days > 3650) { error = "Retention days must be between 1 and 3650."; return _host.Settings.Cloud; }
@@ -1627,8 +1627,6 @@ internal sealed class SettingsPage : Panel
             CacheMaxGb = cacheGb
         };
     }
-
-    private static bool IsHttpUrl(string s) => Uri.TryCreate(s, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
     private void SaveCloudSettings()
     {

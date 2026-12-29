@@ -135,7 +135,7 @@ public static class ShareEndpoints
         var share = r.Share!;
         var clip = r.Clip!;
         string now = CloudTime.NowIso();
-        string ipHash = TokenService.Sha256Hex("view:" + RequestAuth.ClientIp(ctx))[..32];
+        string ipHash = TokenService.Sha256Hex("view:" + RequestAuth.ClientIp(ctx, s.Options))[..32];
         s.Shares.IncrementView(share.Id, now, ipHash, ctx.Request.Headers.UserAgent.FirstOrDefault());
         return Results.Json(new
         {
@@ -168,19 +168,22 @@ public static class ShareEndpoints
 
         var req = await JsonBody.ReadAsync<UnlockRequest>(ctx).ConfigureAwait(false);
         string pin = req?.Pin?.Trim() ?? string.Empty;
-        string key = "pin:" + RequestAuth.ClientIp(ctx) + ":" + r.Share!.Id;
-        if (s.PinLimiter.IsLocked(key, out var retry))
+        string key = "pin:" + RequestAuth.ClientIp(ctx, s.Options) + ":" + r.Share!.Id;
+        // Secondary global bucket per share: stops distributed guessing from rotating IPs against a short PIN.
+        string shareKey = "pinshare:" + r.Share.Id;
+        if (s.PinLimiter.IsLocked(key, out var retry) || s.PinLimiter.IsLocked(shareKey, out retry))
             return Errors.TooMany($"Too many PIN attempts. Try again in {Math.Ceiling(retry.TotalSeconds)} seconds.");
         if (pin.Length == 0 || !PasswordHasher.Verify(pin, r.Share.PinHash))
         {
             bool locked = s.PinLimiter.Fail(key, 5, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
-            return locked ? Errors.TooMany("Too many PIN attempts. Try again in 5 minutes.") : Errors.Json(401, "invalid_pin", "Incorrect PIN.");
+            bool shareLocked = s.PinLimiter.Fail(shareKey, 25, TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(10));
+            return locked || shareLocked ? Errors.TooMany("Too many PIN attempts. Try again later.") : Errors.Json(401, "invalid_pin", "Incorrect PIN.");
         }
         s.PinLimiter.Reset(key);
         var now = DateTimeOffset.UtcNow;
         string sessionToken = TokenService.RandomToken(32);
         s.Shares.CreateShareSession(Guid.NewGuid().ToString("N"), r.Share.Id, TokenService.Sha256Hex(sessionToken), CloudTime.NowIso(), CloudTime.ToIso(now.AddHours(12)));
-        RequestAuth.AppendCookie(ctx, RequestAuth.ShareCookie, sessionToken, now.AddHours(12), TimeSpan.FromHours(12));
+        RequestAuth.AppendCookie(ctx, s.Options, RequestAuth.ShareCookie, sessionToken, now.AddHours(12), TimeSpan.FromHours(12));
         return Results.Json(new { ok = true });
     }
 
@@ -199,7 +202,7 @@ public static class ShareEndpoints
         if (r.NeedsPin && !r.Unlocked) return Errors.Json(401, "pin_required", "PIN required.");
         return await MediaEndpoints.ServeProxyAsync(s, ctx, r.Clip!,
             JsonBody.QueryInt(ctx, "vt"), JsonBody.QueryInt(ctx, "at"),
-            JsonBody.QueryBool(ctx, "status"), retry: false, shareMode: true).ConfigureAwait(false);
+            JsonBody.QueryBool(ctx, "status"), JsonBody.QueryBool(ctx, "retry"), shareMode: true).ConfigureAwait(false);
     }
 
     public sealed class CreateShareRequest

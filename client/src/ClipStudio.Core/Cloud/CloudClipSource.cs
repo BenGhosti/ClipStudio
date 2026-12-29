@@ -9,6 +9,17 @@ public static class CloudMediaInput
 
     public static string? HeadersForToken(string? token) =>
         string.IsNullOrEmpty(token) ? null : "Authorization: Bearer " + token + "\r\n";
+
+    public static bool IsHttpsUrl(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && value.TrimStart().StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Explicitly enforces certificate verification whenever FFmpeg reads an https:// input (system trust store).</summary>
+    public static void AppendTlsVerify(List<string> args, string? input)
+    {
+        if (!IsHttpsUrl(input)) return;
+        args.Add("-tls_verify");
+        args.Add("1");
+    }
 }
 
 /// <summary>Resolved media source for playback, hover preview and export (local file, cache file or authenticated cloud URL).</summary>
@@ -42,8 +53,13 @@ public static class ClipSourceResolver
         string baseUrl = (currentBaseUrl ?? string.Empty).Trim().TrimEnd('/');
         if (baseUrl.Length == 0)
         {
-            baseUrl = (settings.Cloud.PublicUrl ?? string.Empty).Trim().TrimEnd('/');
-            if (baseUrl.Length == 0) baseUrl = (settings.Cloud.LanUrl ?? string.Empty).Trim().TrimEnd('/');
+            string pub = (settings.Cloud.PublicUrl ?? string.Empty).Trim().TrimEnd('/');
+            if (CloudSettings.IsHttpsUrl(pub)) baseUrl = pub;
+            if (baseUrl.Length == 0)
+            {
+                string lan = (settings.Cloud.LanUrl ?? string.Empty).Trim().TrimEnd('/');
+                if (CloudSettings.IsHttpUrl(lan)) baseUrl = lan;
+            }
         }
         if (baseUrl.Length == 0) return new ClipMediaSource(string.Empty, null, false, "Cloud URL is not configured.");
 

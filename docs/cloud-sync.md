@@ -261,9 +261,9 @@ are enough. A per-device upload cursor and `ETag` keep list refreshes cheap.
 | `GET /api/v1/clips/{id}/stream` | device / user | original MKV, HTTP Range (seeking/streaming/FFmpeg) |
 | `GET /api/v1/clips/{id}/thumb` | device / user | JPEG thumbnail (generated once, cached) |
 | `GET /api/v1/clips/{id}/proxy` | user / share session | on-demand H.264/AAC MP4 for the browser (Range, cached) |
-| `POST /api/v1/clips/{id}/shares` `{expiresAt?, password?, allowDownload?}` | user | create share link → `{url, token}` |
+| `POST /api/v1/clips/{id}/shares` `{expiresInDays?, pin?}` | user | create a view-only share link (expiry 1/7/30/custom days or never, optional 6-8 char PIN) -> `{id, url, ...}` |
 | `GET /api/v1/devices` / `POST` / `DELETE {id}` | user / admin | list devices, create device token (shown once), revoke |
-| `GET /s/{token}` (+ `/s/{token}/stream`) | public + optional password | share page: player + download |
+| `GET /s/{token}` (+ `/meta`, `POST /unlock`, `/thumb`, `/proxy`) | public + optional PIN | share page: streamed browser preview player + moving watermark; no download/original-stream route |
 | `GET /api/v1/health` | public | version, storage stats (for the app's connection test) |
 
 The clip metadata JSON mirrors `LibraryClip` (id, title, recordedAtUtc, offset, duration, mode, source, monitors,
@@ -275,8 +275,7 @@ in the web UI too.
 
 ## 5. Web interface (login)
 
-- **Login:** cookie session (HttpOnly, Secure, SameSite=Lax), password hashes with PBKDF2 (ASP.NET Core
-  `PasswordHasher`), login rate limiting, "remember me". Admin creates further users (family/friends optional).
+- **Login:** single admin account; cookie session (HttpOnly, `Secure` on HTTPS, SameSite=Lax, 30 days), PBKDF2-HMAC-SHA256 (600k iterations, dummy hash on unknown users), login rate limiting per client IP, CSRF header `X-CSRF` for cookie-authenticated mutations. A proxy-terminated HTTPS setup is expected (`X-Forwarded-Proto: https` from a trusted proxy).
 - **Gallery (all devices bundled):** thumbnail cards like the desktop library; filters: search text (title, monitor,
   source, date, "untitled"), **device**, source (ClipStudio / Medal Import / External), title kind (All / Untitled /
   Named), monitor, sort; badge for device name and upload date.
@@ -287,8 +286,7 @@ in the web UI too.
   "Mix" track) and caches it under `appdata/proxies` (LRU, cap). Start quickly with a fragmented MP4
   (`-movflags frag_keyframe+empty_moov`) and cache the finished file. Clips that are already H.264/AAC are remuxed in
   milliseconds (`-c copy`).
-- **Sharing:** dialog → expiry (1 h / 1 day / 7 days / never), optional password, "allow download"; returns
-  `https://clips.example.org/s/<token>`. Share page shows the title, player (proxy) and download button; revocable.
+- **Sharing:** dialog -> expiry (1/7/30 days, custom or never), optional 6-8 character PIN; returns `https://clips.example.org/s/<token>`. Share page shows the title, a view-only browser proxy player, a moving watermark and best-effort UI deterrents; no download button or original-stream route is offered. Browsers cannot technically prevent screen recording or capturing the stream, so the UI says so explicitly. Revoke with X.
 - **Devices:** list (name, platform, last seen, uploads, last IP), create/rename/revoke device tokens.
 - **Storage / admin:** usage of clip store / appdata / cache, rebuild index from MKV tags, proxy cache clear, logs.
 - **Language:** English (consistent with the app).
@@ -299,13 +297,15 @@ in the web UI too.
 
 | Credential | Who has it | Format / storage | Notes |
 |---|---|---|---|
-| **User password** | people (web login) | PBKDF2 hash in DB (per-user salt) | created by admin; first admin via env `CLIPSTUDIO__ADMIN_USER/PASSWORD` on first start or a one-time setup token printed in the container log |
-| **Session cookie** | browser | random 256-bit, hashed in DB (`sessions`), 30 days, HttpOnly + Secure + SameSite=Lax | logout / revoke all sessions |
-| **Device token** | each PC | 32 random bytes (base64url, shown once), stored **hashed (SHA-256)** in DB with a lookup prefix | created/revoked in the web UI → pasted into ClipStudio settings; app stores it in `config\settings.json` (optionally DPAPI-protected) |
-| **Share token** | public link | 128-bit random, hashed in DB; optional password hash + expiry + revoke | URLs are unguessable; access is rate-limited and logged |
+| **User password** | admin web login | PBKDF2-HMAC-SHA256 hash in DB (per-user salt, 600k iterations) | single admin bootstrapped from `CLIPSTUDIO__ADMIN_USER/PASSWORD` on first start; change it in Settings afterwards |
+| **Session cookie** | browser | random 256-bit, hashed in DB (`sessions`), 30 days, HttpOnly + Secure (on HTTPS) + SameSite=Lax | logout / revoke all sessions |
+| **Device token** | each PC | 32 random bytes (`csd_.` prefix, base64url, shown once), stored **hashed (SHA-256)** in DB with a lookup prefix | created/revoked in the web UI -> pasted into ClipStudio settings; app stores it in `config\settings.json` DPAPI-protected (plain fallback only if DPAPI fails) |
+| **Share token** | public link | 256-bit random (`css_.` prefix), SHA-256 hash in DB for lookup; optional PBKDF2 PIN hash + expiry + revoke; AES-GCM copy for the admin list (key from `CLIPSTUDIO__SHARE_KEY` or DB) | URLs are unguessable; PIN unlock is rate-limited per IP and per share; tokens are not logged by the app (reverse proxy/CDN logs may still contain `/s/<token>` paths) |
 | **Upload verification** | app + server | SHA-256 of the MKV compared on both sides | server rejects clips with invalid/duplicate ID conflicts |
-| **TLS** | transport | Caddy + Let's Encrypt (or Cloudflare Tunnel / existing NPM/SWAG) | tokens never travel over plain HTTP to the internet; LAN direct http is optional and documented |
+| **TLS** | transport | reverse proxy / Cloudflare Tunnel / Caddy with public CA certificate | app listens on plain HTTP 8080 behind the proxy and emits HSTS on HTTPS responses; proxy must redirect port 80 -> 443 and enable HSTS. Client API uses the OS trust store, refuses redirects, and requires `https://` for the public URL (LAN `http://` is allowed locally) |
 
+- **Server hardening:** JSON request bodies are limited to 128 KB and must be `application/json`; the global Kestrel body limit is 1 MB and only the device-authenticated upload endpoint raises it to `CLIPSTUDIO__MAX_UPLOAD_MB`. CSP (`script-src 'self'`, `frame-ancestors 'none'`), `X-Content-Type-Options`, `X-Frame-Options` and `Referrer-Policy` are sent on every response; API JSON is `no-store` and static UI assets revalidate (`no-cache`). Share pages are `no-store` + `no-referrer`. Failed login/PIN limiters are memory-capped and fail closed.
+- **At rest:** clips and the SQLite DB (users, device token hashes, sessions, clip metadata) are stored unencrypted on the Unraid shares; protect them with share permissions, Unraid snapshots and disk encryption if needed. Share tokens are encrypted with `CLIPSTUDIO__SHARE_KEY` when set; without it the key lives in the DB, so keep DB backups private either way.
 - Clips contain voice chat, microphone and screen content → treat the server as sensitive: no public bucket/share
   without token, strong admin password, ideally 2FA (TOTP) for the admin account in a later step, restrict who can
   create accounts. Optional per-clip encryption at rest is possible later (keeps tags searchable only after unlock –
@@ -375,11 +375,18 @@ server-rendered/static HTML+JS (no Node build chain needed).
 - **WAN bandwidth:** uploading 0.3–3 GB clips from outside the LAN is slow; the PC can schedule uploads (e.g. only in
   the LAN, or a nightly window). The web UI should offer the proxy (not the original) for remote browser playback.
 - **FFmpeg + HTTPS** on Windows: the winget FFmpeg build includes TLS (schannel) and reads `https://` URLs; use a
-  proper Let's Encrypt certificate (no self-signed certs for streaming).
+  proper certificate from a public CA (no self-signed certs). ClipStudio explicitly passes `-tls_verify 1` for
+  `https://` inputs and uses the OS trust store for API calls; the public URL must be `https://` and redirects are refused.
+  Playback/export use the verified playback cache; the token-header streaming fallback keeps the bearer token in the
+  local FFmpeg process arguments for the duration of that process, so treat the desktop as a trusted machine.
 - **Domain/DNS:** decides between port forwarding, Cloudflare Tunnel, or VPN-only access – the container itself does
   not care (plain HTTP on 8080 behind the proxy).
 - **Security of a home server exposed to the internet:** keep the container updated, strong passwords, rate limits,
-  consider 2FA for the admin account, no default credentials.
+  consider 2FA for the admin account, no default credentials. Terminate TLS only at your reverse proxy (Full Strict
+  behind Cloudflare), never expose port 8080 to the internet, and let the app trust forwarding headers only from
+  loopback/private peers (override with `CLIPSTUDIO__TRUSTED_PROXIES`). The app emits HSTS on HTTPS responses and
+  `Secure` cookies when `X-Forwarded-Proto: https` / `CF-Visitor: https` reaches it from a trusted proxy (or set
+  `CLIPSTUDIO__FORCE_SECURE_COOKIES=true`).
 
 ---
 
@@ -410,8 +417,8 @@ The open questions above have been decided; the detailed implementation plan is 
    deployment config — software stays generic.
 4. **LAN URL:** preferred for API/streaming/upload with public-domain fallback.
 5. **Web login:** single admin account; friends/family only via share links.
-6. **Share links:** per-clip list with revoke (X), expiry, optional PIN, view-only (no download), screen-record
-   deterrents (best effort + watermark; browsers cannot truly block OS capture).
+6. **Share links:** per-clip list with revoke (X), expiry, optional PIN, view-only browser proxy (no download/original-stream
+   route), screen-record deterrents (best effort + watermark; browsers cannot truly block OS capture).
 7. **Transcoding:** optional NVIDIA GPU on the Docker host → NVENC/NVDEC for browser proxies only (CPU fallback);
    heavy lifting stays on the clients. Appdata on a fast SSD/NVMe share; clips on the HDD array.
 8. **Start:** write the detailed plan first (done: `cloud-plan.md`), then implement milestone by milestone.

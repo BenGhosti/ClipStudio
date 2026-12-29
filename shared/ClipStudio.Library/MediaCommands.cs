@@ -18,6 +18,12 @@ public static class MediaCommands
     private static void AddInput(List<string> args, string input, string? inputHeaders)
     {
         if (!string.IsNullOrEmpty(inputHeaders)) { args.Add("-headers"); args.Add(inputHeaders); }
+        // Explicit certificate verification for https:// inputs (system trust store).
+        if (!string.IsNullOrWhiteSpace(input) && input.TrimStart().StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add("-tls_verify");
+            args.Add("1");
+        }
         args.Add("-i"); args.Add(input);
     }
 

@@ -25,11 +25,26 @@ public sealed class ThumbnailBuilder
     {
         var clip = _clips.Get(clipId);
         if (clip == null || clip.IsDeleted) return false;
+        string startedUpdatedAt = clip.UpdatedAt;
         string input = _store.ClipPath(clipId);
         if (!File.Exists(input))
         {
-            _clips.UpsertThumb(clipId, "failed", null, 0, 0, "clip file missing", CloudTime.NowIso());
+            RecordFailure("clip file missing");
             return false;
+        }
+
+        // A stale result (delete/restore happened while FFmpeg was running) must never be written to the thumbs table:
+        // it would otherwise poison the negative cache after a restore.
+        bool StateChanged()
+        {
+            var current = _clips.Get(clipId);
+            return current == null || current.IsDeleted || !string.Equals(current.UpdatedAt, startedUpdatedAt, StringComparison.Ordinal);
+        }
+
+        void RecordFailure(string message)
+        {
+            if (StateChanged()) return;
+            _clips.UpsertThumb(clipId, "failed", null, 0, 0, message, CloudTime.NowIso());
         }
         string target = _store.ThumbPath(clipId, clip.Version);
         // Unique temp name: the background worker and a lazy /thumb request may build the same thumbnail concurrently.
@@ -42,7 +57,14 @@ public sealed class ThumbnailBuilder
             if (!result.Success || !File.Exists(tmp) || new FileInfo(tmp).Length == 0)
             {
                 string err = string.IsNullOrWhiteSpace(result.StandardError) ? "ffmpeg failed" : result.StandardError.Trim();
-                _clips.UpsertThumb(clipId, "failed", null, 0, 0, err, CloudTime.NowIso());
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+                RecordFailure(err);
+                return false;
+            }
+            var afterRun = _clips.Get(clipId);
+            if (afterRun == null || afterRun.IsDeleted)
+            {
+                ClipStore.TryDeleteFile(tmp);
                 return false;
             }
             File.Move(tmp, target, overwrite: true);
@@ -65,6 +87,8 @@ public sealed class ThumbnailBuilder
         {
             _log.LogWarning(ex, "Thumbnail failed for {ClipId}", clipId);
             ClipStore.TryDeleteFile(tmp);
+            if (!string.Equals(_clips.Get(clipId)?.UpdatedAt, startedUpdatedAt, StringComparison.Ordinal) || _clips.Get(clipId)?.IsDeleted == true)
+                return false;
             _clips.UpsertThumb(clipId, "failed", null, 0, 0, ex.Message, CloudTime.NowIso());
             return false;
         }

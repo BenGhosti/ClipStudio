@@ -119,6 +119,7 @@ public static class ExportService
             args.Add(start.ToString("0.###", CultureInfo.InvariantCulture));
         }
         if (!string.IsNullOrEmpty(inputHeaders)) args.AddRange(["-headers", inputHeaders]);
+        CloudMediaInput.AppendTlsVerify(args, sourceMkvPath);
         args.AddRange(["-i", sourceMkvPath]);
         if (length.HasValue)
         {
@@ -184,6 +185,7 @@ public static class ExportService
             "-y", "-hide_banner", "-loglevel", "error", "-nostdin"
         };
         if (!string.IsNullOrEmpty(inputHeaders)) args.AddRange(["-headers", inputHeaders]);
+        CloudMediaInput.AppendTlsVerify(args, sourceMkvPath);
         args.AddRange(["-i", sourceMkvPath]);
 
         // Video-Mapping

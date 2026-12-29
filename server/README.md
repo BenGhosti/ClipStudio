@@ -28,8 +28,10 @@ shared/ClipStudio.Library/   Platform-neutral MKV probing/tagging, naming, query
 ## Features (implemented)
 
 - **Auth**: single admin account bootstrapped from `CLIPSTUDIO__ADMIN_PASSWORD` on first start (min. 12 chars, env
-  ignored afterwards), cookie sessions (30 days, HttpOnly/Secure behind HTTPS, SameSite=Lax), CSRF header `X-CSRF`
-  for cookie-authenticated mutations, login rate limiting, password change + logout-all in Settings.
+  ignored afterwards), cookie sessions (30 days, HttpOnly + SameSite=Lax, `Secure` on HTTPS responses, host-only), CSRF header `X-CSRF`
+  for cookie-authenticated mutations, login rate limiting (per client IP, memory-capped and fail-closed), password change +
+  logout-all in Settings. Passwords/PINs use PBKDF2-HMAC-SHA256 with 600k iterations. JSON bodies are limited to 128 KB
+  and must be `application/json`; uploads raise the body cap to `MAX_UPLOAD_MB` only after device auth.
 - **Devices**: per-device bearer tokens (`csd_…`, shown once, stored as SHA-256 hash + prefix), rename, revoke.
 - **Clips**: streamed upload with SHA-256 verification and size cap, ffprobe/tag validation, idempotent re-uploads,
   versioning on changed bytes, list with cursor + tombstones + ETag, Range streaming of the original MKV, thumbnail
@@ -50,7 +52,25 @@ shared/ClipStudio.Library/   Platform-neutral MKV probing/tagging, naming, query
   proxy cache (LRU by size and idle days).
 - **Config**: `CLIPSTUDIO__BASEURL`, `INSTANCE_NAME`, `BRAND_COLOR`, `ADMIN_USER`, `ADMIN_PASSWORD`, `DATA_CLIPS`,
   `DATA_APP`, `MAX_UPLOAD_MB`, `TRASH_DAYS`, `PROXY_CACHE_GB`, `PROXY_IDLE_DAYS`, `TRANSCODE` (`auto|nvenc|cpu`),
-  `PROXY_MAX_HEIGHT`, `FFMPEG`, `FFPROBE`.
+  `PROXY_MAX_HEIGHT`, `FFMPEG`, `FFPROBE`, `TRUSTED_PROXIES`, `FORCE_SECURE_COOKIES`, `SHARE_KEY`.
+
+## Security / reverse proxy
+
+- **TLS**: the container speaks plain HTTP on `8080`; terminate TLS at your reverse proxy (or Caddy/Cloudflare
+  Tunnel) and never expose `8080` to the internet. The app emits `Strict-Transport-Security` and sets `Secure`,
+  `HttpOnly`, `SameSite=Lax` on cookies only for HTTPS requests. Add a port-80 -> 443 redirect and HSTS at the
+  proxy as well, and use Full (Strict) TLS when Cloudflare is in front.
+- **Forwarding headers**: `CF-Connecting-IP`, `X-Real-IP`, `X-Forwarded-For` (last entry) and `X-Forwarded-Proto`
+  (first entry; `CF-Visitor` fallback) are only read when the direct peer is a trusted proxy - loopback/private
+  LAN peers by default, or the IPs/CIDRs in `CLIPSTUDIO__TRUSTED_PROXIES`. Requests from untrusted peers use the
+  real socket address and plain-HTTP cookie flags. If the proxy does not forward the scheme, set
+  `CLIPSTUDIO__FORCE_SECURE_COOKIES=true`.
+- **Share links**: view-only browser playback via the proxy, optional PIN (per-IP and per-share rate limits),
+  expiry, revocation, moving watermark. Share tokens are hashed for lookup and encrypted with AES-GCM for the admin
+  list; set `CLIPSTUDIO__SHARE_KEY` (32 random bytes, base64) to keep the key out of the SQLite database/backups.
+- **Client trust**: the desktop app uses the OS trust store and validates TLS certificates; the public URL must be
+  `https://` (LAN URL may be `http://`), redirects are refused, and FFmpeg gets an explicit `-tls_verify 1` for
+  `https://` inputs. The device token is a bearer credential - treat it like a password.
 
 ## Build, test and run
 

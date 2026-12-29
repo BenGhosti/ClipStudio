@@ -17,8 +17,15 @@ public static class RequestAuth
     public const string ShareCookie = "cs_share";
     public const string CsrfHeader = "X-CSRF";
 
-    public static string ClientIp(HttpContext ctx)
+    public static string ClientIp(HttpContext ctx, CloudOptions options)
     {
+        string remoteRaw = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        string remote = TryNormalizeIp(remoteRaw, out string normalizedRemote) ? normalizedRemote : remoteRaw;
+
+        // Forwarding headers are only trustworthy when they come from a configured/known reverse proxy. Direct public
+        // clients could otherwise spoof CF-Connecting-IP/X-Forwarded-For to bypass login/PIN rate limits.
+        if (!options.IsTrustedProxy(ctx.Connection.RemoteIpAddress)) return remote;
+
         // Behind Cloudflare + reverse proxy: CF-Connecting-IP is overwritten by Cloudflare at the edge and is the
         // real client address (the X-Forwarded-For chain would only contain the Cloudflare edge IP).
         string? cf = ctx.Request.Headers["CF-Connecting-IP"].FirstOrDefault();
@@ -37,8 +44,7 @@ public static class RequestAuth
                 if (TryNormalizeIp(part, out ip)) return ip;
             }
         }
-        string remote = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-        return TryNormalizeIp(remote, out ip) ? ip : remote;
+        return remote;
     }
 
     private static bool TryNormalizeIp(string? raw, out string ip)
@@ -55,30 +61,53 @@ public static class RequestAuth
         return true;
     }
 
-    public static bool IsHttps(HttpContext ctx) =>
-        ctx.Request.IsHttps || string.Equals(ctx.Request.Headers["X-Forwarded-Proto"].FirstOrDefault(), "https", StringComparison.OrdinalIgnoreCase);
-
-    public static void AppendCookie(HttpContext ctx, string name, string value, DateTimeOffset? expires, TimeSpan? maxAge = null)
+    public static bool IsHttps(HttpContext ctx, CloudOptions options)
     {
-        var options = new CookieOptions
+        if (ctx.Request.IsHttps) return true;
+        if (!options.IsTrustedProxy(ctx.Connection.RemoteIpAddress)) return false;
+
+        string? proto = ctx.Request.Headers["X-Forwarded-Proto"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(proto))
+        {
+            // Proxies may append additional hops ("https, http"); the first entry is the scheme the client used.
+            string first = proto.Split(',')[0].Trim();
+            if (first.Equals("https", StringComparison.OrdinalIgnoreCase)) return true;
+            if (first.Equals("http", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        // Cloudflare also sends CF-Visitor: {"scheme":"https"} (fallback when the proxy does not forward proto).
+        string? visitor = ctx.Request.Headers["CF-Visitor"].FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(visitor))
+        {
+            string compact = visitor.Replace(" ", string.Empty);
+            if (compact.Contains("\"scheme\":\"https\"", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    private static bool CookieSecure(HttpContext ctx, CloudOptions options) =>
+        options.ForceSecureCookies || IsHttps(ctx, options);
+
+    public static void AppendCookie(HttpContext ctx, CloudOptions options, string name, string value, DateTimeOffset? expires, TimeSpan? maxAge = null)
+    {
+        var cookie = new CookieOptions
         {
             HttpOnly = true,
-            Secure = IsHttps(ctx),
+            Secure = CookieSecure(ctx, options),
             SameSite = SameSiteMode.Lax,
             Path = "/",
             IsEssential = true
         };
-        if (expires.HasValue) options.Expires = expires.Value;
-        if (maxAge.HasValue) options.MaxAge = maxAge.Value;
-        ctx.Response.Cookies.Append(name, value, options);
+        if (expires.HasValue) cookie.Expires = expires.Value;
+        if (maxAge.HasValue) cookie.MaxAge = maxAge.Value;
+        ctx.Response.Cookies.Append(name, value, cookie);
     }
 
-    public static void DeleteCookie(HttpContext ctx, string name)
+    public static void DeleteCookie(HttpContext ctx, CloudOptions options, string name)
     {
         ctx.Response.Cookies.Delete(name, new CookieOptions
         {
             HttpOnly = true,
-            Secure = IsHttps(ctx),
+            Secure = CookieSecure(ctx, options),
             SameSite = SameSiteMode.Lax,
             Path = "/"
         });
@@ -98,7 +127,7 @@ public static class RequestAuth
         if (!token.StartsWith("csd_", StringComparison.Ordinal)) return null;
         var device = s.Devices.GetByTokenHash(TokenService.Sha256Hex(token));
         if (device == null || !string.IsNullOrEmpty(device.RevokedAt)) return null;
-        s.Devices.Touch(device.Id, CloudTime.NowIso(), ClientIp(ctx));
+        s.Devices.Touch(device.Id, CloudTime.NowIso(), ClientIp(ctx, s.Options));
         return device;
     }
 

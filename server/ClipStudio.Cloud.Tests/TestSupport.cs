@@ -69,7 +69,7 @@ internal sealed class TestServer : IAsyncDisposable
     }
 
     private static ProcessStartInfo BuildStartInfo(string clipsDir, string appDir, string baseUrl, string adminUser, string? adminPassword,
-        string instanceName, string transcode, string? baseUrlForLinks = null)
+        string instanceName, string transcode, string? baseUrlForLinks = null, IDictionary<string, string>? extraEnv = null)
     {
         var psi = new ProcessStartInfo("dotnet")
         {
@@ -93,11 +93,13 @@ internal sealed class TestServer : IAsyncDisposable
         psi.Environment["CLIPSTUDIO__FFMPEG"] = TestEnv.FfmpegPath;
         psi.Environment["CLIPSTUDIO__FFPROBE"] = TestEnv.FfprobePath;
         psi.Environment["CLIPSTUDIO__PROXY_MAX_HEIGHT"] = "720";
+        if (extraEnv != null) foreach (var kv in extraEnv) psi.Environment[kv.Key] = kv.Value;
         return psi;
     }
 
     public static async Task<TestServer> StartAsync(string? root = null, string? clipsDir = null, string? appDir = null,
-        string adminPassword = "Test-Admin-Pass-12345", string instanceName = "Test Cloud", string transcode = "cpu")
+        string adminPassword = "Test-Admin-Pass-12345", string instanceName = "Test Cloud", string transcode = "cpu",
+        IDictionary<string, string>? extraEnv = null)
     {
         root ??= Path.Combine(Path.GetTempPath(), "opencode", "cloudtests", Guid.NewGuid().ToString("N"));
         clipsDir ??= Path.Combine(root, "clips");
@@ -106,7 +108,7 @@ internal sealed class TestServer : IAsyncDisposable
         Directory.CreateDirectory(appDir);
         int port = FreePort();
         string baseUrl = $"http://127.0.0.1:{port}";
-        var psi = BuildStartInfo(clipsDir, appDir, baseUrl, "admin", adminPassword, instanceName, transcode);
+        var psi = BuildStartInfo(clipsDir, appDir, baseUrl, "admin", adminPassword, instanceName, transcode, extraEnv: extraEnv);
 
         var server = new TestServer { Root = root, ClipsDir = clipsDir, AppDir = appDir, BaseUrl = baseUrl, AdminPassword = adminPassword };
         var proc = new Process { StartInfo = psi };

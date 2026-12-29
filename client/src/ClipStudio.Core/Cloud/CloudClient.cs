@@ -135,7 +135,14 @@ public sealed class CloudTestResult
 public sealed class CloudClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
-    private readonly HttpClient _http = new() { Timeout = Timeout.InfiniteTimeSpan };
+    // Redirects are disabled: a reverse proxy must not be able to downgrade https:// to http:// or forward the
+    // bearer token to another origin. Correct server URLs never redirect the API endpoints.
+    private readonly HttpClient _http = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        ConnectTimeout = TimeSpan.FromSeconds(15)
+    })
+    { Timeout = Timeout.InfiniteTimeSpan };
     private readonly object _gate = new();
     private AppSettings _settings;
     private string? _cachedBase;
@@ -165,10 +172,23 @@ public sealed class CloudClient : IDisposable
 
     private static string TrimUrl(string? url) => (url ?? string.Empty).Trim().TrimEnd('/');
 
-    private static string PickStaticBase(CloudSettings c)
+    // Only well-formed URLs are ever used: the public URL must be https://, the LAN URL may be http:// or https://.
+    private static string PublicUrlOf(CloudSettings c)
+    {
+        string pub = TrimUrl(c.PublicUrl);
+        return CloudSettings.IsHttpsUrl(pub) ? pub : string.Empty;
+    }
+
+    private static string LanUrlOf(CloudSettings c)
     {
         string lan = TrimUrl(c.LanUrl);
-        string pub = TrimUrl(c.PublicUrl);
+        return CloudSettings.IsHttpUrl(lan) ? lan : string.Empty;
+    }
+
+    private static string PickStaticBase(CloudSettings c)
+    {
+        string lan = LanUrlOf(c);
+        string pub = PublicUrlOf(c);
         if (c.UseLanPreferentially && lan.Length > 0) return lan;
         return pub.Length > 0 ? pub : lan;
     }
@@ -182,15 +202,15 @@ public sealed class CloudClient : IDisposable
         return token;
     }
 
-    private string CacheKey(CloudSettings c) => $"{TrimUrl(c.PublicUrl)}|{TrimUrl(c.LanUrl)}|{c.UseLanPreferentially}|{c.UseLanForUploads}";
+    private string CacheKey(CloudSettings c) => $"{PublicUrlOf(c)}|{LanUrlOf(c)}|{c.UseLanPreferentially}|{c.UseLanForUploads}";
 
     /// <summary>Resolves the effective base URL: LAN when configured/preferred and reachable, else public (fallback).</summary>
     public async Task<string> ResolveBaseUrlAsync(bool forUpload, CancellationToken ct = default)
     {
         AppSettings settings = _settings;
         var c = settings.Cloud;
-        string pub = TrimUrl(c.PublicUrl);
-        string lan = TrimUrl(c.LanUrl);
+        string pub = PublicUrlOf(c);
+        string lan = LanUrlOf(c);
         string key = CacheKey(c);
         bool requireLan = forUpload && c.UploadOnlyOnLan;
         lock (_gate)
@@ -211,7 +231,7 @@ public sealed class CloudClient : IDisposable
         {
             chosen = pub.Length > 0 ? pub : lan;
         }
-        if (chosen.Length == 0) throw new CloudApiException(0, "not_configured", "Cloud URL is not configured (set the public or LAN URL).");
+        if (chosen.Length == 0) throw new CloudApiException(0, "not_configured", "Cloud URL is not configured (the public URL must use https://; the LAN URL may use http:// on a local network).");
 
         lock (_gate)
         {
@@ -269,7 +289,7 @@ public sealed class CloudClient : IDisposable
                 string msg = err.IsAuthError ? "The server rejected the device token (" + err.Message + ")" : err.Message;
                 return new CloudTestResult { Ok = false, BaseUrl = baseUrl, Message = msg, InstanceName = health.InstanceName, Version = health.Version };
             }
-            bool usedLan = string.Equals(baseUrl, TrimUrl(c.LanUrl), StringComparison.OrdinalIgnoreCase);
+            bool usedLan = string.Equals(baseUrl, LanUrlOf(c), StringComparison.OrdinalIgnoreCase);
             return new CloudTestResult
             {
                 Ok = true,
@@ -461,6 +481,9 @@ public sealed class CloudClient : IDisposable
 
     private static CloudApiException ParseError(HttpStatusCode status, string body)
     {
+        int statusCode = (int)status;
+        if (statusCode is 301 or 302 or 303 or 307 or 308)
+            return new CloudApiException(statusCode, "redirect", "The cloud server returned a redirect. Check the configured URL (the public URL must use https:// and point directly to the server).");
         try
         {
             using var doc = JsonDocument.Parse(body);

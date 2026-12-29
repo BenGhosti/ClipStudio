@@ -32,6 +32,14 @@ Edit `server/deploy/.env` (git-ignored):
 - `CLIPSTUDIO_TRANSCODE` – `auto` (default), `nvenc` or `cpu`.
 - `CLIPSTUDIO_TRASH_DAYS` (14), `CLIPSTUDIO_PROXY_CACHE_GB` (20), `CLIPSTUDIO_PROXY_IDLE_DAYS` (30),
   `CLIPSTUDIO_MAX_UPLOAD_MB` (8192), `CLIPSTUDIO_PROXY_MAX_HEIGHT` (1080).
+- `CLIPSTUDIO_TRUSTED_PROXIES` (optional, comma-separated IPs/CIDRs): peers whose forwarding headers are trusted.
+  Empty = loopback and private LAN peers (the normal Docker bridge gateway and LAN reverse proxy). Set it explicitly
+  if your proxy reaches the container from another subnet; public peers are never trusted.
+- `CLIPSTUDIO_FORCE_SECURE_COOKIES` (optional, default off): forces `Secure` on session/share cookies when the proxy
+  does not send `X-Forwarded-Proto: https` (e.g. plain HTTP LAN access would then not keep a login cookie).
+- `CLIPSTUDIO_SHARE_KEY` (optional): base64 of 32 random bytes (`openssl rand -base64 32`) used to encrypt stored
+  share tokens. Without it the key lives in the SQLite database; with it, a stolen DB/backup alone cannot reveal
+  active share links. Keep the key out of the backup that contains `cloud.db`.
 
 `.env` is ignored by Git (`.gitignore` lists `.env` and `server/deploy/.env`). Run
 `python scripts/check_private_data.py` before committing – it blocks private terms and secrets.
@@ -93,13 +101,22 @@ proxy_buffering off;             # smooth Range streaming for playback
 
 - Forward `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` and (when using Cloudflare) `CF-Connecting-IP` (standard for
   NPM/SWAG + Cloudflare) so cookies get the `Secure` flag and login/PIN rate limiting sees the real client IP.
-  The server prefers `CF-Connecting-IP`, then `X-Real-IP`, then the **last** `X-Forwarded-For` entry (the one appended
-  by your reverse proxy) - never the client-controlled first entry. Do not expose port 8080 directly to the internet;
-  only the reverse proxy / Cloudflare tunnel should reach it, otherwise clients could spoof those headers.
+  The server **only trusts these headers from trusted peers** (loopback/private LAN by default, or
+  `CLIPSTUDIO_TRUSTED_PROXIES`). From a trusted proxy it prefers `CF-Connecting-IP`, then `X-Real-IP`, then the
+  **last** `X-Forwarded-For` entry (the one appended by your reverse proxy) - never the client-controlled first entry.
+  `X-Forwarded-Proto` accepts a list (`https, http`), with `CF-Visitor` as fallback. `Secure` cookies and HSTS are
+  emitted only when the request arrives over HTTPS (`X-Forwarded-Proto: https` or `CF-Visitor: https`).
+- Do not expose port 8080 directly to the internet; only the reverse proxy / Cloudflare tunnel should reach it. If
+  your proxy is not on a private address (e.g. an external tunnel host), set `CLIPSTUDIO_TRUSTED_PROXIES` to its IP.
+- Use **Full (Strict)** TLS at the proxy (valid certificate, HTTPS to origin if available) and enable HSTS there as
+  well; the app already sends `Strict-Transport-Security` on HTTPS responses, but a plain-HTTP first request can only
+  be redirected by the proxy. If the proxy does not send `X-Forwarded-Proto: https`, set
+  `CLIPSTUDIO_FORCE_SECURE_COOKIES=true` (then logins only work over HTTPS).
 - No WebSocket support is needed.
 - Keep the host port (`8080`) reachable only on your LAN. The desktop app can use `http://<unraid-ip>:8080` as LAN URL
-  and the public HTTPS URL as fallback/share URL.
-- Optional extra hardening at the proxy: HSTS, request rate limits for `/api/auth/login` and `/s/*`.
+  and the public HTTPS URL (must start with `https://`) as fallback/share URL.
+- Optional extra hardening at the proxy: request rate limits for `/api/auth/login` and `/s/*`, and access-log
+  redaction of `/s/<token>` paths (share tokens are in the URL by design; the app itself never logs them).
 
 ## 5. First start and smoke test
 
@@ -147,3 +164,6 @@ real `.env`; keep a private copy of it in your password manager.
 | Share links point to `localhost` | Set `CLIPSTUDIO_BASEURL` to your public URL in `.env` and recreate the stack. |
 | Server exits on first start | `CLIPSTUDIO__ADMIN_PASSWORD` missing or shorter than 12 characters – set it in `.env`. |
 | Forgot admin password | Stop container, remove the `users`/`sessions` rows via sqlite (or delete `appdata/clipstudio/db/cloud.db` and run `Storage → Rebuild index`), set a new password in `.env`, start again. |
+| Login loop / cookie not kept behind proxy | Proxy must send `X-Forwarded-Proto: https` (or `CF-Visitor: https`) from a trusted peer, or set `CLIPSTUDIO_FORCE_SECURE_COOKIES=true`. |
+| Rate limits see proxy IP | Proxy IP is not in `CLIPSTUDIO_TRUSTED_PROXIES` (default: loopback/private peers only). |
+| Share links unreadable after moving DB | Set the same `CLIPSTUDIO_SHARE_KEY` you used before; changing/removing it invalidates existing share links. |

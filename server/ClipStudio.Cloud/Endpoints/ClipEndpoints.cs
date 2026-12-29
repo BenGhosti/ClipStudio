@@ -5,6 +5,7 @@ using ClipStudio.Cloud.Auth;
 using ClipStudio.Cloud.Data;
 using ClipStudio.Cloud.Storage;
 using ClipStudio.Core;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
 
 namespace ClipStudio.Cloud.Endpoints;
@@ -30,6 +31,8 @@ public static class ClipEndpoints
         if (device == null) return Errors.Unauthorized("Device token required.");
 
         long maxBytes = (long)Math.Max(1, s.Options.MaxUploadMb) * 1024L * 1024L;
+        var bodyLimit = ctx.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (bodyLimit is { IsReadOnly: false }) bodyLimit.MaxRequestBodySize = maxBytes;
         if (ctx.Request.ContentLength is long declared && declared > maxBytes)
             return Errors.Json(413, "too_large", $"Upload exceeds the {s.Options.MaxUploadMb} MB limit.");
 
@@ -285,6 +288,8 @@ public static class ClipEndpoints
         ClipStore.MoveDirectory(trashDir, s.Store.ClipDir(clip.Id));
         string now = CloudTime.NowIso();
         s.Clips.Restore(clip.Id, now);
+        // Drop any stale failed-thumbnail row (e.g. from a job interrupted by delete) before queueing the rebuild.
+        s.Clips.DeleteThumbRow(clip.Id);
         s.Queue.Enqueue("thumbnail", clip.Id);
         return Results.Json(Dtos.Clip(s.Clips.Get(clip.Id)!));
     }
